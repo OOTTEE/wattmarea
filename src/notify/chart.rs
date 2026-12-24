@@ -1,0 +1,186 @@
+//! Gráfica de precios de un día en PNG, para Telegram y mail.
+
+use std::{fmt::Write, sync::LazyLock};
+
+use anyhow::Context;
+use chrono::NaiveDate;
+use resvg::{tiny_skia, usvg};
+
+const W: f64 = 1000.0;
+const H: f64 = 560.0;
+const LEFT: f64 = 70.0;
+const RIGHT: f64 = 24.0;
+const TOP: f64 = 128.0;
+const BOTTOM: f64 = 52.0;
+
+// Azul y naranja se distinguen también con daltonismo; además se rotulan los extremos.
+const CHEAP: &str = "#257de0";
+const DEAR: &str = "#f47230";
+const NORMAL: &str = "#b9c0ca";
+const INK: &str = "#191919";
+const MUTED: &str = "#5f6368";
+
+/// La imagen del contenedor no trae fuentes: van dentro del binario.
+static FONTS: LazyLock<usvg::FontdbResolver> = LazyLock::new(|| {
+    usvg::FontdbResolver::new(|| {
+        let mut db = usvg::fontdb::Database::new();
+        db.load_font_data(include_bytes!("../../assets/fonts/LiberationSans-Regular.ttf").to_vec());
+        db.load_font_data(include_bytes!("../../assets/fonts/LiberationSans-Bold.ttf").to_vec());
+        db
+    })
+});
+
+pub struct Bar {
+    /// Hora local, "HH:MM".
+    pub label: String,
+    pub value: f64,
+}
+
+fn step(range: f64) -> f64 {
+    let raw = range / 4.0;
+    let pow = 10f64.powf(raw.log10().floor());
+    [1.0, 2.0, 2.5, 5.0, 10.0].into_iter().find(|m| m * pow >= raw * 0.999).unwrap_or(10.0) * pow
+}
+
+fn number(v: f64, decimals: usize) -> String {
+    format!("{v:.decimals$}").replace('.', ",")
+}
+
+fn svg(date: NaiveDate, bars: &[Bar]) -> String {
+    let max = bars.iter().map(|b| b.value).fold(0.0, f64::max);
+    let min = bars.iter().map(|b| b.value).fold(0.0, f64::min);
+    let st = step(if max > min { max - min } else { 1.0 });
+    let hi = ((max / st - 1e-9).ceil() * st).max(if min < 0.0 { 0.0 } else { st });
+    let lo = (min / st + 1e-9).floor() * st;
+    let y = |v: f64| TOP + (hi - v) / (hi - lo) * (H - TOP - BOTTOM);
+    let band = (W - LEFT - RIGHT) / bars.len() as f64;
+    let bw = (band - 2.0).clamp(1.0, 30.0);
+    let x = |i: usize| LEFT + band * i as f64 + (band - bw) / 2.0;
+
+    // Tres horas de cada extremo, o su equivalente si los tramos son de 15 minutos.
+    let mut order: Vec<usize> = (0..bars.len()).collect();
+    order.sort_by(|a, b| bars[*a].value.total_cmp(&bars[*b].value));
+    let n = (bars.len() / 8).max(1);
+    let color = |i: usize| {
+        if order[..n].contains(&i) {
+            CHEAP
+        } else if order[order.len() - n..].contains(&i) {
+            DEAR
+        } else {
+            NORMAL
+        }
+    };
+
+    let mut s = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" font-family="Liberation Sans"><rect width="{W}" height="{H}" fill="#ffffff"/><text x="24" y="44" font-size="28" font-weight="bold" fill="{INK}">Precio de la luz, {}</text><text x="24" y="76" font-size="18" fill="{MUTED}">€/kWh, con impuestos</text>"##,
+        date.format("%d/%m/%Y"),
+    );
+    for (i, (c, name)) in [(CHEAP, "Más baratas"), (DEAR, "Más caras")].into_iter().enumerate() {
+        let lx = W - RIGHT - 300.0 + 155.0 * i as f64;
+        let _ = write!(
+            s,
+            r#"<rect x="{lx}" y="62" width="16" height="16" rx="3" fill="{c}"/><text x="{}" y="76" font-size="18" fill="{MUTED}">{name}</text>"#,
+            lx + 24.0
+        );
+    }
+    let decimals = if st < 0.01 {
+        3
+    } else if (st * 10.0).fract().abs() < 1e-9 {
+        1
+    } else {
+        2
+    };
+    for t in 0..=((hi - lo) / st).round() as i32 {
+        let v = lo + st * f64::from(t);
+        let _ = write!(
+            s,
+            r##"<line x1="{LEFT}" x2="{}" y1="{1}" y2="{1}" stroke="#e4e6ea"/><text x="{2}" y="{3}" font-size="16" text-anchor="end" fill="{MUTED}">{4}</text>"##,
+            W - RIGHT,
+            y(v),
+            LEFT - 10.0,
+            y(v) + 5.0,
+            number(if v.abs() < 1e-9 { 0.0 } else { v }, decimals)
+        );
+    }
+    let every = (bars.len() / 8).max(1);
+    for (i, b) in bars.iter().enumerate() {
+        let (y0, y1) = (y(0.0), y(b.value));
+        let r = 4f64.min(bw / 2.0).min((y0 - y1).abs());
+        let d = if y1 <= y0 { r } else { -r };
+        let (l, e) = (x(i), x(i) + bw);
+        let _ = write!(
+            s,
+            r#"<path fill="{}" d="M{l},{y0}V{}Q{l},{y1} {},{y1}H{}Q{e},{y1} {e},{}V{y0}Z"/>"#,
+            color(i),
+            y1 + d,
+            l + r,
+            e - r,
+            y1 + d
+        );
+        if i % every == 0 {
+            let _ = write!(
+                s,
+                r#"<text x="{}" y="{}" font-size="16" text-anchor="middle" fill="{MUTED}">{}</text>"#,
+                l + bw / 2.0,
+                H - 20.0,
+                b.label
+            );
+        }
+    }
+    for i in [order[0], order[order.len() - 1]] {
+        let _ = write!(
+            s,
+            r##"<text x="{}" y="{}" font-size="18" font-weight="bold" text-anchor="middle" fill="{INK}" stroke="#ffffff" stroke-width="5" paint-order="stroke">{}</text>"##,
+            (x(i) + bw / 2.0).clamp(LEFT + 30.0, W - RIGHT - 30.0),
+            y(bars[i].value.max(0.0)) - 9.0,
+            number(bars[i].value, 4)
+        );
+    }
+    s.push_str("</svg>");
+    s
+}
+
+pub fn render(date: NaiveDate, bars: &[Bar]) -> anyhow::Result<Vec<u8>> {
+    anyhow::ensure!(!bars.is_empty(), "no hay precios que dibujar");
+    let resolvers = usvg::Resolvers { font: &*FONTS, ..Default::default() };
+    let tree = usvg::Tree::from_data(svg(date, bars).as_bytes(), &usvg::Options::default(), &resolvers)?;
+    let mut pixmap = tiny_skia::Pixmap::new(W as u32, H as u32).context("tamaño de imagen")?;
+    resvg::render(&tree, tiny_skia::Transform::identity(), &mut pixmap.as_mut());
+    Ok(pixmap.encode_png()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bars(n: usize, f: impl Fn(usize) -> f64) -> Vec<Bar> {
+        (0..n).map(|i| Bar { label: format!("{:02}:00", i % 24), value: f(i) }).collect()
+    }
+
+    #[test]
+    fn renders_normal_flat_negative_and_quarter_hour_days() {
+        let date = NaiveDate::from_ymd_opt(2026, 12, 25).unwrap();
+        for b in [
+            bars(24, |i| 0.1 + i as f64 / 100.0),
+            bars(23, |_| 0.0),
+            bars(25, |i| i as f64 / 100.0 - 0.1),
+            bars(24, |_| -0.05),
+            bars(96, |i| 0.2 + (i % 7) as f64 / 50.0),
+        ] {
+            let text = svg(date, &b);
+            assert!(!text.contains("NaN") && !text.contains("inf"), "{text}");
+            assert!(render(date, &b).unwrap().starts_with(b"\x89PNG"));
+        }
+        assert!(render(date, &[]).is_err());
+    }
+
+    #[test]
+    fn text_is_drawn_with_the_bundled_font() {
+        let date = NaiveDate::from_ymd_opt(2026, 12, 25).unwrap();
+        let png = render(date, &bars(24, |_| 0.1)).unwrap();
+        let img = tiny_skia::Pixmap::decode_png(&png).unwrap();
+        // Zona del título: sin fuente quedaría en blanco.
+        let dark = (20..400).any(|x| (20..50).any(|y| img.pixel(x, y).unwrap().red() < 60));
+        assert!(dark);
+    }
+}

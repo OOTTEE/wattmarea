@@ -1,0 +1,326 @@
+use std::{convert::Infallible, net::SocketAddr, time::Duration};
+
+use axum::{
+    Json,
+    extract::{ConnectInfo, FromRequestParts, State},
+    http::{StatusCode, request::Parts},
+};
+use axum_extra::extract::{
+    CookieJar,
+    cookie::{Cookie, SameSite},
+};
+use chrono::{TimeDelta, Utc};
+use lettre::Address;
+use serde::Deserialize;
+use uuid::Uuid;
+
+use super::SESSION_COOKIE;
+use crate::{
+    AppState, crypto,
+    error::{AppError, AppResult},
+    notify::{Message, Notifier},
+};
+
+const SESSION_DAYS: i64 = 30;
+const HOUR: Duration = Duration::from_secs(3600);
+
+pub struct ClientIp(String);
+
+impl FromRequestParts<AppState> for ClientIp {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, s: &AppState) -> Result<Self, Infallible> {
+        // El último valor es el que añade nuestro proxy; los anteriores los puede inventar el cliente.
+        let forwarded = s
+            .config
+            .trust_proxy
+            .then(|| parts.headers.get_all("x-forwarded-for").iter().next_back())
+            .flatten()
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.rsplit(',').next())
+            .map(|v| v.trim().to_owned());
+        let direct = || parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip().to_string());
+        Ok(Self(forwarded.or_else(direct).unwrap_or_default()))
+    }
+}
+
+#[derive(Deserialize)]
+pub struct Credentials {
+    email: String,
+    password: String,
+}
+
+#[derive(Deserialize)]
+pub struct EmailOnly {
+    email: String,
+}
+
+#[derive(Deserialize)]
+pub struct TokenOnly {
+    token: String,
+}
+
+#[derive(Deserialize)]
+pub struct Reset {
+    token: String,
+    password: String,
+}
+
+fn clean_email(raw: &str) -> AppResult<String> {
+    let email = raw.trim().to_lowercase();
+    if email.len() > 254 || email.parse::<Address>().is_err() {
+        return Err(AppError::bad("El mail no es válido."));
+    }
+    Ok(email)
+}
+
+fn check_password(p: &str) -> AppResult<()> {
+    if p.chars().count() < 10 {
+        return Err(AppError::bad("La contraseña debe tener al menos 10 caracteres."));
+    }
+    if p.len() > 200 {
+        return Err(AppError::bad("La contraseña es demasiado larga."));
+    }
+    Ok(())
+}
+
+fn too_many() -> AppError {
+    AppError::User(StatusCode::TOO_MANY_REQUESTS, "Demasiados intentos. Espera un poco.".into())
+}
+
+fn limit_mail(s: &AppState, ip: &str, email: &str) -> AppResult<()> {
+    if s.limiter.hit(format!("mail-ip:{ip}"), 20, HOUR) && s.limiter.hit(format!("mail:{email}"), 4, HOUR) {
+        Ok(())
+    } else {
+        Err(too_many())
+    }
+}
+
+/// En segundo plano: el tiempo de respuesta no revela si la cuenta existe.
+fn send_mail(s: &AppState, to: String, subject: &'static str, body: String) {
+    let s = s.clone();
+    tokio::spawn(async move {
+        if let Err(e) = s.notifiers.email.send(&to, &Message::text(subject, body)).await {
+            tracing::error!(error = format!("{e:#}"), "no se pudo enviar el mail de cuenta");
+        }
+    });
+}
+
+/// El token va tras `#`, así no llega a logs de servidores ni proxies.
+fn link(s: &AppState, page: &str, token: &str) -> String {
+    format!("{}/#/{page}?token={token}", s.config.public_url.as_str().trim_end_matches('/'))
+}
+
+async fn store_token(
+    s: &AppState,
+    kind: &str,
+    email: &str,
+    password_hash: Option<String>,
+    ttl: TimeDelta,
+) -> AppResult<String> {
+    let (token, hash) = crypto::new_token();
+    sqlx::query(
+        "INSERT INTO email_tokens (token_hash, kind, email, password_hash, expires_at) VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(hash)
+    .bind(kind)
+    .bind(email)
+    .bind(password_hash)
+    .bind(Utc::now() + ttl)
+    .execute(&s.db)
+    .await?;
+    Ok(token)
+}
+
+async fn exists(s: &AppState, email: &str) -> AppResult<bool> {
+    Ok(sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE email = $1)")
+        .bind(email)
+        .fetch_one(&s.db)
+        .await?)
+}
+
+pub async fn register(
+    State(s): State<AppState>,
+    ClientIp(ip): ClientIp,
+    Json(c): Json<Credentials>,
+) -> AppResult<StatusCode> {
+    if !s.config.registration_open {
+        return Err(AppError::User(StatusCode::FORBIDDEN, "El registro está cerrado.".into()));
+    }
+    let email = clean_email(&c.email)?;
+    check_password(&c.password)?;
+    limit_mail(&s, &ip, &email)?;
+    let hash = crypto::hash_password(c.password).await?;
+    if exists(&s, &email).await? {
+        let url = s.config.public_url.to_string();
+        send_mail(
+            &s,
+            email,
+            "Ya tienes una cuenta en Wattmarea",
+            format!(
+                "Alguien ha intentado registrarse con este mail, pero ya tienes una cuenta.\n\nEntra o recupera la contraseña en {url}\n\nSi no has sido tú, ignora este mensaje."
+            ),
+        );
+    } else {
+        let token = store_token(&s, "verify", &email, Some(hash), TimeDelta::hours(24)).await?;
+        let url = link(&s, "verificar", &token);
+        send_mail(
+            &s,
+            email,
+            "Confirma tu cuenta de Wattmarea",
+            format!(
+                "Abre este enlace para crear tu cuenta (caduca en 24 horas):\n\n{url}\n\nSi no te has registrado, no lo abras."
+            ),
+        );
+    }
+    Ok(StatusCode::ACCEPTED)
+}
+
+pub async fn verify(State(s): State<AppState>, Json(t): Json<TokenOnly>) -> AppResult<StatusCode> {
+    let mut tx = s.db.begin().await?;
+    let row: Option<(String, String)> = sqlx::query_as(
+        "DELETE FROM email_tokens WHERE token_hash = $1 AND kind = 'verify' AND expires_at > now()
+         RETURNING email, password_hash",
+    )
+    .bind(crypto::hash_token(&t.token))
+    .fetch_optional(&mut *tx)
+    .await?;
+    let invalid = || AppError::bad("El enlace no es válido o ha caducado.");
+    let (email, hash) = row.ok_or_else(invalid)?;
+    let id: Option<Uuid> = sqlx::query_scalar(
+        "INSERT INTO users (email, password_hash) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING id",
+    )
+    .bind(&email)
+    .bind(hash)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let id = id.ok_or_else(invalid)?;
+    sqlx::query("INSERT INTO notification_channels (user_id, kind, address) VALUES ($1, 'email', $2)")
+        .bind(id)
+        .bind(&email)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM email_tokens WHERE email = $1 AND kind = 'verify'")
+        .bind(&email)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+fn cookie(s: &AppState, value: String) -> Cookie<'static> {
+    Cookie::build((SESSION_COOKIE, value))
+        .path("/")
+        .http_only(true)
+        .secure(s.config.secure_cookies())
+        .same_site(SameSite::Lax)
+        .build()
+}
+
+pub async fn login(
+    State(s): State<AppState>,
+    ClientIp(ip): ClientIp,
+    jar: CookieJar,
+    Json(c): Json<Credentials>,
+) -> AppResult<(CookieJar, StatusCode)> {
+    let email = c.email.trim().to_lowercase();
+    if email.len() > 254 || c.password.len() > 200 {
+        return Err(AppError::bad("Mail o contraseña incorrectos."));
+    }
+    let window = Duration::from_secs(900);
+    let key = format!("login:{ip}:{email}");
+    if !s.limiter.hit(format!("login-ip:{ip}"), 50, window) || !s.limiter.hit(key.clone(), 6, window) {
+        return Err(too_many());
+    }
+    let row: Option<(Uuid, String)> = sqlx::query_as("SELECT id, password_hash FROM users WHERE email = $1")
+        .bind(&email)
+        .fetch_optional(&s.db)
+        .await?;
+    let (id, hash) = row.unzip();
+    let ok = crypto::verify_password(c.password, hash).await?;
+    let Some(id) = id.filter(|_| ok) else {
+        return Err(AppError::bad("Mail o contraseña incorrectos."));
+    };
+    s.limiter.clear(&key);
+    let (token, hash) = crypto::new_token();
+    sqlx::query("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, $3)")
+        .bind(hash)
+        .bind(id)
+        .bind(Utc::now() + TimeDelta::days(SESSION_DAYS))
+        .execute(&s.db)
+        .await?;
+    let mut c = cookie(&s, token);
+    c.make_permanent();
+    Ok((jar.add(c), StatusCode::NO_CONTENT))
+}
+
+pub async fn logout(State(s): State<AppState>, jar: CookieJar) -> AppResult<(CookieJar, StatusCode)> {
+    if let Some(c) = jar.get(SESSION_COOKIE) {
+        sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
+            .bind(crypto::hash_token(c.value()))
+            .execute(&s.db)
+            .await?;
+    }
+    let gone = cookie(&s, String::new());
+    Ok((jar.remove(gone), StatusCode::NO_CONTENT))
+}
+
+pub async fn forgot(
+    State(s): State<AppState>,
+    ClientIp(ip): ClientIp,
+    Json(r): Json<EmailOnly>,
+) -> AppResult<StatusCode> {
+    let email = clean_email(&r.email)?;
+    limit_mail(&s, &ip, &email)?;
+    if exists(&s, &email).await? {
+        let token = store_token(&s, "reset", &email, None, TimeDelta::hours(1)).await?;
+        let url = link(&s, "restablecer", &token);
+        send_mail(
+            &s,
+            email,
+            "Cambia tu contraseña de Wattmarea",
+            format!(
+                "Abre este enlace para elegir otra contraseña (caduca en 1 hora):\n\n{url}\n\nSi no lo has pedido, ignora este mensaje."
+            ),
+        );
+    }
+    Ok(StatusCode::ACCEPTED)
+}
+
+pub async fn reset(State(s): State<AppState>, Json(r): Json<Reset>) -> AppResult<StatusCode> {
+    check_password(&r.password)?;
+    let token = crypto::hash_token(&r.token);
+    let invalid = || AppError::bad("El enlace no es válido o ha caducado.");
+    // Se comprueba antes de calcular el hash, que es caro.
+    let valid: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM email_tokens WHERE token_hash = $1 AND kind = 'reset' AND expires_at > now())",
+    )
+    .bind(&token)
+    .fetch_one(&s.db)
+    .await?;
+    if !valid {
+        return Err(invalid());
+    }
+    let hash = crypto::hash_password(r.password).await?;
+    let mut tx = s.db.begin().await?;
+    let email: Option<String> = sqlx::query_scalar(
+        "DELETE FROM email_tokens WHERE token_hash = $1 AND kind = 'reset' AND expires_at > now() RETURNING email",
+    )
+    .bind(&token)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let email = email.ok_or_else(invalid)?;
+    // Cierra las sesiones abiertas y anula los demás enlaces.
+    sqlx::query("DELETE FROM email_tokens WHERE email = $1 AND kind = 'reset'")
+        .bind(&email)
+        .execute(&mut *tx)
+        .await?;
+    let id: Uuid = sqlx::query_scalar("UPDATE users SET password_hash = $2 WHERE email = $1 RETURNING id")
+        .bind(&email)
+        .bind(hash)
+        .fetch_one(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM sessions WHERE user_id = $1").bind(id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}

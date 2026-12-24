@@ -1,0 +1,36 @@
+name: wattmarea
+services:
+  db:
+    image: docker.io/library/postgres:17
+    environment:
+      POSTGRES_USER: wattmarea
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-wattmarea}
+    ports: ["127.0.0.1:5433:5432"]
+    volumes: ["db:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U wattmarea"]
+      interval: 3s
+      retries: 20
+
+  # Buzón de desarrollo: http://localhost:8025
+  mail:
+    image: docker.io/axllent/mailpit:latest
+    ports: ["127.0.0.1:1025:1025", "127.0.0.1:8025:8025"]
+
+  app:
+    build:
+      context: .
+      dockerfile: Containerfile
+    profiles: ["app"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://wattmarea:${POSTGRES_PASSWORD:-wattmarea}@db:5432/wattmarea
+      BIND: 0.0.0.0:8090
+      WEB_DIR: /app/web
+    ports: ["127.0.0.1:8090:8090"]
+    depends_on:
+      db: { condition: service_healthy }
+    restart: unless-stopped
+
+volumes:
+  db:

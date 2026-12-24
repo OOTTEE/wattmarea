@@ -1,0 +1,91 @@
+import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { ApiError, api, message } from "./api";
+
+/** Carga una ruta y la repite cada `everyMs`. Si caduca la sesión, vuelve al login. */
+export function useLoad<T>(path: string, everyMs?: number) {
+  const [data, setData] = useState<T>();
+  const [error, setError] = useState<string>();
+  const reload = useCallback(async () => {
+    try {
+      setData(await api<T>("GET", path));
+      setError(undefined);
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) location.reload();
+      else setError(message(e));
+    }
+  }, [path]);
+  useEffect(() => {
+    void reload();
+    if (!everyMs) return;
+    const id = setInterval(() => void reload(), everyMs);
+    return () => clearInterval(id);
+  }, [reload, everyMs]);
+  return { data, error, reload };
+}
+
+/** Ejecuta una acción y muestra si está en curso y su resultado. */
+export function useAction() {
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<{ ok: boolean; text: string }>();
+  const running = useRef(false);
+  const run = async (fn: () => Promise<string | void>) => {
+    if (running.current) return;
+    running.current = true;
+    setBusy(true);
+    setNote(undefined);
+    try {
+      const text = await fn();
+      if (text) setNote({ ok: true, text });
+    } catch (e) {
+      setNote({ ok: false, text: message(e) });
+    } finally {
+      running.current = false;
+      setBusy(false);
+    }
+  };
+  return { busy, note, run };
+}
+
+export function Note({ note }: { note?: { ok: boolean; text: string } }) {
+  return (
+    <p role="status" className={note ? `note ${note.ok ? "ok" : "bad"}` : "note empty"}>
+      {note && `${note.ok ? "✓" : "⚠"} ${note.text}`}
+    </p>
+  );
+}
+
+export function Form(props: { onSubmit: (data: FormData) => void; children: ReactNode }) {
+  const submit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    props.onSubmit(new FormData(e.currentTarget));
+  };
+  return <form onSubmit={submit}>{props.children}</form>;
+}
+
+type FieldProps = { label: string; hint?: ReactNode } & React.InputHTMLAttributes<HTMLInputElement>;
+export function Field({ label, hint, ...input }: FieldProps) {
+  return (
+    <label className="field">
+      <span>{label}</span>
+      <input {...input} />
+      {hint && <small>{hint}</small>}
+    </label>
+  );
+}
+
+export function Tabs<T extends string>(props: {
+  label: string;
+  value: T;
+  options: [T, string][];
+  onChange: (v: T) => void;
+}) {
+  return (
+    <div className="tabs" role="group" aria-label={props.label}>
+      {props.options.map(([v, text]) => (
+        <button key={v} type="button" aria-pressed={v === props.value} onClick={() => props.onChange(v)}>
+          {text}
+        </button>
+      ))}
+    </div>
+  );
+}

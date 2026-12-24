@@ -1,0 +1,42 @@
+pub mod api;
+pub mod bot;
+pub mod config;
+pub mod crypto;
+pub mod energy;
+pub mod error;
+pub mod jobs;
+pub mod notify;
+pub mod prices;
+pub mod ratelimit;
+pub mod shelly;
+
+use std::sync::Arc;
+
+use sqlx::PgPool;
+
+pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!();
+
+#[derive(Clone)]
+pub struct AppState {
+    pub db: PgPool,
+    pub config: Arc<config::Config>,
+    pub cipher: Arc<crypto::Cipher>,
+    pub shelly: Arc<shelly::ShellyClient>,
+    pub prices: Arc<prices::PriceService>,
+    pub notifiers: Arc<notify::Notifiers>,
+    pub limiter: Arc<ratelimit::RateLimiter>,
+}
+
+impl AppState {
+    pub fn new(db: PgPool, config: config::Config) -> anyhow::Result<Self> {
+        Ok(Self {
+            cipher: Arc::new(crypto::Cipher::new(&config.app_secret)),
+            shelly: Arc::new(shelly::ShellyClient::new(config.shelly_base_url.clone())?),
+            prices: Arc::new(prices::PriceService::pvpc(db.clone())?),
+            notifiers: Arc::new(notify::Notifiers::new(&config)?),
+            limiter: Arc::default(),
+            config: Arc::new(config),
+            db,
+        })
+    }
+}
