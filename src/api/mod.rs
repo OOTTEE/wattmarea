@@ -1,4 +1,5 @@
-mod auth;
+mod assistant;
+pub(crate) mod auth;
 mod channels;
 mod energy;
 mod prices;
@@ -9,7 +10,7 @@ use axum::{
     Json, Router,
     extract::{FromRequestParts, State},
     http::{HeaderName, HeaderValue, StatusCode, request::Parts},
-    routing::{delete, get, post, put},
+    routing::{get, post, put},
 };
 use axum_extra::extract::CookieJar;
 use rust_decimal::Decimal;
@@ -88,15 +89,20 @@ pub fn router(state: AppState) -> Router {
         .route("/me", get(settings::me).put(settings::update))
         .route("/prices", get(prices::get))
         .route("/energy", get(energy::get))
+        .route("/energy/history", get(energy::history))
+        .route("/energy/devices", get(energy::devices))
         .route("/shelly", get(shelly::get))
         .route("/shelly/tariff", put(shelly::put_tariff).delete(shelly::delete_tariff))
-        .route("/shelly/meter/test", post(shelly::test_meter))
-        .route("/shelly/meter", put(shelly::put_meter).delete(shelly::delete_meter))
-        .route("/channels", get(channels::list))
-        .route("/me/summary", put(channels::set_summary))
-        .route("/channels/telegram/link", post(channels::telegram_link))
-        .route("/channels/{kind}", delete(channels::remove).put(channels::set_enabled))
-        .route("/channels/{kind}/test", post(channels::test))
+        .route("/shelly/meters", post(shelly::add_meter))
+        .route("/shelly/meters/test", post(shelly::test_meter))
+        .route("/shelly/meters/{id}", put(shelly::update_meter).delete(shelly::remove_meter))
+        .route("/assistant", get(assistant::get).put(assistant::update).delete(assistant::clear))
+        .route("/channels", get(channels::list).post(channels::create))
+        .route("/channels/{id}", put(channels::update).delete(channels::remove))
+        .route("/channels/{id}/invite", post(channels::invite))
+        .route("/channels/{id}/test", post(channels::test))
+        .route("/recipients/confirm", post(channels::confirm))
+        .route("/recipients/leave", post(channels::leave))
         .fallback(not_found)
         .layer(SetResponseHeaderLayer::overriding(
             HeaderName::from_static("cache-control"),

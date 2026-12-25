@@ -1,6 +1,10 @@
 //! API cloud de Shelly: envío de la tarifa en vivo y lectura del medidor.
 
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use anyhow::{Context, bail};
 use rust_decimal::Decimal;
@@ -12,15 +16,21 @@ use url::Url;
 pub struct ShellyClient {
     http: reqwest::Client,
     base_override: Option<Url>,
-    next_slot: Mutex<HashMap<String, Instant>>,
+    /// Por cuenta: cuándo se puede volver a preguntar. Bloqueado mientras hay una petición en curso.
+    turns: Mutex<HashMap<String, Arc<Mutex<Instant>>>>,
+    /// Claves que solo acepta la ruta clásica: evita repetir el rechazo en cada lectura.
+    legacy_keys: Mutex<HashSet<String>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize)]
 pub struct Reading {
     pub channel: i16,
     pub power_w: f64,
     /// Energía importada acumulada.
     pub total_wh: f64,
+    /// Potencia aparente. No la dan todos los modelos.
+    pub apparent_va: Option<f64>,
+    pub voltage: Option<f64>,
 }
 
 /// Solo https y *.shelly.cloud: evita que un usuario dirija el servidor a otras redes.
@@ -77,37 +87,93 @@ pub fn parse_auth_key(raw: &str) -> anyhow::Result<String> {
 )]
 struct KeyRejected;
 
+#[derive(Debug, thiserror::Error)]
+#[error("Shelly: demasiadas peticiones. Espera un minuto y repite")]
+struct TooManyRequests;
+
+/// Pausa entre la respuesta de Shelly y la petición siguiente. El límite es de una por segundo.
+const PAUSE: Duration = Duration::from_millis(1100);
+/// Espera antes de repetir una petición rechazada por exceso.
+const RETRY_PAUSE: Duration = Duration::from_millis(2500);
+
 /// Shelly usa el 401 tanto para una clave no válida como para el exceso de peticiones.
-fn auth_error(status: u16, body: &Value) -> String {
+fn auth_error(status: u16, body: &Value) -> anyhow::Error {
     let errors = &body["errors"];
-    if errors.get("max_req").is_some() {
-        "Shelly: demasiadas peticiones. Espera un minuto y repite".into()
+    if errors.get("invalid_token").is_some() {
+        KeyRejected.into()
+    } else if errors.get("max_req").is_some() {
+        TooManyRequests.into()
     } else {
         let codes: Vec<_> = errors.as_object().into_iter().flatten().map(|(k, _)| k.as_str()).collect();
-        format!("Shelly denegó el acceso ({status} {})", codes.join(", "))
+        anyhow::anyhow!("Shelly denegó el acceso ({status} {})", codes.join(", "))
     }
 }
 
-/// Gen2+ (Pro EM): em1:N y em1data:N. Gen1 (Shelly EM): emeters[N].
+/// Gen2+: em1:N con em1data:N (Pro EM), switch:N y pm1:N (enchufes y relés con medición).
+/// Gen1: emeters[N] (Shelly EM) y meters[N] (enchufes).
 pub fn parse_readings(status: &Value) -> Vec<Reading> {
     let mut out = Vec::new();
     if let Some(emeters) = status["emeters"].as_array() {
         for (i, m) in emeters.iter().enumerate() {
             if let (Some(power_w), Some(total_wh)) = (m["power"].as_f64(), m["total"].as_f64()) {
-                out.push(Reading { channel: i as i16, power_w, total_wh });
+                out.push(Reading {
+                    channel: i as i16,
+                    power_w,
+                    total_wh,
+                    apparent_va: m["reactive"].as_f64().map(|q| power_w.hypot(q)),
+                    voltage: m["voltage"].as_f64(),
+                });
             }
         }
         return out;
     }
     for channel in 0..4i16 {
-        let em = &status[format!("em1:{channel}")];
-        let data = &status[format!("em1data:{channel}")];
-        if let (Some(power_w), Some(total_wh)) = (em["act_power"].as_f64(), data["total_act_energy"].as_f64())
-        {
-            out.push(Reading { channel, power_w, total_wh });
+        let part = |name: &str| &status[format!("{name}:{channel}")];
+        let em = part("em1");
+        let found = [
+            (em, em["act_power"].as_f64(), part("em1data")["total_act_energy"].as_f64()),
+            (part("switch"), part("switch")["apower"].as_f64(), part("switch")["aenergy"]["total"].as_f64()),
+            (part("pm1"), part("pm1")["apower"].as_f64(), part("pm1")["aenergy"]["total"].as_f64()),
+        ]
+        .into_iter()
+        .find_map(|(v, power, total)| Some((v, power?, total?)));
+        if let Some((v, power_w, total_wh)) = found {
+            let voltage = v["voltage"].as_f64();
+            let by_current = voltage.zip(v["current"].as_f64()).map(|(v, a)| v * a);
+            let apparent_va = v["aprt_power"].as_f64().or(by_current);
+            out.push(Reading { channel, power_w, total_wh, apparent_va, voltage });
+        }
+    }
+    if out.is_empty() {
+        for (i, m) in status["meters"].as_array().into_iter().flatten().enumerate() {
+            if let (Some(power_w), Some(watt_min)) = (m["power"].as_f64(), m["total"].as_f64()) {
+                out.push(Reading {
+                    channel: i as i16,
+                    power_w,
+                    total_wh: watt_min / 60.0,
+                    ..Default::default()
+                });
+            }
         }
     }
     out
+}
+
+/// Máximo de dispositivos por petición en la v2.
+pub const MAX_DEVICES: usize = 10;
+
+fn readings_of(online: &Value, status: &Value) -> anyhow::Result<Vec<Reading>> {
+    if online.as_i64() == Some(0) || *online == false {
+        bail!("El dispositivo está desconectado");
+    }
+    let readings = parse_readings(status);
+    if readings.is_empty() {
+        // Solo nombres de campos, para poder dar soporte a otros modelos.
+        let keys: Vec<_> = status.as_object().into_iter().flatten().map(|(k, _)| k).collect();
+        tracing::warn!(?keys, "medidor no reconocido");
+        bail!("El dispositivo no tiene un medidor compatible");
+    }
+    Ok(readings)
 }
 
 impl ShellyClient {
@@ -122,7 +188,8 @@ impl ShellyClient {
                 .user_agent("wattmarea")
                 .build()?,
             base_override,
-            next_slot: Mutex::default(),
+            turns: Mutex::default(),
+            legacy_keys: Mutex::default(),
         })
     }
 
@@ -160,42 +227,64 @@ impl ShellyClient {
         }
     }
 
-    /// Lee todos los canales del medidor.
+    /// Lee todos los canales de un dispositivo.
     pub async fn read(&self, server: &str, auth_key: &str, device: &str) -> anyhow::Result<Vec<Reading>> {
-        let (online, status) = match self.status_v2(server, auth_key, device).await {
-            // Shelly no siempre acepta la misma clave en las dos rutas.
-            Err(e) if e.is::<KeyRejected>() => {
-                let r = self.status_v1(server, auth_key, device).await?;
-                tracing::info!("Shelly: clave rechazada en v2 y aceptada en v1");
-                r
-            }
-            r => r?,
-        };
-        if online.as_i64() == Some(0) || online == false {
-            bail!("El dispositivo está desconectado");
-        }
-        let readings = parse_readings(&status);
-        if readings.is_empty() {
-            // Solo nombres de campos, para poder dar soporte a otros modelos.
-            let keys: Vec<_> = status.as_object().into_iter().flatten().map(|(k, _)| k).collect();
-            tracing::warn!(?keys, "medidor no reconocido");
-            bail!("El dispositivo no tiene un medidor compatible");
-        }
-        Ok(readings)
+        self.read_many(server, auth_key, &[device]).await?.remove(0)
     }
 
-    async fn status_v2(&self, server: &str, key: &str, device: &str) -> anyhow::Result<(Value, Value)> {
+    /// Lee varios dispositivos de una cuenta, como mucho `MAX_DEVICES`. El resultado sigue su orden.
+    /// Un dispositivo que falla no impide leer los demás.
+    pub async fn read_many(
+        &self,
+        server: &str,
+        auth_key: &str,
+        devices: &[&str],
+    ) -> anyhow::Result<Vec<anyhow::Result<Vec<Reading>>>> {
+        if !self.legacy_keys.lock().await.contains(auth_key) {
+            match self.status_v2(server, auth_key, devices).await {
+                // Shelly no siempre acepta la misma clave en las dos rutas.
+                Err(e) if e.is::<KeyRejected>() => {}
+                r => return r,
+            }
+        }
+        let mut out = Vec::new();
+        for device in devices {
+            match self.status_v1(server, auth_key, device).await {
+                Ok((online, status)) => out.push(readings_of(&online, &status)),
+                Err(e) if e.is::<KeyRejected>() => {
+                    self.legacy_keys.lock().await.remove(auth_key);
+                    return Err(e);
+                }
+                Err(e) => out.push(Err(e)),
+            }
+        }
+        if out.iter().any(Result::is_ok) && self.legacy_keys.lock().await.insert(auth_key.to_owned()) {
+            tracing::info!("Shelly: clave rechazada en v2 y aceptada en v1");
+        }
+        Ok(out)
+    }
+
+    async fn status_v2(
+        &self,
+        server: &str,
+        key: &str,
+        devices: &[&str],
+    ) -> anyhow::Result<Vec<anyhow::Result<Vec<Reading>>>> {
         let mut url: Url = format!("https://{server}/v2/devices/api/get").parse()?;
         url.query_pairs_mut().append_pair("auth_key", key);
-        let body = json!({ "ids": [device], "select": ["status"] });
-        let mut res = self.request(key, self.http.post(self.target(url)).json(&body)).await?;
-        let dev = res
-            .as_array_mut()
-            .and_then(|a| {
-                a.iter_mut().find(|d| d["id"].as_str().is_some_and(|i| i.eq_ignore_ascii_case(device)))
+        let body = json!({ "ids": devices, "select": ["status"] });
+        let res = self.request(key, self.http.post(self.target(url)).json(&body)).await?;
+        let list = res.as_array().context("Shelly envió una respuesta que no se entiende")?;
+        Ok(devices
+            .iter()
+            .map(|id| {
+                let dev = list
+                    .iter()
+                    .find(|d| d["id"].as_str().is_some_and(|i| i.eq_ignore_ascii_case(id)))
+                    .context("El dispositivo no aparece en la cuenta")?;
+                readings_of(&dev["online"], &dev["status"])
             })
-            .context("El dispositivo no aparece en la cuenta")?;
-        Ok((dev["online"].take(), dev["status"].take()))
+            .collect())
     }
 
     /// Ruta clásica, marcada como obsoleta por Shelly.
@@ -209,34 +298,42 @@ impl ShellyClient {
         Ok((res["data"]["online"].take(), res["data"]["device_status"].take()))
     }
 
+    /// Una petición a la vez por cuenta, con una pausa contada desde la respuesta anterior: si se
+    /// contara desde el envío, una conexión lenta haría que dos llegaran juntas a Shelly.
     async fn request(&self, key: &str, req: reqwest::RequestBuilder) -> anyhow::Result<Value> {
-        self.wait_turn(key).await;
-        let res = req.send().await.map_err(|e| e.without_url())?;
-        match res.status().as_u16() {
-            200 => Ok(res.json().await.map_err(|e| e.without_url())?),
-            s @ (401 | 403) => {
-                let body: Value = res.json().await.unwrap_or_default();
-                if body["errors"].get("invalid_token").is_some() {
-                    return Err(KeyRejected.into());
-                }
-                bail!("{}", auth_error(s, &body));
-            }
-            429 => bail!("Shelly: demasiadas peticiones"),
-            s => bail!("Shelly respondió {s}"),
+        let turn = self.turn(key).await;
+        let mut free_at = turn.lock().await;
+        tokio::time::sleep_until(*free_at).await;
+        let again = req.try_clone();
+        let mut res = send(req).await;
+        // La app de Shelly u otro programa con la misma clave también gastan el límite.
+        if let (Err(e), Some(again)) = (&res, again)
+            && e.is::<TooManyRequests>()
+        {
+            tokio::time::sleep(RETRY_PAUSE).await;
+            res = send(again).await;
         }
+        *free_at = Instant::now() + PAUSE;
+        res
     }
 
-    /// Una petición por segundo y cuenta.
-    async fn wait_turn(&self, auth_key: &str) {
-        let at = {
-            let mut map = self.next_slot.lock().await;
-            let now = Instant::now();
-            map.retain(|_, t| *t > now);
-            let slot = map.get(auth_key).copied().unwrap_or(now);
-            map.insert(auth_key.to_owned(), slot + Duration::from_millis(1100));
-            slot
-        };
-        tokio::time::sleep_until(at).await;
+    async fn turn(&self, key: &str) -> Arc<Mutex<Instant>> {
+        let mut map = self.turns.lock().await;
+        let now = Instant::now();
+        // Se olvidan las cuentas sin peticiones en curso ni pausa pendiente.
+        map.retain(|_, t| Arc::strong_count(t) > 1 || t.try_lock().is_ok_and(|at| *at > now));
+        map.entry(key.to_owned()).or_insert_with(|| Arc::new(Mutex::new(now))).clone()
+    }
+}
+
+async fn send(req: reqwest::RequestBuilder) -> anyhow::Result<Value> {
+    // Los errores de reqwest incluyen la URL, que contiene la clave.
+    let res = req.send().await.map_err(|e| e.without_url())?;
+    match res.status().as_u16() {
+        200 => Ok(res.json().await.map_err(|e| e.without_url())?),
+        s @ (401 | 403) => Err(auth_error(s, &res.json().await.unwrap_or_default())),
+        429 => Err(TooManyRequests.into()),
+        s => bail!("Shelly respondió {s}"),
     }
 }
 
@@ -268,7 +365,7 @@ mod tests {
         assert_eq!(parse_auth_key(" ab\ncd ef ").unwrap(), "abcdef");
         assert!(parse_auth_key("https://a.shelly.cloud/v2/users/pp-ltu/x").is_err());
         assert!(parse_auth_key("  ").is_err());
-        let e = |code: &str| auth_error(401, &json!({"errors": {code: "x"}}));
+        let e = |code: &str| auth_error(401, &json!({"errors": {code: "x"}})).to_string();
         assert!(e("max_req").contains("demasiadas"));
         assert!(e("otro").contains("401 otro"));
     }
@@ -285,12 +382,91 @@ mod tests {
     fn readings_gen1_and_gen2() {
         let g1 = json!({"emeters": [{"power": 350.5, "total": 1200.0}, {"power": 0, "total": 3}]});
         assert_eq!(parse_readings(&g1).len(), 2);
-        assert_eq!(parse_readings(&g1)[0], Reading { channel: 0, power_w: 350.5, total_wh: 1200.0 });
+        assert_eq!(
+            parse_readings(&g1)[0],
+            Reading { channel: 0, power_w: 350.5, total_wh: 1200.0, ..Default::default() }
+        );
         let g2 = json!({
             "em1:0": {"act_power": 420.0}, "em1data:0": {"total_act_energy": 5000.5},
             "em1:1": {"act_power": 10.0}, "em1data:1": {"total_act_energy": 7.0}
         });
-        assert_eq!(parse_readings(&g2)[1], Reading { channel: 1, power_w: 10.0, total_wh: 7.0 });
+        assert_eq!(
+            parse_readings(&g2)[1],
+            Reading { channel: 1, power_w: 10.0, total_wh: 7.0, ..Default::default() }
+        );
         assert!(parse_readings(&json!({"sys": {}})).is_empty());
+    }
+
+    #[test]
+    fn readings_of_plugs_and_apparent_power() {
+        let one = |v| parse_readings(&v).remove(0);
+        let plug = one(json!({"switch:0": {
+            "apower": 100.0, "voltage": 230.0, "current": 0.5, "aenergy": {"total": 42.0}}}));
+        assert_eq!((plug.total_wh, plug.apparent_va, plug.voltage), (42.0, Some(115.0), Some(230.0)));
+        let pm = one(json!({"pm1:0": {"apower": 8.0, "aenergy": {"total": 1.0}}}));
+        assert_eq!((pm.power_w, pm.apparent_va), (8.0, None));
+        // La primera generación cuenta en vatios-minuto.
+        let old = one(json!({"meters": [{"power": 60.0, "total": 600}]}));
+        assert_eq!(old.total_wh, 10.0);
+        let em = one(json!({"em1:0": {"act_power": 300.0, "aprt_power": 310.0, "voltage": 231.0},
+                            "em1data:0": {"total_act_energy": 5.0}, "switch:0": {"output": false}}));
+        assert_eq!(em.apparent_va, Some(310.0));
+        let em =
+            one(json!({"emeters": [{"power": 30.0, "reactive": -40.0, "voltage": 229.0, "total": 1.0}]}));
+        assert_eq!(em.apparent_va, Some(50.0));
+        // Un relé sin medición no es un medidor.
+        assert!(parse_readings(&json!({"switch:0": {"output": true}, "meters": [{"power": 0}]})).is_empty());
+    }
+
+    const STATUS: &str = r#"[{"id":"em","online":1,"status":{"em1:0":{"act_power":1.0},"em1data:0":{"total_act_energy":2.0}}}]"#;
+
+    /// Dos lecturas a la vez, con la primera respuesta lenta: la segunda espera a que termine.
+    #[tokio::test]
+    async fn requests_are_spaced_from_the_previous_response() {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::any};
+        const SLOW: Duration = Duration::from_millis(1500);
+        let server = MockServer::start().await;
+        let arrivals = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = arrivals.clone();
+        Mock::given(any())
+            .respond_with(move |_: &wiremock::Request| {
+                log.lock().unwrap().push(std::time::Instant::now());
+                ResponseTemplate::new(200).set_body_raw(STATUS, "application/json").set_delay(SLOW)
+            })
+            .mount(&server)
+            .await;
+        let c = ShellyClient::new(Some(server.uri().parse().unwrap())).unwrap();
+        let (a, b) = tokio::join!(c.read("x", "k", "em"), c.read("x", "k", "em"));
+        assert!(a.is_ok() && b.is_ok());
+        let at = arrivals.lock().unwrap().clone();
+        assert_eq!(at.len(), 2);
+        assert!(at[1] - at[0] >= SLOW + Duration::from_secs(1), "{:?}", at[1] - at[0]);
+    }
+
+    #[tokio::test]
+    async fn too_many_requests_is_retried_once() {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::any};
+        // Shelly lo indica de dos formas.
+        let limit = [
+            ResponseTemplate::new(429),
+            ResponseTemplate::new(401).set_body_json(json!({"errors": {"max_req": "x"}})),
+        ];
+        let checks = limit.map(|refused| async move {
+            let server = MockServer::start().await;
+            Mock::given(any()).respond_with(refused.clone()).up_to_n_times(1).mount(&server).await;
+            Mock::given(any())
+                .respond_with(ResponseTemplate::new(200).set_body_raw(STATUS, "application/json"))
+                .up_to_n_times(1)
+                .mount(&server)
+                .await;
+            Mock::given(any()).respond_with(refused).mount(&server).await;
+            let c = ShellyClient::new(Some(server.uri().parse().unwrap())).unwrap();
+            assert_eq!(c.read("x", "k", "em").await.unwrap()[0].power_w, 1.0);
+            // Si sigue rechazando, no insiste.
+            assert!(c.read("x", "k", "em").await.unwrap_err().is::<TooManyRequests>());
+            assert_eq!(server.received_requests().await.unwrap().len(), 4);
+        });
+        let [a, b] = checks;
+        tokio::join!(a, b);
     }
 }

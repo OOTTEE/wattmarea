@@ -58,32 +58,65 @@ function AuthForm({ mode, onLogin }: { mode: Mode; onLogin: () => void }) {
 }
 
 /** Páginas a las que llevan los enlaces de los mails. */
-export function TokenPage({ page, token }: { page: "verificar" | "restablecer"; token: string }) {
+const PAGES = {
+  verificar: { title: "Confirmar cuenta", action: "Confirmar", path: "/auth/verify", done: "Cuenta creada." },
+  restablecer: {
+    title: "Nueva contraseña",
+    action: "Cambiar contraseña",
+    path: "/auth/reset",
+    done: "Contraseña cambiada.",
+  },
+  confirmar: {
+    title: "Avisos del precio de la luz",
+    action: "Aceptar los avisos",
+    path: "/recipients/confirm",
+    done: "Listo. Recibirás los avisos en tu mail.",
+  },
+  baja: {
+    title: "Dejar de recibir avisos",
+    action: "Darme de baja",
+    path: "/recipients/leave",
+    done: "Hecho. No recibirás más avisos.",
+  },
+};
+export type Page = keyof typeof PAGES;
+export const isPage = (p: string): p is Page => Object.hasOwn(PAGES, p);
+
+export function TokenPage({ page, token }: { page: Page; token: string }) {
   const { busy, note, run } = useAction();
-  const verify = page === "verificar";
+  const { title, action, path, done } = PAGES[page];
   return (
     <section className="panel narrow">
-      <h2>{verify ? "Confirmar cuenta" : "Nueva contraseña"}</h2>
+      <h2>{title}</h2>
       {note?.ok ? null : (
         <Form
           onSubmit={(d) =>
             run(async () => {
-              if (verify) await api("POST", "/auth/verify", { token });
-              else await api("POST", "/auth/reset", { token, password: d.get("password") });
-              return verify ? "Cuenta creada." : "Contraseña cambiada.";
+              await api("POST", path, { token, password: d.get("password") ?? undefined });
+              return done;
             })
           }
         >
-          {!verify && (
-            <Field label="Contraseña" name="password" type="password" autoComplete="new-password" minLength={10} required hint="Al menos 10 caracteres." />
+          {page === "restablecer" && (
+            <Field
+              label="Contraseña"
+              name="password"
+              type="password"
+              autoComplete="new-password"
+              minLength={10}
+              required
+              hint="Al menos 10 caracteres."
+            />
           )}
-          <button disabled={busy}>{verify ? "Confirmar" : "Cambiar contraseña"}</button>
+          <button disabled={busy}>{action}</button>
         </Form>
       )}
       <Note note={note} />
-      <p className="links">
-        <a href="#/">Ir a la entrada</a>
-      </p>
+      {(page === "verificar" || page === "restablecer") && (
+        <p className="links">
+          <a href="#/">Ir a la entrada</a>
+        </p>
+      )}
     </section>
   );
 }

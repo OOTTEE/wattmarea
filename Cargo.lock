@@ -3330,6 +3330,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "hex",
+ "hmac",
  "http-body-util",
  "lettre",
  "rand 0.10.5",

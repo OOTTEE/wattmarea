@@ -1,3 +1,5 @@
+//! Destinatarios de los avisos de una cuenta.
+
 use std::time::Duration;
 
 use axum::{
@@ -6,133 +8,252 @@ use axum::{
     http::StatusCode,
 };
 use chrono::{TimeDelta, Utc};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use uuid::Uuid;
 
-use super::User;
+use super::{User, auth};
 use crate::{
     AppState, crypto,
     error::{AppError, AppResult},
-    notify::Message,
+    notify::{Message, Notifier, add_leave_link},
 };
 
+const MAX_RECIPIENTS: i64 = 20;
+const HOUR: Duration = Duration::from_secs(3600);
+
+#[derive(Serialize, sqlx::FromRow)]
+struct Recipient {
+    id: Uuid,
+    kind: String,
+    name: String,
+    /// Solo el mail: el identificador de un chat no le dice nada a nadie.
+    email: Option<String>,
+    receives_prices: bool,
+    receives_spending: bool,
+    verified: bool,
+}
+
 pub async fn list(user: User, State(s): State<AppState>) -> AppResult<Json<Value>> {
-    let rows: Vec<(String, bool)> =
-        sqlx::query_as("SELECT kind, enabled FROM notification_channels WHERE user_id = $1")
-            .bind(user.id)
-            .fetch_all(&s.db)
-            .await?;
-    let get = |k: &str| rows.iter().find(|r| r.0 == k).map(|r| r.1);
-    let daily_summary: bool = sqlx::query_scalar("SELECT daily_summary FROM users WHERE id = $1")
-        .bind(user.id)
-        .fetch_one(&s.db)
-        .await?;
+    let recipients: Vec<Recipient> = sqlx::query_as(
+        "SELECT id, kind, name, CASE WHEN kind = 'email' THEN address END AS email,
+                receives_prices, receives_spending, verified_at IS NOT NULL AS verified
+         FROM notification_channels WHERE user_id = $1 ORDER BY name, id",
+    )
+    .bind(user.id)
+    .fetch_all(&s.db)
+    .await?;
     Ok(Json(json!({
-        "daily_summary": daily_summary,
-        "email": { "available": true, "linked": get("email").is_some(), "enabled": get("email") == Some(true) },
-        "telegram": {
-            "available": s.notifiers.telegram.is_some(),
-            "linked": get("telegram").is_some(),
-            "enabled": get("telegram") == Some(true),
-        },
+        "telegram_available": s.notifiers.telegram.is_some(),
+        "max": MAX_RECIPIENTS,
+        "recipients": recipients,
     })))
 }
 
-pub async fn telegram_link(user: User, State(s): State<AppState>) -> AppResult<Json<Value>> {
-    let tg = s
-        .notifiers
-        .telegram
-        .as_ref()
-        .ok_or_else(|| AppError::bad("Telegram no está configurado en este servidor."))?;
-    let bot = tg.username().await?;
-    let (code, hash) = crypto::new_token();
-    let mut tx = s.db.begin().await?;
-    sqlx::query("DELETE FROM telegram_link_codes WHERE user_id = $1").bind(user.id).execute(&mut *tx).await?;
-    sqlx::query("INSERT INTO telegram_link_codes (code_hash, user_id, expires_at) VALUES ($1, $2, $3)")
-        .bind(hash)
-        .bind(user.id)
-        .bind(Utc::now() + TimeDelta::minutes(15))
-        .execute(&mut *tx)
-        .await?;
-    tx.commit().await?;
-    Ok(Json(json!({ "url": format!("https://t.me/{bot}?start={code}") })))
+fn missing() -> AppError {
+    AppError::User(StatusCode::NOT_FOUND, "Ese destinatario no existe.".into())
 }
 
-fn missing() -> AppError {
-    AppError::User(StatusCode::NOT_FOUND, "Ese canal no está vinculado.".into())
+fn clean_name(raw: &str) -> AppResult<String> {
+    let name = raw.trim();
+    if name.is_empty() || name.chars().count() > 60 {
+        return Err(AppError::bad("El nombre debe tener entre 1 y 60 caracteres."));
+    }
+    Ok(name.to_owned())
 }
 
 #[derive(Deserialize)]
-pub struct Enabled {
-    enabled: bool,
+pub struct NewRecipient {
+    kind: String,
+    name: String,
+    email: Option<String>,
+    receives_prices: bool,
+    receives_spending: bool,
 }
 
-/// Resumen del gasto del día anterior, por los canales activos.
-pub async fn set_summary(
+pub async fn create(
     user: User,
     State(s): State<AppState>,
-    Json(r): Json<Enabled>,
-) -> AppResult<StatusCode> {
-    sqlx::query("UPDATE users SET daily_summary = $2 WHERE id = $1")
+    Json(r): Json<NewRecipient>,
+) -> AppResult<Json<Value>> {
+    let name = clean_name(&r.name)?;
+    let address = match r.kind.as_str() {
+        "email" => Some(auth::clean_email(r.email.as_deref().unwrap_or_default())?),
+        "telegram" if s.notifiers.telegram.is_some() => None,
+        "telegram" => return Err(AppError::bad("Telegram no está configurado en este servidor.")),
+        _ => return Err(AppError::bad("Ese tipo de aviso no existe.")),
+    };
+    // El mail de la propia cuenta ya se confirmó al registrarse.
+    let verified = address.as_deref() == Some(user.email.as_str());
+    let mut tx = s.db.begin().await?;
+    // Bloquea la cuenta para que dos altas a la vez no superen el máximo.
+    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE").bind(user.id).execute(&mut *tx).await?;
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM notification_channels WHERE user_id = $1")
         .bind(user.id)
-        .bind(r.enabled)
-        .execute(&s.db)
+        .fetch_one(&mut *tx)
         .await?;
-    Ok(StatusCode::NO_CONTENT)
+    if count >= MAX_RECIPIENTS {
+        return Err(AppError::bad(format!("El máximo es {MAX_RECIPIENTS} destinatarios.")));
+    }
+    let id: Option<Uuid> = sqlx::query_scalar(
+        "INSERT INTO notification_channels
+           (user_id, kind, name, address, receives_prices, receives_spending, verified_at)
+         VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $7 THEN now() END)
+         ON CONFLICT DO NOTHING RETURNING id",
+    )
+    .bind(user.id)
+    .bind(&r.kind)
+    .bind(name)
+    .bind(&address)
+    .bind(r.receives_prices)
+    .bind(r.receives_spending)
+    .bind(verified)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let id = id.ok_or_else(|| AppError::bad("Ese mail ya está en la lista."))?;
+    tx.commit().await?;
+    if verified {
+        return Ok(Json(json!({ "id": id })));
+    }
+    let url = invite_to(&s, &user, id, address.as_deref()).await?;
+    Ok(Json(json!({ "id": id, "url": url })))
 }
 
-pub async fn set_enabled(
+/// Crea una invitación. Para Telegram devuelve el enlace; para mail, lo envía.
+async fn invite_to(s: &AppState, user: &User, id: Uuid, email: Option<&str>) -> AppResult<Option<String>> {
+    let allowed = s.limiter.hit(format!("invite:{}", user.id), 20, HOUR)
+        && email.is_none_or(|e| s.limiter.hit(format!("invite-to:{e}"), 3, HOUR));
+    if !allowed {
+        return Err(AppError::User(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Demasiadas invitaciones. Prueba dentro de una hora.".into(),
+        ));
+    }
+    let (token, hash) = crypto::new_token();
+    let mut tx = s.db.begin().await?;
+    sqlx::query("DELETE FROM recipient_invites WHERE channel_id = $1").bind(id).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO recipient_invites (token_hash, channel_id, expires_at) VALUES ($1, $2, $3)")
+        .bind(hash)
+        .bind(id)
+        .bind(Utc::now() + TimeDelta::days(3))
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    let Some(email) = email else {
+        let tg = s.notifiers.telegram.as_ref().ok_or_else(missing)?;
+        return Ok(Some(format!("https://t.me/{}?start={token}", tg.username().await?)));
+    };
+    // Sin el nombre escrito por el usuario: serviría para enviar textos a desconocidos.
+    let body = format!(
+        "{} quiere que recibas avisos de Wattmarea sobre el precio de la luz.\n\nPara aceptar, abre este enlace (caduca en 3 días):\n\n{}\n\nSi no te interesa, ignora este mensaje y no recibirás nada más.",
+        user.email,
+        auth::link(s, "confirmar", &token)
+    );
+    let msg = Message::text("Invitación a los avisos de Wattmarea", body);
+    s.notifiers.email.send(email, &msg).await.map_err(|e| {
+        tracing::warn!(error = format!("{e:#}"), "invitación no enviada");
+        AppError::User(StatusCode::BAD_GATEWAY, "No se pudo enviar la invitación. Reinténtalo.".into())
+    })?;
+    Ok(None)
+}
+
+/// Tipo, dirección y si está confirmado, solo si es de esta cuenta.
+async fn find(s: &AppState, user: &User, id: Uuid) -> AppResult<(String, Option<String>, bool)> {
+    sqlx::query_as(
+        "SELECT kind, address, verified_at IS NOT NULL FROM notification_channels
+         WHERE id = $1 AND user_id = $2",
+    )
+    .bind(id)
+    .bind(user.id)
+    .fetch_optional(&s.db)
+    .await?
+    .ok_or_else(missing)
+}
+
+pub async fn invite(user: User, State(s): State<AppState>, Path(id): Path<Uuid>) -> AppResult<Json<Value>> {
+    let (_, address, verified) = find(&s, &user, id).await?;
+    if verified {
+        return Err(AppError::bad("Ya está confirmado."));
+    }
+    Ok(Json(json!({ "url": invite_to(&s, &user, id, address.as_deref()).await? })))
+}
+
+#[derive(Deserialize)]
+pub struct Preferences {
+    name: String,
+    receives_prices: bool,
+    receives_spending: bool,
+}
+
+pub async fn update(
     user: User,
     State(s): State<AppState>,
-    Path(kind): Path<String>,
-    Json(r): Json<Enabled>,
+    Path(id): Path<Uuid>,
+    Json(r): Json<Preferences>,
 ) -> AppResult<StatusCode> {
-    let done = sqlx::query("UPDATE notification_channels SET enabled = $3 WHERE user_id = $1 AND kind = $2")
+    let done = sqlx::query(
+        "UPDATE notification_channels SET name = $3, receives_prices = $4, receives_spending = $5
+         WHERE id = $1 AND user_id = $2",
+    )
+    .bind(id)
+    .bind(user.id)
+    .bind(clean_name(&r.name)?)
+    .bind(r.receives_prices)
+    .bind(r.receives_spending)
+    .execute(&s.db)
+    .await?;
+    if done.rows_affected() == 0 { Err(missing()) } else { Ok(StatusCode::NO_CONTENT) }
+}
+
+pub async fn remove(user: User, State(s): State<AppState>, Path(id): Path<Uuid>) -> AppResult<StatusCode> {
+    let done = sqlx::query("DELETE FROM notification_channels WHERE id = $1 AND user_id = $2")
+        .bind(id)
         .bind(user.id)
-        .bind(kind)
-        .bind(r.enabled)
         .execute(&s.db)
         .await?;
     if done.rows_affected() == 0 { Err(missing()) } else { Ok(StatusCode::NO_CONTENT) }
 }
 
-pub async fn remove(
-    user: User,
-    State(s): State<AppState>,
-    Path(kind): Path<String>,
-) -> AppResult<StatusCode> {
-    if kind == "email" {
-        return Err(AppError::bad("El mail se puede desactivar, pero no borrar."));
-    }
-    sqlx::query("DELETE FROM notification_channels WHERE user_id = $1 AND kind = $2")
-        .bind(user.id)
-        .bind(kind)
-        .execute(&s.db)
-        .await?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-pub async fn test(user: User, State(s): State<AppState>, Path(kind): Path<String>) -> AppResult<StatusCode> {
+pub async fn test(user: User, State(s): State<AppState>, Path(id): Path<Uuid>) -> AppResult<StatusCode> {
+    let (kind, address, verified) = find(&s, &user, id).await?;
+    let address = address.filter(|_| verified).ok_or_else(|| AppError::bad("Todavía no ha confirmado."))?;
     if !s.limiter.hit(format!("test:{}", user.id), 5, Duration::from_secs(600)) {
         return Err(AppError::User(
             StatusCode::TOO_MANY_REQUESTS,
             "Demasiadas pruebas. Espera un poco.".into(),
         ));
     }
-    let address: Option<String> =
-        sqlx::query_scalar("SELECT address FROM notification_channels WHERE user_id = $1 AND kind = $2")
-            .bind(user.id)
-            .bind(&kind)
-            .fetch_optional(&s.db)
-            .await?;
-    let address = address.ok_or_else(missing)?;
     let notifier = s.notifiers.get(&kind).ok_or_else(missing)?;
-    notifier
-        .send(&address, &Message::text("Prueba de Wattmarea", "Los avisos de Wattmarea funcionan."))
-        .await
-        .map_err(|e| {
-            tracing::warn!(kind, error = format!("{e:#}"), "prueba de aviso fallida");
-            AppError::User(StatusCode::BAD_GATEWAY, "No se pudo enviar. Revisa la configuración.".into())
-        })?;
+    let mut message = Message::text("Prueba de Wattmarea", "Los avisos de Wattmarea funcionan.");
+    add_leave_link(&s, &kind, id, &mut message);
+    notifier.send(&address, &message).await.map_err(|e| {
+        tracing::warn!(kind, error = format!("{e:#}"), "prueba de aviso fallida");
+        AppError::User(StatusCode::BAD_GATEWAY, "No se pudo enviar. Revisa la configuración.".into())
+    })?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Pública: la persona invitada acepta desde el enlace del mail.
+pub async fn confirm(State(s): State<AppState>, Json(t): Json<auth::TokenOnly>) -> AppResult<StatusCode> {
+    let done = sqlx::query(
+        "WITH i AS (DELETE FROM recipient_invites WHERE token_hash = $1 AND expires_at > now()
+                      AND channel_id IN (SELECT id FROM notification_channels WHERE kind = 'email')
+                    RETURNING channel_id)
+         UPDATE notification_channels c SET verified_at = now() FROM i WHERE c.id = i.channel_id",
+    )
+    .bind(crypto::hash_token(&t.token))
+    .execute(&s.db)
+    .await?;
+    if done.rows_affected() == 0 {
+        return Err(AppError::bad("El enlace no es válido o ha caducado."));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Pública: baja desde el enlace que lleva cada mail. Repetirla no da error.
+pub async fn leave(State(s): State<AppState>, Json(t): Json<auth::TokenOnly>) -> AppResult<StatusCode> {
+    let id = crypto::check_leave_token(&s.config.app_secret, &t.token)
+        .ok_or_else(|| AppError::bad("El enlace no es válido."))?;
+    sqlx::query("DELETE FROM notification_channels WHERE id = $1").bind(id).execute(&s.db).await?;
     Ok(StatusCode::NO_CONTENT)
 }

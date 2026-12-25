@@ -1,7 +1,7 @@
 import { StrictMode, useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ApiError, type Me, api, message } from "./api";
-import { Auth, TokenPage } from "./Auth";
+import { Auth, TokenPage, isPage } from "./Auth";
 import { Dashboard } from "./Dashboard";
 import { Settings } from "./Settings";
 import "./styles.css";
@@ -33,7 +33,7 @@ function App() {
   }, []);
   useEffect(() => void load(), [load]);
 
-  const tokenPage = (page === "verificar" || page === "restablecer") && token ? page : undefined;
+  const tokenPage = isPage(page) && token ? page : undefined;
   return (
     <>
       <header>

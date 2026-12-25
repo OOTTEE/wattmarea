@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { type Energy, type Price, type Prices, type Shelly, fmt } from "./api";
-import { type Bar, BarChart } from "./Chart";
+import { type Price, type Prices, fmt } from "./api";
+import { BANDS, type Bar, BarChart } from "./Chart";
+import { Consumption } from "./Consumption";
 import { Tabs, useLoad } from "./ui";
 
 const MINUTE = 60_000;
@@ -41,6 +42,7 @@ function PricePanel({ taxes }: { taxes: boolean }) {
   const { timezone: tz, current } = data;
   const list = data[day].prices;
   const value = (p: Price) => (taxes ? p.price_kwh : p.base_kwh);
+  const band = data.today.prices.find((p) => p.starts_at === current?.starts_at)?.band;
   const label = taxes ? "con impuestos" : "sin impuestos";
   const range = (p: Price) => {
     const end = new Date(+new Date(p.starts_at) + p.duration_secs * 1000).toISOString();
@@ -59,6 +61,7 @@ function PricePanel({ taxes }: { taxes: boolean }) {
       label: fmt.hour(p.starts_at, tz).slice(0, 2),
       value: value(p),
       extra: `${fmt.price(p.price_kwh - p.base_kwh)} de impuestos`,
+      band: p.band,
       current: p.starts_at === current?.starts_at,
     };
   });
@@ -71,6 +74,11 @@ function PricePanel({ taxes }: { taxes: boolean }) {
           <p className="hero">
             {current ? fmt.price(value(current)) : "—"} <small>€/kWh</small>
           </p>
+          {band && (
+            <p>
+              <i className={`swatch ${band}`} /> Franja {BANDS.find(([b]) => b === band)![1].toLowerCase()} de hoy
+            </p>
+          )}
           <p className="muted">{current ? `${range(current)}, ${label}` : "Todavía no hay precio para esta hora."}</p>
         </div>
         {current && (
@@ -128,109 +136,23 @@ function PricePanel({ taxes }: { taxes: boolean }) {
   );
 }
 
-function EnergyPanel({ taxes }: { taxes: boolean }) {
-  const { data, error } = useLoad<Energy>("/energy", MINUTE);
-  const { data: shelly } = useLoad<Shelly>("/shelly", MINUTE);
-  const { data: prices } = useLoad<Prices>("/prices");
-  const [view, setView] = useState<"hours" | "days">("hours");
-  if (!data || !shelly || !prices) return <section className="panel">{error ?? "Cargando consumo…"}</section>;
-  if (!shelly.device_id && data.month.kwh === 0) {
-    return (
-      <section className="panel">
-        <h2>Tu consumo</h2>
-        <p className="empty-state">
-          Conecta tu Shelly EM para ver cuánto gastas. <a href="#/ajustes">Conectar Shelly</a>
-        </p>
-      </section>
-    );
-  }
-  const net = (x: { cost: number; cost_base: number }) => (taxes ? x.cost : x.cost_base);
-  const taxNote = (x: { cost: number; cost_base: number }) =>
-    `${taxes ? "incluye" : "más"} ${fmt.eur(x.cost - x.cost_base)} de impuestos`;
-  const cost = (c: number | null, est: boolean) => `${c === null ? "sin precio" : fmt.eur(c)}${est ? " (estimado)" : ""}`;
-  const bars: Bar[] =
-    view === "hours"
-      ? data.hours.map((h) => {
-          const label = fmt.hour(h.hour, prices.timezone);
-          return { key: label, label: label.slice(0, 2), value: h.kwh, extra: cost(taxes ? h.cost : h.cost_base, h.estimated) };
-        })
-      : data.days.map(({ date, total }) => ({
-          key: fmt.day(date),
-          label: String(Number(date.slice(8))),
-          value: total.kwh,
-          extra: cost(total.kwh_without_price > 0 ? null : net(total), total.estimated),
-        }));
-  return (
-    <section className="panel">
-      <div className="now">
-        <h2>Tu consumo</h2>
-        <Tabs
-          label="Periodo"
-          value={view}
-          onChange={setView}
-          options={[
-            ["hours", "Hoy por horas"],
-            ["days", "Mes por días"],
-          ]}
-        />
-      </div>
-      {shelly.last_poll_error && <p className="note bad">⚠ Última lectura fallida: {shelly.last_poll_error}</p>}
-      <dl className="facts">
-        <div>
-          <dt>Potencia</dt>
-          <dd>{data.power ? fmt.watts(data.power.watts) : "—"}</dd>
-          <dd className="muted">{data.power && fmt.when(data.power.at)}</dd>
-        </div>
-        <div>
-          <dt>Hoy</dt>
-          <dd>{fmt.eur(net(data.today))}</dd>
-          <dd className="muted">{fmt.kwh(data.today.kwh)} kWh</dd>
-          <dd className="muted">{taxNote(data.today)}</dd>
-        </div>
-        <div>
-          <dt>Este mes</dt>
-          <dd>{fmt.eur(net(data.month))}</dd>
-          <dd className="muted">{fmt.kwh(data.month.kwh)} kWh</dd>
-          <dd className="muted">{taxNote(data.month)}</dd>
-        </div>
-      </dl>
-      {bars.length ? (
-        <BarChart
-          title={view === "hours" ? "Consumo de hoy por horas (kWh)" : "Consumo del mes por días (kWh)"}
-          bars={bars}
-          format={fmt.kwh}
-          unit="kWh"
-          extraName="Coste"
-        />
-      ) : (
-        <p className="empty-state">El primer consumo aparece tras dos lecturas, en unos 5 o 10 minutos.</p>
-      )}
-      <p className="muted small">
-        Solo energía, {taxes ? "con" : "sin"} impuestos. No incluye potencia contratada ni alquiler del contador.
-        {data.month.kwh_without_price > 0 && ` Faltan precios para ${fmt.kwh(data.month.kwh_without_price)} kWh.`}
-      </p>
-    </section>
-  );
-}
-
 export function Dashboard() {
   const [taxes, setTaxes] = useState(() => localStorage.getItem(TAX_KEY) !== "no");
   return (
     <>
-      <Tabs
-        label="Impuestos"
-        value={taxes ? "yes" : "no"}
-        onChange={(v) => {
-          localStorage.setItem(TAX_KEY, v);
-          setTaxes(v === "yes");
-        }}
-        options={[
-          ["yes", "Con impuestos"],
-          ["no", "Sin impuestos"],
-        ]}
-      />
+      <label className="taxes-switch">
+        <input
+          type="checkbox"
+          checked={taxes}
+          onChange={(e) => {
+            localStorage.setItem(TAX_KEY, e.target.checked ? "yes" : "no");
+            setTaxes(e.target.checked);
+          }}
+        />
+        Con impuestos
+      </label>
       <PricePanel taxes={taxes} />
-      <EnergyPanel taxes={taxes} />
+      <Consumption taxes={taxes} />
     </>
   );
 }

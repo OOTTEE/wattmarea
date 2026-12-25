@@ -57,7 +57,7 @@ pub struct EmailOnly {
 
 #[derive(Deserialize)]
 pub struct TokenOnly {
-    token: String,
+    pub token: String,
 }
 
 #[derive(Deserialize)]
@@ -66,7 +66,7 @@ pub struct Reset {
     password: String,
 }
 
-fn clean_email(raw: &str) -> AppResult<String> {
+pub fn clean_email(raw: &str) -> AppResult<String> {
     let email = raw.trim().to_lowercase();
     if email.len() > 254 || email.parse::<Address>().is_err() {
         return Err(AppError::bad("El mail no es válido."));
@@ -107,7 +107,7 @@ fn send_mail(s: &AppState, to: String, subject: &'static str, body: String) {
 }
 
 /// El token va tras `#`, así no llega a logs de servidores ni proxies.
-fn link(s: &AppState, page: &str, token: &str) -> String {
+pub fn link(s: &AppState, page: &str, token: &str) -> String {
     format!("{}/#/{page}?token={token}", s.config.public_url.as_str().trim_end_matches('/'))
 }
 
@@ -195,11 +195,14 @@ pub async fn verify(State(s): State<AppState>, Json(t): Json<TokenOnly>) -> AppR
     .fetch_optional(&mut *tx)
     .await?;
     let id = id.ok_or_else(invalid)?;
-    sqlx::query("INSERT INTO notification_channels (user_id, kind, address) VALUES ($1, 'email', $2)")
-        .bind(id)
-        .bind(&email)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "INSERT INTO notification_channels (user_id, kind, name, address, verified_at)
+         VALUES ($1, 'email', 'Mi mail', $2, now())",
+    )
+    .bind(id)
+    .bind(&email)
+    .execute(&mut *tx)
+    .await?;
     sqlx::query("DELETE FROM email_tokens WHERE email = $1 AND kind = 'verify'")
         .bind(&email)
         .execute(&mut *tx)

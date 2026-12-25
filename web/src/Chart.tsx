@@ -1,4 +1,12 @@
 import { useEffect, useRef, useState } from "react";
+import type { Band } from "./api";
+
+export const BANDS: [Band, string][] = [
+  ["low", "Barata"],
+  ["mid", "Media"],
+  ["high", "Cara"],
+];
+const bandName = (b: Band) => BANDS.find(([k]) => k === b)![1];
 
 export interface Bar {
   key: string;
@@ -7,6 +15,7 @@ export interface Bar {
   /** Segunda línea del detalle y columna extra de la tabla. */
   extra?: string;
   current?: boolean;
+  band?: Band;
 }
 
 const H = 220;
@@ -21,6 +30,16 @@ function step(range: number) {
   return ([1, 2, 2.5, 5, 10].find((m) => m * pow >= raw) ?? 10) * pow;
 }
 
+/** Escala que incluye el cero. `unit` es el máximo si todos los valores son cero. */
+export function ticksFor(values: number[], unit = 1) {
+  const max = Math.max(0, ...values);
+  const min = Math.min(0, ...values);
+  const st = step(max - min || unit);
+  const lo = Math.floor(min / st + 1e-9) * st;
+  const hi = Math.max(Math.ceil(max / st - 1e-9) * st, lo + st);
+  return { lo, hi, ticks: Array.from({ length: Math.round((hi - lo) / st) + 1 }, (_, i) => lo + i * st) };
+}
+
 export function BarChart(props: {
   title: string;
   bars: Bar[];
@@ -28,6 +47,8 @@ export function BarChart(props: {
   unit: string;
   extraName?: string;
   labelEvery?: number;
+  /** Muestra el título encima. */
+  caption?: boolean;
 }) {
   const { bars, format, unit } = props;
   const box = useRef<HTMLDivElement>(null);
@@ -40,12 +61,7 @@ export function BarChart(props: {
   }, []);
   useEffect(() => setActive(undefined), [bars.length]);
 
-  const max = Math.max(0, ...bars.map((b) => b.value));
-  const min = Math.min(0, ...bars.map((b) => b.value));
-  const st = step(max - min || 1);
-  const hi = Math.ceil(max / st - 1e-9) * st || st;
-  const lo = Math.floor(min / st + 1e-9) * st;
-  const ticks = Array.from({ length: Math.round((hi - lo) / st) + 1 }, (_, i) => lo + i * st);
+  const { ticks, lo, hi } = ticksFor(bars.map((b) => b.value));
   const y = (v: number) => TOP + ((hi - v) / (hi - lo)) * (H - TOP - BOTTOM);
   const band = Math.max(0, width - LEFT) / Math.max(1, bars.length);
   const bw = Math.max(1, Math.min(24, band - 2));
@@ -64,8 +80,27 @@ export function BarChart(props: {
   const shown = active === undefined ? undefined : bars[active];
   const now = bars.findIndex((b) => b.current);
 
+  const legend = BANDS.map(([band, name]) => ({
+    band,
+    name,
+    values: bars.filter((b) => b.band === band).map((b) => b.value),
+  })).filter((l) => l.values.length > 0);
+
   return (
     <figure className="chart">
+      {props.caption && <figcaption className="muted small">{props.title}</figcaption>}
+      {legend.length > 0 && (
+        <ul className="legend">
+          {legend.map((l) => (
+            <li key={l.band}>
+              <i className={`swatch ${l.band}`} /> {l.name}{" "}
+              <span className="muted">
+                {format(Math.min(...l.values))}–{format(Math.max(...l.values))}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
       <div
         ref={box}
         className="plot"
@@ -100,7 +135,7 @@ export function BarChart(props: {
               <g key={b.key}>
                 <path
                   d={path(i, b.value)}
-                  className={`bar ${now >= 0 && i !== now ? "soft" : ""} ${i === active ? "active" : ""}`}
+                  className={`bar ${b.band ?? ""} ${active !== undefined && i !== active ? "dim" : ""}`}
                 />
                 {i % every === 0 && (
                   <text x={x(i) + bw / 2} y={H - 6} textAnchor="middle">
@@ -109,6 +144,14 @@ export function BarChart(props: {
                 )}
               </g>
             ))}
+            {now >= 0 && (
+              <g className="here">
+                <line x1={x(now) + bw / 2} x2={x(now) + bw / 2} y1={TOP - 4} y2={y(Math.max(0, bars[now]!.value)) - 3} />
+                <text x={Math.min(width - 22, Math.max(LEFT + 22, x(now) + bw / 2))} y={TOP - 9} textAnchor="middle">
+                  Ahora
+                </text>
+              </g>
+            )}
           </svg>
         )}
         {shown && active !== undefined && (
@@ -116,13 +159,14 @@ export function BarChart(props: {
             className="tip"
             style={{
               left: Math.min(Math.max(x(active) + bw / 2, 70), Math.max(70, width - 70)),
-              top: Math.max(0, y(Math.max(0, shown.value)) - 62),
+              top: y(Math.max(0, shown.value)) - 8,
             }}
           >
             <strong>
               {format(shown.value)} {unit}
             </strong>
             <span>{shown.key}</span>
+            {shown.band && <span>Franja {bandName(shown.band).toLowerCase()}</span>}
             {shown.extra && <span>{shown.extra}</span>}
           </div>
         )}
@@ -135,6 +179,7 @@ export function BarChart(props: {
             <tr>
               <th scope="col">Cuándo</th>
               <th scope="col">{unit}</th>
+              {legend.length > 0 && <th scope="col">Franja</th>}
               {props.extraName && <th scope="col">{props.extraName}</th>}
             </tr>
           </thead>
@@ -143,6 +188,7 @@ export function BarChart(props: {
               <tr key={b.key}>
                 <th scope="row">{b.key}</th>
                 <td>{format(b.value)}</td>
+                {legend.length > 0 && <td>{b.band && bandName(b.band)}</td>}
                 {props.extraName && <td>{b.extra}</td>}
               </tr>
             ))}

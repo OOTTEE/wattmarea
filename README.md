@@ -5,9 +5,11 @@ Precio de la luz (PVPC), gasto real con Shelly y avisos diarios.
 - Precio actual, de hoy y de mañana, con impuestos.
 - Envío del precio de cada hora a la tarifa en vivo de Shelly.
 - Potencia, consumo y coste con un Shelly EM o Pro EM.
-- Aviso por Telegram y mail, con gráfica, cuando se publican los precios del día siguiente.
-- Resumen opcional del gasto del día anterior, a partir de las 8:00.
-- Bot de Telegram con consultas: /ahora, /hoy, /manana y /gasto.
+- Tres franjas de color por nivel de precio: barata, media y cara.
+- Consumo y gasto por dispositivos.
+- Histórico por día, mes y año, con la potencia cada 5 minutos.
+- Avisos por Telegram y mail a varias personas. Cada una recibe los precios del día siguiente, con gráfica, el gasto del día anterior o ambos.
+- Bot de Telegram con consultas: /ahora, /hoy, /manana, /gasto y /baja.
 - Cuentas de usuario con verificación por mail.
 
 Servicio en Rust, PostgreSQL y web en TypeScript (React).
@@ -49,22 +51,53 @@ Para publicarlo en internet: proxy con HTTPS delante, `PUBLIC_URL=https://…`, 
 Desde **Ajustes**, cada usuario configura:
 
 1. **Precio:** en la app de Shelly, precios de la energía → tarifa en vivo → copia la dirección de «Pedido». Wattmarea envía el precio en €/kWh al cambiar la hora. Shelly admite como máximo una actualización por minuto; el último intento se guarda en la base de datos para respetarlo también tras un reinicio.
-2. **Medidor:** ajustes de usuario → clave de autorización en la nube, más el identificador del dispositivo. La clave también permite controlar los dispositivos; aquí solo se usa para leer.
+2. **Medidores:** ajustes de usuario → clave de autorización en la nube, más el identificador del dispositivo. La clave también permite controlar los dispositivos; aquí solo se usa para leer.
 
-Ambos se guardan cifrados con `APP_SECRET`. Si la pierdes, hay que volver a introducirlos.
+Puedes añadir hasta 10 medidores de la misma cuenta de Shelly: EM, Pro EM, enchufes y relés con medición.
+
+Toda pinza suma al total de la instalación, salvo que marques **Excluida de la suma total**. Márcala si mide una línea que otra pinza ya cuenta: su consumo se ve en «Por dispositivos», con los aparatos que indiques, y lo demás queda como «Resto de la casa». Puedes cambiarlo cuando quieras; cuenta desde ese momento y no altera el histórico.
+
+Al quitar un medidor se conservan sus lecturas. Para sustituirlo, quita antes el viejo.
+
+La dirección de la tarifa y la clave se guardan cifradas con `APP_SECRET`. Si la pierdes, hay que volver a introducirlas.
 
 ## Telegram
 
-Crea un bot con @BotFather y pon su token en `TELEGRAM_BOT_TOKEN`. Cada usuario se vincula desde Ajustes. No hace falta un dominio público.
+Crea un bot con @BotFather y pon su token en `TELEGRAM_BOT_TOKEN`. No hace falta un dominio público.
+
+## Avisos a otras personas
+
+En **Ajustes → Avisos → Añadir persona**, hasta 20 por cuenta. No necesitan cuenta en Wattmarea.
+
+- **Telegram:** envíale el enlace de invitación, que sirve una vez. Un chat pertenece a una sola cuenta.
+- **Mail:** recibe un enlace y no se le envía ningún aviso hasta que lo acepta. El enlace usa `PUBLIC_URL`: con `localhost` solo funciona en tu equipo.
+- **Gasto:** quien no lo tenga activado tampoco puede consultarlo con /gasto.
+- **Baja:** enlace en cada aviso por mail, o /baja en Telegram.
 
 ## Cómo se calcula
 
 - El PVPC viene de ESIOS (Red Eléctrica), con apiDatos como reserva para la Península. Los precios de mañana se buscan desde las 20:15, hora de Madrid.
 - Precio final = PVPC × (1 + impuesto eléctrico) × (1 + IVA). Los porcentajes se editan en Ajustes.
 - El consumo sale de la diferencia del contador cada 5 minutos. Los huecos de más de 15 minutos se reparten por horas y se marcan como estimados.
+- Las franjas dividen en tres partes iguales la distancia entre el precio mínimo y el máximo del día. Si todas las horas cuestan lo mismo, todas son «media».
 - No incluye potencia contratada ni alquiler del contador: no sustituye a la factura.
 
+## Histórico
+
+| Tabla | Contenido | Tamaño aproximado por casa y año |
+|---|---|---|
+| `energy_samples` | Potencia y contador cada 5 minutos | 11 MB |
+| `energy_hourly` | kWh por hora, con su zona e impuestos | 1 MB |
+| `energy_daily` | Total de cada día cerrado, con el coste ya fijado | menos de 0,1 MB |
+| `device_hourly` | kWh por hora de cada pinza excluida del total | 1 MB |
+
+Nada de esto se borra. Si cambias o desconectas el medidor, sus lecturas se conservan. Wattmarea no hace copias de seguridad: usa `pg_dump` y guarda también `APP_SECRET`.
+
 Las gráficas de los avisos usan Liberation Sans (licencia SIL OFL, en `assets/fonts`).
+
+## Asistente de aparatos (en pruebas)
+
+Desactivado por defecto; se activa en Ajustes. Lee la potencia cada 10 segundos y la guarda 14 días en `power_fine` (unos 15 MB por medidor). Por ahora solo recoge lecturas y mide cada cuánto renueva Shelly sus datos. Si Shelly falla o limita, espera cada vez más, hasta 10 minutos.
 
 ## Ampliar
 

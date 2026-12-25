@@ -11,7 +11,6 @@ use crate::{
     crypto::hash_token,
     energy::{self, Total},
     notify::{Message, Notifier, messages},
-    prices::day_bounds,
 };
 
 pub const COMMANDS: &[(&str, &str)] = &[
@@ -23,7 +22,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
 ];
 
 const NOT_LINKED: &str =
-    "Este chat no está vinculado. Entra en Wattmarea, Ajustes, Avisos, y pulsa Vincular en Telegram.";
+    "Este chat no está vinculado. Pide una invitación: en Wattmarea, Ajustes, Avisos, Añadir persona.";
 
 /// Espera mensajes y los atiende. Un fallo de base de datos se devuelve para repetirlos.
 pub async fn poll(s: &AppState, offset: &mut i64) -> anyhow::Result<()> {
@@ -52,14 +51,16 @@ pub async fn answer(s: &AppState, chat: &str, text: &str, now: DateTime<Utc>) ->
     {
         return Ok(Message::text(
             "",
-            if link(s, code, chat).await? {
-                format!("Listo. Recibirás aquí los precios de la luz de cada día.\n\n{}", help())
-            } else {
-                "El enlace no es válido o ha caducado. Crea otro desde Ajustes, en Wattmarea.".into()
+            match link(s, code, chat).await? {
+                Link::Done => format!("Listo. Recibirás aquí los avisos de Wattmarea.\n\n{}", help()),
+                Link::Already => {
+                    "Este chat ya está en esa cuenta. El enlace sigue sirviendo para otra persona.".into()
+                }
+                Link::Invalid => "El enlace no es válido o ha caducado. Pide otro a quien te invitó.".into(),
             },
         ));
     }
-    let Some(user) = user_of(s, chat).await? else {
+    let Some((user, channel, spending)) = user_of(s, chat).await? else {
         return Ok(Message::text("", NOT_LINKED));
     };
     let zone = user.zone();
@@ -80,27 +81,40 @@ pub async fn answer(s: &AppState, chat: &str, text: &str, now: DateTime<Utc>) ->
                 Message::text("", "Los precios de mañana se publican sobre las 20:15, hora de Madrid.")
             }
         }
-        "gasto" => {
-            let meter: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM devices WHERE user_id = $1)")
-                .bind(user.id)
-                .fetch_one(&s.db)
+        "baja" => {
+            sqlx::query("DELETE FROM notification_channels WHERE id = $1")
+                .bind(channel)
+                .execute(&s.db)
                 .await?;
+            Message::text("", "Hecho. No recibirás más avisos. Para volver, pide otra invitación.")
+        }
+        "gasto" if !spending => Message::text(
+            "",
+            "No tienes activado el gasto de la casa. Se activa en Wattmarea, en Ajustes, Avisos.",
+        ),
+        "gasto" => {
+            let meter: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM devices WHERE user_id = $1 AND role = 'main' AND retired_at IS NULL)",
+            )
+            .bind(user.id)
+            .fetch_one(&s.db)
+            .await?;
             if !meter {
-                return Ok(Message::text("", "Conecta tu Shelly en Ajustes para ver tu gasto."));
+                return Ok(Message::text(
+                    "",
+                    "Conecta en Ajustes un medidor de toda la casa para ver tu gasto.",
+                ));
             }
-            let start = |d| day_bounds(d, zone.tz).0;
-            let yesterday = today - Days::new(1);
             let month = today.with_day(1).expect("el día 1 existe");
-            let end = start(today + Days::new(1));
-            let total = async |from, to| -> anyhow::Result<Total> {
-                Ok(Total::of(&energy::hours(&s.db, user.id, from, to).await?))
-            };
+            let yesterday = today - Days::new(1);
+            let days = energy::days(&s.db, user.id, zone, month.min(yesterday), today + Days::new(1)).await?;
+            let of = |d| days.get(&d).cloned().unwrap_or_default();
             messages::spending(
                 energy::last_power(&s.db, user.id).await?,
                 zone,
-                &total(start(today), end).await?,
-                &total(start(yesterday), start(today)).await?,
-                &total(start(month), end).await?,
+                &of(today),
+                &of(yesterday),
+                &Total::sum(days.range(month..).map(|(_, t)| t)),
             )
         }
         _ => Message::text("", help()),
@@ -109,46 +123,65 @@ pub async fn answer(s: &AppState, chat: &str, text: &str, now: DateTime<Utc>) ->
 
 fn help() -> String {
     let list: Vec<_> = COMMANDS.iter().map(|(c, d)| format!("/{c}: {d}")).collect();
-    format!("Puedes preguntarme:\n{}", list.join("\n"))
+    format!("Puedes preguntarme:\n{}\n\nPara dejar de recibir avisos: /baja", list.join("\n"))
 }
 
-async fn user_of(s: &AppState, chat: &str) -> anyhow::Result<Option<User>> {
-    Ok(sqlx::query_as(
-        "SELECT u.id, u.email, u.zone, u.electricity_tax_pct, u.vat_pct
-         FROM notification_channels c JOIN users u ON u.id = c.user_id
-         WHERE c.kind = 'telegram' AND c.address = $1 LIMIT 1",
+/// Cuenta, destinatario y si puede consultar el gasto.
+async fn user_of(s: &AppState, chat: &str) -> anyhow::Result<Option<(User, Uuid, bool)>> {
+    let row: Option<(Uuid, bool, Uuid)> = sqlx::query_as(
+        "SELECT id, receives_spending, user_id FROM notification_channels
+         WHERE kind = 'telegram' AND address = $1 AND verified_at IS NOT NULL",
     )
     .bind(chat)
     .fetch_optional(&s.db)
-    .await?)
+    .await?;
+    let Some((channel, spending, user)) = row else { return Ok(None) };
+    let user =
+        sqlx::query_as("SELECT id, email, zone, electricity_tax_pct, vat_pct FROM users WHERE id = $1")
+            .bind(user)
+            .fetch_optional(&s.db)
+            .await?;
+    Ok(user.map(|u| (u, channel, spending)))
 }
 
-/// Consume el código (un solo uso) y guarda el chat.
-async fn link(s: &AppState, code: &str, chat: &str) -> anyhow::Result<bool> {
+enum Link {
+    Done,
+    /// El chat ya es de esa cuenta: no se gasta la invitación.
+    Already,
+    Invalid,
+}
+
+/// Acepta una invitación (un solo uso) y guarda el chat.
+async fn link(s: &AppState, code: &str, chat: &str) -> anyhow::Result<Link> {
     let mut tx = s.db.begin().await?;
-    let user: Option<Uuid> = sqlx::query_scalar(
-        "DELETE FROM telegram_link_codes WHERE code_hash = $1 AND expires_at > now() RETURNING user_id",
+    let invited: Option<(Uuid, Uuid)> = sqlx::query_as(
+        "DELETE FROM recipient_invites i USING notification_channels c
+         WHERE i.token_hash = $1 AND i.expires_at > now() AND c.id = i.channel_id AND c.kind = 'telegram'
+         RETURNING c.id, c.user_id",
     )
     .bind(hash_token(code))
     .fetch_optional(&mut *tx)
     .await?;
-    let Some(user) = user else { return Ok(false) };
+    let Some((channel, user)) = invited else { return Ok(Link::Invalid) };
+    let owner: Option<Uuid> = sqlx::query_scalar(
+        "SELECT user_id FROM notification_channels WHERE kind = 'telegram' AND address = $1",
+    )
+    .bind(chat)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if owner == Some(user) {
+        return Ok(Link::Already); // Sin commit, la invitación se conserva.
+    }
     // Un chat pertenece a una sola cuenta: si no, no se sabría de quién es el gasto.
-    sqlx::query(
-        "DELETE FROM notification_channels WHERE kind = 'telegram' AND address = $1 AND user_id <> $2",
-    )
-    .bind(chat)
-    .bind(user)
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query(
-        "INSERT INTO notification_channels (user_id, kind, address) VALUES ($1, 'telegram', $2)
-         ON CONFLICT (user_id, kind) DO UPDATE SET address = excluded.address, enabled = true",
-    )
-    .bind(user)
-    .bind(chat)
-    .execute(&mut *tx)
-    .await?;
+    sqlx::query("DELETE FROM notification_channels WHERE kind = 'telegram' AND address = $1")
+        .bind(chat)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE notification_channels SET address = $2, verified_at = now() WHERE id = $1")
+        .bind(channel)
+        .bind(chat)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
-    Ok(true)
+    Ok(Link::Done)
 }

@@ -8,6 +8,7 @@ use chacha20poly1305::{
     XChaCha20Poly1305, XNonce,
     aead::{Aead, Generate, KeyInit, Payload},
 };
+use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -55,6 +56,25 @@ pub fn hash_token(token: &str) -> Vec<u8> {
     Sha256::digest(token.as_bytes()).to_vec()
 }
 
+fn leave_mac(secret: &[u8; 32], channel: Uuid) -> Hmac<Sha256> {
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret).expect("HMAC admite cualquier clave");
+    mac.update(b"baja:");
+    mac.update(channel.as_bytes());
+    mac
+}
+
+/// Token del enlace de baja. Se calcula, no se guarda, y no caduca.
+pub fn leave_token(secret: &[u8; 32], channel: Uuid) -> String {
+    format!("{}.{}", channel.simple(), hex::encode(leave_mac(secret, channel).finalize().into_bytes()))
+}
+
+pub fn check_leave_token(secret: &[u8; 32], token: &str) -> Option<Uuid> {
+    let (id, mac) = token.split_once('.')?;
+    let id = Uuid::try_parse(id).ok()?;
+    leave_mac(secret, id).verify_slice(&hex::decode(mac).ok()?).ok()?;
+    Some(id)
+}
+
 pub async fn hash_password(password: String) -> anyhow::Result<String> {
     tokio::task::spawn_blocking(move || {
         Argon2::default()
@@ -93,6 +113,17 @@ mod tests {
         assert!(c.decrypt(Uuid::new_v4(), "auth_key", &ct).is_err());
         assert!(c.decrypt(u, "tariff_url", &ct).is_err());
         assert!(c.decrypt(u, "auth_key", &ct[..10]).is_err());
+    }
+
+    #[test]
+    fn leave_token_cannot_be_forged() {
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        let t = leave_token(&[1; 32], a);
+        assert_eq!(check_leave_token(&[1; 32], &t), Some(a));
+        assert_eq!(check_leave_token(&[2; 32], &t), None);
+        let mac = t.split_once('.').unwrap().1;
+        assert_eq!(check_leave_token(&[1; 32], &format!("{b}.{mac}")), None);
+        assert_eq!(check_leave_token(&[1; 32], "x"), None);
     }
 
     #[tokio::test]

@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     energy::{HourCost, Total},
-    prices::{PricePoint, Zone, day_bounds, final_kwh},
+    prices::{PricePoint, Zone, bands, day_bounds, final_kwh},
 };
 
 fn num(d: Decimal, decimals: u32) -> String {
@@ -42,7 +42,12 @@ pub async fn day_prices(zone: &Zone, date: NaiveDate, prices: &[PricePoint], fac
     let day = date.format("%d/%m/%Y");
     let bars: Vec<Bar> = rows
         .iter()
-        .map(|(label, v)| Bar { label: label.clone(), value: f64::try_from(*v).unwrap_or_default() })
+        .zip(bands(prices))
+        .map(|((label, v), band)| Bar {
+            label: label.clone(),
+            value: f64::try_from(*v).unwrap_or_default(),
+            band,
+        })
         .collect();
     let image = match tokio::task::spawn_blocking(move || chart::render(date, &bars)).await {
         Ok(Ok(png)) => Some(png),
@@ -79,6 +84,9 @@ pub fn now(zone: &Zone, current: &PricePoint, today: &[PricePoint], factor: Deci
         hhmm(current.starts_at, zone),
         price(taxes)
     );
+    if let Some((_, band)) = today.iter().zip(bands(today)).find(|(p, _)| p.starts_at == current.starts_at) {
+        body += &format!("\nFranja {} del día.", band.name());
+    }
     let later = today.iter().filter(|p| p.starts_at > current.starts_at).min_by_key(|p| p.price_mwh);
     if let Some(p) = later {
         body += &if p.price_mwh < current.price_mwh {

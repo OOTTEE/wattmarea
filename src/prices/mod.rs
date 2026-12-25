@@ -70,6 +70,46 @@ pub fn final_kwh(price_mwh: Decimal, factor: Decimal) -> Decimal {
     (price_mwh / Decimal::ONE_THOUSAND * factor).round_dp(5)
 }
 
+/// Franja de un precio dentro de su día.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Band {
+    Low,
+    Mid,
+    High,
+}
+
+impl Band {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Low => "barata",
+            Self::Mid => "media",
+            Self::High => "cara",
+        }
+    }
+}
+
+/// Divide en tres partes iguales la distancia entre el mínimo y el máximo.
+/// Los impuestos son proporcionales, así que no cambian la franja.
+pub fn bands(prices: &[PricePoint]) -> Vec<Band> {
+    let values = || prices.iter().map(|p| p.price_mwh);
+    let (Some(min), Some(max)) = (values().min(), values().max()) else { return Vec::new() };
+    let third = (max - min) / Decimal::from(3);
+    values()
+        .map(|v| {
+            if min == max {
+                Band::Mid
+            } else if v < min + third {
+                Band::Low
+            } else if v < max - third {
+                Band::Mid
+            } else {
+                Band::High
+            }
+        })
+        .collect()
+}
+
 pub struct PriceService {
     db: PgPool,
     /// En orden de preferencia.
@@ -207,4 +247,36 @@ fn slots(
             source: source.into(),
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn of(values: &[i64]) -> Vec<Band> {
+        let date = NaiveDate::from_ymd_opt(2026, 12, 24).unwrap();
+        let mut day = values.to_vec();
+        day.resize(24, values[0]);
+        let day: Vec<_> = day.into_iter().map(Decimal::from).collect();
+        bands(&slots(date, "ES-PCB", "test", &day).unwrap())[..values.len()].to_vec()
+    }
+
+    #[test]
+    fn bands_split_the_price_range() {
+        use Band::*;
+        assert_eq!(of(&[0, 9, 10, 19, 20, 30]), [Low, Low, Mid, Mid, High, High]);
+        assert_eq!(of(&[-30, -15, 0]), [Low, Mid, High]);
+        assert_eq!(of(&[5, 5]), [Mid, Mid]);
+        assert!(bands(&[]).is_empty());
+    }
+
+    #[test]
+    fn bands_of_a_real_day() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/esios-2026-12-24.json");
+        let json = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let day = pvpc::parse_esios(NaiveDate::from_ymd_opt(2026, 12, 24).unwrap(), &json).unwrap().unwrap();
+        let b = bands(&day[..24]);
+        let count = |x| b.iter().filter(|y| **y == x).count();
+        assert_eq!((count(Band::Low), count(Band::Mid), count(Band::High)), (16, 4, 4));
+    }
 }

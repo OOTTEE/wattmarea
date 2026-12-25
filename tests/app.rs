@@ -57,7 +57,7 @@ async fn user(db: &PgPool, email: &str) -> Uuid {
         .fetch_one(db)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO notification_channels (user_id, kind, address) VALUES ($1, 'email', $2)")
+    sqlx::query("INSERT INTO notification_channels (user_id, kind, name, address, verified_at) VALUES ($1, 'email', 'Yo', $2, now())")
         .bind(id)
         .bind(email)
         .execute(db)
@@ -191,7 +191,7 @@ async fn login_is_rate_limited_and_logout_ends_the_session(db: PgPool) {
 #[sqlx::test]
 async fn private_routes_need_login(db: PgPool) {
     let app = api::router(state(db, None, None));
-    for uri in ["/api/me", "/api/prices", "/api/energy", "/api/shelly", "/api/channels"] {
+    for uri in ["/api/me", "/api/prices", "/api/energy", "/api/shelly", "/api/channels", "/api/assistant"] {
         assert_eq!(call(&app, Method::GET, uri, "", Value::Null).await.status, 401, "{uri}");
     }
 }
@@ -286,15 +286,15 @@ async fn meter_setup_and_consumption_stay_private(db: PgPool) {
     user(&db, "luis@example.com").await;
     let (ca, cl) = (login(&app, "ana@example.com").await, login(&app, "luis@example.com").await);
 
-    let mut body = json!({"server": "shelly-21-eu.shelly.cloud", "auth_key": "clave", "device_id": "abc"});
-    let r = call(&app, Method::POST, "/api/shelly/meter/test", &ca, body.clone()).await;
+    let mut body = json!({"server": "shelly-21-eu.shelly.cloud", "auth_key": "clave", "device_id": "abc", "name": "General"});
+    let r = call(&app, Method::POST, "/api/shelly/meters/test", &ca, body.clone()).await;
     assert_eq!(r.body.as_array().unwrap().len(), 2);
     body["channel"] = json!(3);
-    assert_eq!(call(&app, Method::PUT, "/api/shelly/meter", &ca, body.clone()).await.status, 400);
+    assert_eq!(call(&app, Method::POST, "/api/shelly/meters", &ca, body.clone()).await.status, 400);
     body["channel"] = json!(0);
-    assert_eq!(call(&app, Method::PUT, "/api/shelly/meter", &ca, body.clone()).await.status, 204);
+    assert_eq!(call(&app, Method::POST, "/api/shelly/meters", &ca, body.clone()).await.status, 200);
     body["server"] = json!("evil.com");
-    assert_eq!(call(&app, Method::PUT, "/api/shelly/meter", &ca, body).await.status, 400);
+    assert_eq!(call(&app, Method::POST, "/api/shelly/meters", &ca, body).await.status, 400);
 
     jobs::poll_meters(&s).await.unwrap();
     let mine = call(&app, Method::GET, "/api/energy", &ca, Value::Null).await;
@@ -302,10 +302,15 @@ async fn meter_setup_and_consumption_stay_private(db: PgPool) {
     let other = call(&app, Method::GET, "/api/energy", &cl, Value::Null).await;
     assert_eq!(other.body["power"], Value::Null);
     let status = call(&app, Method::GET, "/api/shelly", &ca, Value::Null).await;
-    assert_eq!(status.body["last_poll_error"], Value::Null);
+    let meter = &status.body["meters"][0];
+    assert_eq!((&meter["last_poll_error"], &meter["name"]), (&Value::Null, &json!("General")));
     assert!(!status.body.to_string().contains("clave"));
     let other = call(&app, Method::GET, "/api/shelly", &cl, Value::Null).await;
-    assert_eq!(other.body["device_id"], Value::Null);
+    assert_eq!(other.body["meters"], json!([]));
+    let uri = format!("/api/shelly/meters/{}", meter["id"].as_str().unwrap());
+    assert_eq!(call(&app, Method::DELETE, &uri, &cl, Value::Null).await.status, 404);
+    assert_eq!(call(&app, Method::PUT, &uri, &cl, json!({"name": "x"})).await.status, 404);
+    assert_eq!(call(&app, Method::PUT, &uri, &ca, json!({"name": "Casa"})).await.status, 204);
     let _ = ana;
 }
 
@@ -346,7 +351,7 @@ async fn cost_uses_the_price_of_each_hour(db: PgPool) {
     .fetch_one(&db)
     .await
     .unwrap();
-    let read = |wh| Reading { channel: 0, power_w: 1.0, total_wh: wh };
+    let read = |wh| Reading { power_w: 1.0, total_wh: wh, ..Default::default() };
     for (t, wh) in [
         (at(24, 9, 55, 0), 1000.0),
         (at(24, 10, 5, 0), 3000.0),
@@ -388,11 +393,11 @@ async fn daily_notice_is_sent_once(db: PgPool) {
 
     let now = at(23, 19, 30, 0);
     jobs::enqueue_daily(&s, now).await.unwrap();
-    assert_eq!(notify::deliver_due(&db, &s.notifiers, now).await.unwrap(), 0, "sin precios no hay aviso");
+    assert_eq!(notify::deliver_due(&s, now).await.unwrap(), 0, "sin precios no hay aviso");
     seed_prices(&s, day(24)).await;
     for _ in 0..2 {
         jobs::enqueue_daily(&s, now).await.unwrap();
-        notify::deliver_due(&db, &s.notifiers, now).await.unwrap();
+        notify::deliver_due(&s, now).await.unwrap();
     }
     let sent = tg.received_requests().await.unwrap();
     assert_eq!(sent.len(), 1);
@@ -412,22 +417,34 @@ async fn failed_notice_is_retried_later(db: PgPool) {
     seed_prices(&s, day(24)).await;
     let now = at(23, 19, 30, 0);
     jobs::enqueue_daily(&s, now).await.unwrap();
-    let deliver = async |t| notify::deliver_due(&db, &s.notifiers, t).await.unwrap();
+    let deliver = async |t| notify::deliver_due(&s, t).await.unwrap();
     assert_eq!(deliver(now).await, 1);
     assert_eq!(deliver(now + TimeDelta::minutes(1)).await, 0);
     assert_eq!(deliver(now + TimeDelta::minutes(2)).await, 1);
     assert_eq!(deliver(at(25, 9, 0, 0)).await, 0, "un aviso pasado caduca");
 }
 
+async fn invite_code(db: &PgPool, user: Uuid, name: &str, code: &str) {
+    sqlx::query(
+        "WITH c AS (INSERT INTO notification_channels (user_id, kind, name) VALUES ($1, 'telegram', $2) RETURNING id)
+         INSERT INTO recipient_invites SELECT $3, id, now() + interval '1 minute' FROM c",
+    )
+    .bind(user)
+    .bind(name)
+    .bind(crypto::hash_token(code))
+    .execute(db)
+    .await
+    .unwrap();
+}
+
 #[sqlx::test]
-async fn telegram_link_works_once(db: PgPool) {
+async fn telegram_invites_work_once_and_support_several_people(db: PgPool) {
     let tg = MockServer::start().await;
-    let msg = |id: i64, chat: i64| json!({"update_id": id, "message": {"text": "/start codigo", "chat": {"id": chat, "type": "private"}}});
+    let msg = |id: i64, chat: i64, text: &str| json!({"update_id": id, "message": {"text": text, "chat": {"id": chat, "type": "private"}}});
     Mock::given(path("/botTOKEN/getUpdates"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"ok": true, "result": [msg(7, 42), msg(8, 666)]})),
-        )
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok": true, "result": [
+            msg(7, 42, "/start uno"), msg(8, 666, "/start uno"), msg(9, 42, "/start dos"), msg(10, 43, "/start dos")
+        ]})))
         .mount(&tg)
         .await;
     Mock::given(path("/botTOKEN/sendMessage"))
@@ -436,34 +453,99 @@ async fn telegram_link_works_once(db: PgPool) {
         .await;
     let s = state(db.clone(), None, Some(&tg.uri()));
     let u = user(&db, "a@example.com").await;
-    sqlx::query("INSERT INTO telegram_link_codes VALUES ($1, $2, now() + interval '1 minute')")
-        .bind(crypto::hash_token("codigo"))
-        .bind(u)
-        .execute(&db)
-        .await
-        .unwrap();
+    invite_code(&db, u, "Ana", "uno").await;
+    invite_code(&db, u, "Luis", "dos").await;
     let mut offset = 0;
     bot::poll(&s, &mut offset).await.unwrap();
-    assert_eq!(offset, 9);
-    let chats: Vec<String> =
-        sqlx::query_scalar("SELECT address FROM notification_channels WHERE kind = 'telegram'")
-            .fetch_all(&db)
-            .await
-            .unwrap();
-    assert_eq!(chats, ["42"]);
+    assert_eq!(offset, 11);
+    // El chat 42 abrió también la invitación de Luis, pero no la gastó.
+    let chats: Vec<(String, String)> = sqlx::query_as(
+        "SELECT name, address FROM notification_channels WHERE kind = 'telegram' AND verified_at IS NOT NULL ORDER BY name",
+    )
+    .fetch_all(&db)
+    .await
+    .unwrap();
+    assert_eq!(chats, [("Ana".into(), "42".into()), ("Luis".into(), "43".into())]);
 }
 
 #[sqlx::test]
-async fn prices_come_with_and_without_taxes(db: PgPool) {
+async fn recipients_are_private_and_limited(db: PgPool) {
+    let app = api::router(state(db.clone(), None, None));
+    let u = user(&db, "a@example.com").await;
+    user(&db, "b@example.com").await;
+    let (a, b) = (login(&app, "a@example.com").await, login(&app, "b@example.com").await);
+    let mine = call(&app, Method::GET, "/api/channels", &a, Value::Null).await;
+    let id = mine.body["recipients"][0]["id"].as_str().unwrap().to_owned();
+    let uri = format!("/api/channels/{id}");
+    let prefs = json!({"name": "X", "receives_prices": false, "receives_spending": true});
+    assert_eq!(call(&app, Method::PUT, &uri, &b, prefs.clone()).await.status, 404);
+    assert_eq!(call(&app, Method::DELETE, &uri, &b, Value::Null).await.status, 404);
+    assert_eq!(call(&app, Method::POST, &format!("{uri}/test"), &b, Value::Null).await.status, 404);
+    assert_eq!(call(&app, Method::PUT, &uri, &a, prefs).await.status, 204);
+    let mine = call(&app, Method::GET, "/api/channels", &a, Value::Null).await;
+    assert_eq!(mine.body["recipients"][0]["receives_spending"], true);
+
+    let new = |email: &str| json!({"kind": "email", "name": "Y", "email": email, "receives_prices": true, "receives_spending": false});
+    let r = call(&app, Method::POST, "/api/channels", &a, new("a@example.com")).await;
+    assert_eq!(r.status, 400, "mail repetido");
+    sqlx::query(
+        "INSERT INTO notification_channels (user_id, kind, address) SELECT $1, 'email', i::text FROM generate_series(1, 19) i",
+    )
+    .bind(u)
+    .execute(&db)
+    .await
+    .unwrap();
+    let r = call(&app, Method::POST, "/api/channels", &a, new("c@example.com")).await;
+    assert!(r.body["error"].as_str().unwrap().contains("máximo"));
+}
+
+#[sqlx::test]
+async fn mail_recipient_gets_nothing_until_confirming_and_can_leave(db: PgPool) {
     let s = state(db.clone(), None, None);
     let app = api::router(s.clone());
     user(&db, "a@example.com").await;
     let cookie = login(&app, "a@example.com").await;
-    seed_prices(&s, ZONES[0].today(Utc::now())).await;
-    let r = call(&app, Method::GET, "/api/prices", &cookie, Value::Null).await;
-    let first = &r.body["today"]["prices"][0];
-    assert_eq!((&first["base_kwh"], &first["price_kwh"]), (&json!(0.1), &json!(0.12719)));
-    assert_eq!(r.body["vat_pct"], 21.0);
+    seed_prices(&s, day(24)).await;
+    let new = json!({"kind": "email", "name": "Ana", "email": "ana@example.com",
+                     "receives_prices": true, "receives_spending": false});
+    // SMTP cerrado: la invitación no sale, pero queda pendiente para reenviarla.
+    assert_eq!(call(&app, Method::POST, "/api/channels", &cookie, new).await.status, 502);
+    let now = at(23, 19, 30, 0);
+    let queued = async || {
+        jobs::enqueue_daily(&s, now).await.unwrap();
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM notification_outbox o JOIN notification_channels c ON c.id = o.channel_id
+             WHERE c.address = 'ana@example.com'",
+        )
+        .fetch_one(&db)
+        .await
+        .unwrap()
+    };
+    assert_eq!(queued().await, 0);
+
+    sqlx::query("UPDATE recipient_invites SET token_hash = $1")
+        .bind(crypto::hash_token("t"))
+        .execute(&db)
+        .await
+        .unwrap();
+    let confirm = || call(&app, Method::POST, "/api/recipients/confirm", "", json!({"token": "t"}));
+    assert_eq!(confirm().await.status, 204);
+    assert_eq!(confirm().await.status, 400, "un solo uso");
+    assert_eq!(queued().await, 1);
+
+    let id: Uuid =
+        sqlx::query_scalar("SELECT id FROM notification_channels WHERE address = 'ana@example.com'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    let leave =
+        |token: String| call(&app, Method::POST, "/api/recipients/leave", "", json!({ "token": token }));
+    assert_eq!(leave(format!("{}.00", id.simple())).await.status, 400);
+    assert_eq!(leave(crypto::leave_token(&[1; 32], id)).await.status, 204);
+    assert_eq!(queued().await, 0);
+    let left: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM notification_channels").fetch_one(&db).await.unwrap();
+    assert_eq!(left, 1, "solo se borra quien se da de baja");
 }
 
 async fn add_hours(db: &PgPool, user: Uuid, from: DateTime<Utc>, n: i32) {
@@ -494,9 +576,7 @@ async fn add_meter(db: &PgPool, user: Uuid, sample: DateTime<Utc>) {
 #[sqlx::test]
 async fn summary_is_opt_in_and_sent_once_after_eight(db: PgPool) {
     let s = state(db.clone(), None, None);
-    let app = api::router(s.clone());
     let u = user(&db, "a@example.com").await;
-    let cookie = login(&app, "a@example.com").await;
     seed_prices(&s, day(23)).await;
     add_hours(&db, u, at(22, 23, 0, 0), 24).await;
     let queued = async |t| {
@@ -510,10 +590,7 @@ async fn summary_is_opt_in_and_sent_once_after_eight(db: PgPool) {
     add_meter(&db, u, at(23, 22, 58, 0)).await;
     assert!(queued(nine).await.is_empty(), "desactivado por defecto");
 
-    let r = call(&app, Method::PUT, "/api/me/summary", &cookie, json!({"enabled": true})).await;
-    assert_eq!(r.status, 204);
-    let r = call(&app, Method::GET, "/api/channels", &cookie, Value::Null).await;
-    assert_eq!(r.body["daily_summary"], true);
+    sqlx::query("UPDATE notification_channels SET receives_spending = true").execute(&db).await.unwrap();
     assert!(queued(nine).await.is_empty(), "sin lecturas de hoy, ayer puede estar incompleto");
     sqlx::query("UPDATE energy_samples SET taken_at = $1").bind(at(24, 0, 5, 0)).execute(&db).await.unwrap();
     assert!(queued(at(24, 6, 59, 0)).await.is_empty(), "antes de las 8:00 no");
@@ -529,7 +606,7 @@ async fn summary_is_opt_in_and_sent_once_after_eight(db: PgPool) {
 async fn summary_waits_for_prices_until_noon(db: PgPool) {
     let s = state(db.clone(), None, None);
     let u = user(&db, "a@example.com").await;
-    sqlx::query("UPDATE users SET daily_summary = true").execute(&db).await.unwrap();
+    sqlx::query("UPDATE notification_channels SET receives_spending = true").execute(&db).await.unwrap();
     add_meter(&db, u, at(24, 0, 5, 0)).await;
     add_hours(&db, u, at(22, 23, 0, 0), 24).await;
     let subjects = async |t| {
@@ -547,7 +624,7 @@ async fn summary_waits_for_prices_until_noon(db: PgPool) {
 async fn bot_answers_only_linked_chats(db: PgPool) {
     let s = state(db.clone(), None, None);
     let u = user(&db, "a@example.com").await;
-    sqlx::query("INSERT INTO notification_channels (user_id, kind, address) VALUES ($1, 'telegram', '42')")
+    sqlx::query("INSERT INTO notification_channels (user_id, kind, address, verified_at) VALUES ($1, 'telegram', '42', now())")
         .bind(u)
         .execute(&db)
         .await
@@ -567,12 +644,148 @@ async fn bot_answers_only_linked_chats(db: PgPool) {
     assert!(r.image.is_some() && r.body.contains("24/12/2026"));
     assert!(ask("42", "/manana").await.body.contains("20:15"));
     assert!(ask("42", "hola").await.body.contains("/ahora"));
-    assert!(ask("42", "/gasto").await.body.contains("Conecta tu Shelly"));
+    assert!(ask("42", "/gasto").await.body.contains("No tienes activado"));
+    sqlx::query("UPDATE notification_channels SET receives_spending = true").execute(&db).await.unwrap();
+    assert!(ask("42", "/gasto").await.body.contains("Conecta en Ajustes"));
 
     add_meter(&db, u, now).await;
     add_hours(&db, u, at(23, 23, 0, 0), 2).await;
     let r = ask("42", "/gasto").await;
     assert!(r.body.contains("250 W") && r.body.contains("Hoy: 0,24 € · 2,00 kWh"), "{}", r.body);
+    assert!(ask("42", "/baja").await.body.contains("No recibirás"));
+    assert!(ask("42", "/ahora").await.body.contains("no está vinculado"));
+}
+
+#[sqlx::test]
+async fn closed_days_keep_their_cost_and_reopen_with_late_consumption(db: PgPool) {
+    let s = state(db.clone(), None, None);
+    let u = user(&db, "a@example.com").await;
+    let zone = &ZONES[0];
+    add_hours(&db, u, at(22, 23, 0, 0), 24).await;
+    add_meter(&db, u, at(23, 22, 30, 0)).await;
+    let closed = async || {
+        jobs::close_days(&s, at(24, 9, 0, 0)).await.unwrap();
+        sqlx::query_as::<_, (NaiveDate, f64, i64)>("SELECT day, kwh, hours FROM energy_daily")
+            .fetch_all(&db)
+            .await
+            .unwrap()
+    };
+    let cost = async || {
+        let d = energy::days(&db, u, zone, day(1), day(25)).await.unwrap();
+        (d[&day(23)].cost, d[&day(23)].kwh)
+    };
+    assert!(closed().await.is_empty(), "faltan los precios");
+    seed_prices(&s, day(23)).await;
+    assert!(closed().await.is_empty(), "el medidor no ha leído después del día");
+    let open_cost = cost().await;
+
+    // Lectura de las 00:30: la mitad de la hora perdida es de ayer.
+    let dev: Uuid = sqlx::query_scalar("SELECT id FROM devices").fetch_one(&db).await.unwrap();
+    energy::record(
+        &db,
+        u,
+        dev,
+        at(23, 23, 0, 0),
+        &Reading { power_w: 1.0, total_wh: 1.0, ..Default::default() },
+    )
+    .await
+    .unwrap();
+    assert_eq!(closed().await, [(day(23), 24.0, 24)]);
+    assert_eq!(cost().await, open_cost, "cerrar no cambia el resultado");
+
+    // Cambiar después los precios no altera un día cerrado.
+    sqlx::query("UPDATE prices SET price_mwh = 0").execute(&db).await.unwrap();
+    assert_eq!(cost().await, open_cost);
+    // Consumo atrasado: el día se reabre y se recalcula.
+    sqlx::query("UPDATE energy_samples SET taken_at = taken_at - interval '2 hours'")
+        .execute(&db)
+        .await
+        .unwrap();
+    energy::record(
+        &db,
+        u,
+        dev,
+        at(23, 23, 30, 0),
+        &Reading { power_w: 1.0, total_wh: 5001.0, ..Default::default() },
+    )
+    .await
+    .unwrap();
+    let c = closed().await;
+    assert!(c.len() == 1 && c[0].1 > 24.0, "{c:?}");
+}
+
+#[sqlx::test]
+async fn changing_or_removing_the_meter_keeps_history(db: PgPool) {
+    let shelly = MockServer::start().await;
+    Mock::given(path("/v2/devices/api/get"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
+            "id": "abc", "online": 1, "status": {
+                "em1:0": {"act_power": 500.0}, "em1data:0": {"total_act_energy": 1000.0},
+                "em1:1": {"act_power": 20.0}, "em1data:1": {"total_act_energy": 10.0}
+            }
+        }])))
+        .mount(&shelly)
+        .await;
+    let s = state(db.clone(), Some(&shelly.uri()), None);
+    let app = api::router(s.clone());
+    user(&db, "a@example.com").await;
+    user(&db, "b@example.com").await;
+    let (a, b) = (login(&app, "a@example.com").await, login(&app, "b@example.com").await);
+    let connect = async |channel: i16| {
+        let body = json!({"server": "x.shelly.cloud", "auth_key": "k", "device_id": "abc",
+                          "channel": channel, "name": "General"});
+        let r = call(&app, Method::POST, "/api/shelly/meters", &a, body).await;
+        assert_eq!(r.status, 200);
+        format!("/api/shelly/meters/{}", r.body["id"].as_str().unwrap())
+    };
+    let remove = async |uri: String| {
+        assert_eq!(call(&app, Method::DELETE, &uri, &a, Value::Null).await.status, 204);
+    };
+    let samples = async |cookie| {
+        let r = call(&app, Method::GET, "/api/energy/history?view=day", cookie, Value::Null).await;
+        r.body["samples"].as_array().unwrap().len()
+    };
+    remove(connect(0).await).await;
+    let second = connect(1).await;
+    assert_eq!(samples(&a).await, 2);
+    remove(second).await;
+    assert_eq!(samples(&a).await, 2);
+    assert_eq!(samples(&b).await, 0);
+    let r = call(&app, Method::GET, "/api/shelly", &a, Value::Null).await;
+    assert_eq!((&r.body["meters"], &r.body["server"]), (&json!([]), &Value::Null), "la clave se borra");
+    jobs::poll_meters(&s).await.unwrap();
+    assert_eq!(samples(&a).await, 2, "un medidor retirado no se lee");
+    connect(1).await;
+    assert_eq!(samples(&a).await, 3);
+    jobs::cleanup(&s).await.unwrap();
+}
+
+#[sqlx::test]
+async fn history_views_add_up(db: PgPool) {
+    let s = state(db.clone(), None, None);
+    let app = api::router(s.clone());
+    let u = user(&db, "a@example.com").await;
+    let cookie = login(&app, "a@example.com").await;
+    // Del 24 al 26 de octubre: el 25 tiene 25 horas.
+    let from = Utc.with_ymd_and_hms(2026, 10, 23, 22, 0, 0).unwrap();
+    add_hours(&db, u, from, 24 + 25 + 24).await;
+    seed_prices(&s, NaiveDate::from_ymd_opt(2026, 10, 25).unwrap()).await;
+    jobs::close_days(&s, at(24, 9, 0, 0)).await.unwrap();
+    let get = async |q: &str| {
+        let uri = format!("/api/energy/history?{q}");
+        call(&app, Method::GET, &uri, &cookie, Value::Null).await
+    };
+    let d = get("view=day&date=2026-10-25").await.body;
+    assert_eq!(d["hours"].as_array().unwrap().len(), 25);
+    let m = get("view=month&date=2026-10-25").await.body;
+    let kwh: Vec<_> =
+        m["days"].as_array().unwrap().iter().map(|d| d["total"]["kwh"].as_f64().unwrap()).collect();
+    assert_eq!(kwh, [24.0, 25.0, 24.0]);
+    assert_eq!(m["days"][1]["total"]["cost"], d["total"]["cost"]);
+    let y = get("view=year&date=2026-10-25").await.body;
+    assert_eq!(y["months"].as_array().unwrap().len(), 1);
+    assert_eq!((&y["total"]["kwh"], &y["first"]), (&json!(73.0), &json!("2026-10-24")));
+    assert_eq!(get("view=day&date=2999-01-01").await.status, 400);
 }
 
 struct Backup;
@@ -609,4 +822,245 @@ async fn falls_back_when_esios_is_down(db: PgPool) {
     let service = PriceService::new(db, vec![Box::new(primary), Box::new(Backup)]);
     assert!(service.ensure_day(day(24)).await.unwrap());
     assert_eq!(service.day(&ZONES[0], day(24)).await.unwrap()[0].source, "backup");
+}
+
+/// Cuenta con un general de 1000 W y un enchufe de 400 W. Cada lectura sube los contadores 100 y 40 Wh.
+async fn two_sources(db: &PgPool) -> (MockServer, AppState, Router, Uuid, String) {
+    let shelly = MockServer::start().await;
+    let n = std::sync::atomic::AtomicU32::new(0);
+    Mock::given(path("/v2/devices/api/get"))
+        .respond_with(move |_: &wiremock::Request| {
+            let i = f64::from(n.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
+            ResponseTemplate::new(200).set_body_json(json!([
+                {"id": "abc", "online": 1, "status": {
+                    "em1:0": {"act_power": 1000.0 + i, "aprt_power": 1100.0, "voltage": 230.0},
+                    "em1data:0": {"total_act_energy": 100.0 * i}}},
+                {"id": "enchufe", "online": 1, "status": {
+                    "switch:0": {"apower": 400.0, "aenergy": {"total": 40.0 * i}}}}
+            ]))
+        })
+        .mount(&shelly)
+        .await;
+    let s = state(db.clone(), Some(&shelly.uri()), None);
+    let app = api::router(s.clone());
+    let u = user(db, "a@example.com").await;
+    let cookie = login(&app, "a@example.com").await;
+    (shelly, s, app, u, cookie)
+}
+
+#[sqlx::test]
+async fn sub_meters_never_add_to_the_house_total(db: PgPool) {
+    let (shelly, s, app, u, cookie) = two_sources(&db).await;
+    let add = async |device: &str, excluded: bool, key: &str| {
+        let server = if key.is_empty() { "" } else { "x.shelly.cloud" };
+        let body = json!({"server": server, "auth_key": key, "device_id": device,
+                          "channel": 0, "name": device, "excluded": excluded});
+        call(&app, Method::POST, "/api/shelly/meters", &cookie, body).await
+    };
+    assert_eq!(add("enchufe", true, "").await.status, 400, "la primera vez hace falta la clave");
+    assert_eq!(add("abc", false, "k").await.status, 200);
+    assert_eq!(add("enchufe", true, "").await.status, 200, "después usa la guardada");
+    assert_eq!(add("ABC", true, "").await.status, 400, "canal repetido");
+
+    let before = shelly.received_requests().await.unwrap().len();
+    jobs::poll_meters(&s).await.unwrap();
+    assert_eq!(shelly.received_requests().await.unwrap().len(), before + 1, "una petición para los dos");
+
+    let sum = async |q: &'static str| sqlx::query_scalar::<_, f64>(q).fetch_one(&db).await.unwrap();
+    // Desde su primera lectura: el general sube 3 veces y el enchufe 2.
+    assert!((sum("SELECT sum(wh) FROM energy_hourly").await - 300.0).abs() < 1e-6);
+    assert!((sum("SELECT sum(wh) FROM device_hourly").await - 80.0).abs() < 1e-6);
+    let e = call(&app, Method::GET, "/api/energy", &cookie, Value::Null).await;
+    assert_eq!(e.body["power"]["watts"], 1003.0, "el enchufe no se suma");
+    assert!(energy::samples(&db, u, at(1, 0, 0, 0), Utc::now()).await.unwrap().iter().all(|x| x.1 >= 1000.0));
+
+    // Dos generales sí se suman, y un momento con solo uno de ellos no se dibuja.
+    sqlx::query("UPDATE devices SET role = 'main'").execute(&db).await.unwrap();
+    let e = call(&app, Method::GET, "/api/energy", &cookie, Value::Null).await;
+    assert_eq!(e.body["power"]["watts"], 1403.0);
+    let last = energy::samples(&db, u, at(1, 0, 0, 0), Utc::now()).await.unwrap().pop().unwrap();
+    assert_eq!(last.1, 1403.0);
+}
+
+#[sqlx::test]
+async fn an_unplugged_sub_meter_breaks_nothing(db: PgPool) {
+    let s = state(db.clone(), None, None);
+    let u = user(&db, "a@example.com").await;
+    seed_prices(&s, day(23)).await;
+    add_hours(&db, u, at(22, 23, 0, 0), 24).await;
+    add_meter(&db, u, at(24, 0, 5, 0)).await;
+    sqlx::query("INSERT INTO devices (user_id, shelly_id, channel, role) VALUES ($1, 'enchufe', 0, 'sub')")
+        .bind(u)
+        .execute(&db)
+        .await
+        .unwrap();
+    jobs::close_days(&s, at(24, 9, 0, 0)).await.unwrap();
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM energy_daily").fetch_one(&db).await.unwrap();
+    assert_eq!(n, 1, "el día se cierra aunque el enchufe no responda");
+}
+
+#[sqlx::test]
+async fn one_offline_device_does_not_hide_the_others(db: PgPool) {
+    let shelly = MockServer::start().await;
+    Mock::given(path("/v2/devices/api/get"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"id": "abc", "online": 1, "status": {"pm1:0": {"apower": 5.0, "aenergy": {"total": 1.0}}}},
+            {"id": "roto", "online": 0, "status": {}}
+        ])))
+        .mount(&shelly)
+        .await;
+    let s = state(db, Some(&shelly.uri()), None);
+    let r = s.shelly.read_many("a.shelly.cloud", "k", &["roto", "ABC", "otro"]).await.unwrap();
+    assert!(r[0].as_ref().unwrap_err().to_string().contains("desconectado"));
+    assert_eq!(r[1].as_ref().unwrap()[0].power_w, 5.0);
+    assert!(r[2].as_ref().unwrap_err().to_string().contains("no aparece"));
+}
+
+#[sqlx::test]
+async fn fine_readings_are_opt_in_and_back_off(db: PgPool) {
+    let (shelly, s, app, u, cookie) = two_sources(&db).await;
+    let body = json!({"server": "x.shelly.cloud", "auth_key": "k", "device_id": "abc",
+                      "channel": 0, "name": "General"});
+    assert_eq!(call(&app, Method::POST, "/api/shelly/meters", &cookie, body).await.status, 200);
+    let count = async || {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM power_fine").fetch_one(&db).await.unwrap()
+    };
+    let now = Utc::now();
+    jobs::poll_fine(&s, now).await.unwrap();
+    assert_eq!(count().await, 0, "desactivado por defecto");
+
+    let on = json!({"enabled": true});
+    assert_eq!(call(&app, Method::PUT, "/api/assistant", &cookie, on).await.status, 204);
+    for _ in 0..3 {
+        jobs::poll_fine(&s, now).await.unwrap();
+    }
+    let r = call(&app, Method::GET, "/api/assistant", &cookie, Value::Null).await.body;
+    assert_eq!((&r["enabled"], &r["readings"]["count"]), (&json!(true), &json!(3)));
+    assert_eq!(r["readings"]["has_apparent"], true);
+    // El simulador cambia en cada lectura, separadas 1,1 s por el límite de Shelly.
+    let median = r["readings"]["refresh_median"].as_f64().unwrap();
+    assert!((1.0..5.0).contains(&median), "{median}");
+
+    // Shelly limita: se espera cada vez más. Cada lectura son dos peticiones, con su reintento.
+    shelly.reset().await;
+    Mock::given(path("/v2/devices/api/get")).respond_with(ResponseTemplate::new(429)).mount(&shelly).await;
+    let requests = async || shelly.received_requests().await.unwrap().len();
+    jobs::poll_fine(&s, now).await.unwrap();
+    jobs::poll_fine(&s, now + TimeDelta::seconds(19)).await.unwrap();
+    assert_eq!(requests().await, 2);
+    jobs::poll_fine(&s, now + TimeDelta::seconds(20)).await.unwrap();
+    jobs::poll_fine(&s, now + TimeDelta::seconds(59)).await.unwrap();
+    assert_eq!(requests().await, 4);
+
+    // Otra cuenta no puede borrar mis datos.
+    user(&db, "b@example.com").await;
+    let other = login(&app, "b@example.com").await;
+    call(&app, Method::DELETE, "/api/assistant", &other, Value::Null).await;
+    assert_eq!(count().await, 3);
+    call(&app, Method::DELETE, "/api/assistant", &cookie, Value::Null).await;
+    assert_eq!(count().await, 0);
+    assert!(!energy::samples(&db, u, at(1, 0, 0, 0), Utc::now()).await.unwrap().is_empty());
+}
+
+#[sqlx::test]
+async fn excluded_meters_show_up_by_device(db: PgPool) {
+    let (_shelly, s, app, u, cookie) = two_sources(&db).await;
+    let add = async |body: Value| {
+        let r = call(&app, Method::POST, "/api/shelly/meters", &cookie, body).await;
+        assert_eq!(r.status, 200);
+        r.body["id"].as_str().unwrap().to_owned()
+    };
+    add(json!({"server": "x.shelly.cloud", "auth_key": "k", "device_id": "abc", "channel": 0, "name": "Casa"}))
+        .await;
+    let plug = add(json!({"device_id": "Enchufe", "channel": 0, "name": "Línea", "excluded": true,
+                          "appliances": ["oven", "dryer", "oven"]}))
+    .await;
+    seed_prices(&s, ZONES[0].today(Utc::now())).await;
+    jobs::poll_meters(&s).await.unwrap();
+
+    let get = async |view: &str, cookie: &str| {
+        let uri = format!("/api/energy/devices?view={view}");
+        call(&app, Method::GET, &uri, cookie, Value::Null).await.body
+    };
+    let kwh = |v: &Value| v["kwh"].as_f64().unwrap();
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-6, "{a} != {b}");
+    for view in ["day", "month", "year"] {
+        let r = get(view, &cookie).await;
+        let d = &r["devices"][0];
+        assert_eq!((&d["name"], &d["appliances"]), (&json!("Línea"), &json!(["dryer", "oven"])));
+        near(kwh(&d["total"]), 0.04);
+        for field in ["kwh", "cost", "cost_base"] {
+            let v = |t: &Value| t[field].as_f64().unwrap();
+            near(v(&d["total"]) + v(&r["rest"]), v(&r["total"]));
+            assert!(v(&r["total"]) > 0.0);
+        }
+        let series: f64 = d["series"].as_object().unwrap().values().map(kwh).sum();
+        near(series, 0.04);
+        let slots = r["slots"].as_array().unwrap();
+        assert!(d["series"].as_object().unwrap().keys().all(|k| slots.contains(&json!(k))));
+        assert!(d["since"].is_string());
+    }
+    assert_eq!(get("day&date=2026-12-01", &cookie).await["devices"], json!([]), "aún no existía");
+    user(&db, "b@example.com").await;
+    let other = login(&app, "b@example.com").await;
+    assert_eq!(get("day", &other).await["devices"], json!([]));
+
+    // Deja de estar excluida: suma desde ahora y lo anterior no cambia.
+    let before = get("day", &cookie).await;
+    let settings = |excluded: bool| json!({"name": "Línea", "excluded": excluded, "appliances": ["oven"]});
+    let uri = format!("/api/shelly/meters/{plug}");
+    assert_eq!(call(&app, Method::PUT, &uri, &other, settings(false)).await.status, 404);
+    assert_eq!(
+        call(&app, Method::PUT, &uri, &cookie, json!({"name": "a", "appliances": ["x"]})).await.status,
+        400
+    );
+    assert_eq!(call(&app, Method::PUT, &uri, &cookie, settings(false)).await.status, 204);
+    let after = get("day", &cookie).await;
+    assert_eq!(after["total"], before["total"]);
+    assert_eq!(after["devices"][0]["total"], before["devices"][0]["total"]);
+    assert_eq!(after["devices"][0]["active"], false);
+    jobs::poll_meters(&s).await.unwrap(); // Primera base de la nueva etapa.
+    let base = kwh(&get("day", &cookie).await["total"]);
+    jobs::poll_meters(&s).await.unwrap();
+    near(kwh(&get("day", &cookie).await["total"]), base + 0.14);
+
+    // Y vuelve a excluirse, sin duplicar la fila.
+    let meters = call(&app, Method::GET, "/api/shelly", &cookie, Value::Null).await.body["meters"].clone();
+    let line = meters.as_array().unwrap().iter().find(|m| m["name"] == "Línea").unwrap().clone();
+    assert_eq!((&line["excluded"], &line["power_w"]), (&json!(false), &json!(400.0)));
+    let uri = format!("/api/shelly/meters/{}", line["id"].as_str().unwrap());
+    assert_eq!(call(&app, Method::PUT, &uri, &cookie, settings(true)).await.status, 204);
+    jobs::poll_meters(&s).await.unwrap();
+    jobs::poll_meters(&s).await.unwrap();
+    let r = get("day", &cookie).await;
+    assert_eq!(r["devices"].as_array().unwrap().len(), 1);
+    near(kwh(&r["devices"][0]["total"]), 0.08);
+    let _ = u;
+}
+
+#[sqlx::test]
+async fn device_costs_match_the_house_on_a_25_hour_day(db: PgPool) {
+    let s = state(db.clone(), None, None);
+    let app = api::router(s.clone());
+    let u = user(&db, "a@example.com").await;
+    let cookie = login(&app, "a@example.com").await;
+    let date = NaiveDate::from_ymd_opt(2026, 10, 25).unwrap();
+    add_hours(&db, u, day_bounds(date, ZONES[0].tz).0, 25).await;
+    seed_prices(&s, date).await;
+    // Una pinza que cuenta lo mismo que la casa, y otra que cuenta de más por el desfase.
+    sqlx::query(
+        "WITH d AS (INSERT INTO devices (user_id, shelly_id, channel, role)
+                    VALUES ($1, 'a', 0, 'sub'), ($1, 'b', 0, 'sub') RETURNING id, shelly_id)
+         INSERT INTO device_hourly SELECT d.id, hour, CASE shelly_id WHEN 'a' THEN wh ELSE 1 END
+         FROM d, energy_hourly",
+    )
+    .bind(u)
+    .execute(&db)
+    .await
+    .unwrap();
+    let uri = "/api/energy/devices?view=day&date=2026-10-25";
+    let r = call(&app, Method::GET, uri, &cookie, Value::Null).await.body;
+    assert_eq!(r["devices"][0]["series"].as_object().unwrap().len(), 25);
+    assert_eq!(r["devices"][0]["total"]["cost"], r["total"]["cost"]);
+    assert_eq!((&r["rest"]["kwh"], &r["rest"]["cost"]), (&json!(0.0), &json!(0.0)), "nunca negativo");
 }

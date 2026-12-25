@@ -43,13 +43,15 @@ export interface Price {
   /** Sin impuestos, como lo publica Red Eléctrica. */
   base_kwh: number;
 }
+export type Band = "low" | "mid" | "high";
+export type DayPrice = Price & { band: Band };
 export interface Prices {
   timezone: string;
   electricity_tax_pct: number;
   vat_pct: number;
   current: Price | null;
-  today: { date: string; prices: Price[] };
-  tomorrow: { date: string; prices: Price[] };
+  today: { date: string; prices: DayPrice[] };
+  tomorrow: { date: string; prices: DayPrice[] };
 }
 export interface Total {
   kwh: number;
@@ -57,36 +59,115 @@ export interface Total {
   cost_base: number;
   estimated: boolean;
   kwh_without_price: number;
+  hours: number;
 }
 export interface Energy {
   power: { at: string; watts: number } | null;
   today: Total;
   month: Total;
-  hours: { hour: string; kwh: number; cost: number | null; cost_base: number | null; estimated: boolean }[];
-  days: { date: string; total: Total }[];
 }
+export type View = "day" | "month" | "year";
+interface HistoryBase {
+  view: View;
+  date: string;
+  today: string;
+  /** Primer día con consumo. */
+  first: string | null;
+  timezone: string;
+  total: Total;
+}
+export type History = HistoryBase &
+  (
+    | { from: string; to: string; hours: { at: string; total: Total }[]; samples: [string, number][] }
+    | { days: { date: string; total: Total }[] }
+    | { months: { date: string; total: Total }[] }
+  );
+export interface DeviceUsage {
+  id: string;
+  name: string;
+  appliances: Appliance[];
+  active: boolean;
+  /** Solo si empezó a medirse con el periodo ya empezado. */
+  since: string | null;
+  power: { at: string; watts: number } | null;
+  total: Total;
+  /** Consumo de cada barra. Faltan las que no tienen. */
+  series: Record<string, Total>;
+}
+export type DevicesUsage = HistoryBase & { devices: DeviceUsage[]; rest: Total; slots: string[] };
+
+export const APPLIANCES = {
+  washer: "Lavadora",
+  dryer: "Secadora",
+  dishwasher: "Lavavajillas",
+  oven: "Horno",
+  hob: "Vitro o inducción",
+  microwave: "Microondas",
+  fridge: "Nevera",
+  water_heater: "Termo",
+  air: "Aire o calefacción",
+  other: "Otro",
+} as const;
+export type Appliance = keyof typeof APPLIANCES;
+/** «Secadora, horno, microondas» */
+export const applianceNames = (list: Appliance[]) =>
+  list.map((a, i) => (i ? APPLIANCES[a].toLowerCase() : APPLIANCES[a])).join(", ");
+
 export interface Shelly {
   tariff_configured: boolean;
   last_tariff_slot: string | null;
   last_tariff_price: number | null;
   last_tariff_error: string | null;
+  /** Servidor de la clave guardada, si la hay. */
   server: string | null;
-  device_id: string | null;
-  channel: number | null;
+  meters: Meter[];
+}
+export interface Meter {
+  id: string;
+  name: string;
+  /** No suma al total: mide una línea que otra pinza ya cuenta. */
+  excluded: boolean;
+  appliances: Appliance[];
+  device_id: string;
+  channel: number;
+  /** Negativa si la pinza está al revés o se vierte a la red. */
+  power_w: number | null;
   last_poll_at: string | null;
   last_poll_error: string | null;
+}
+export interface AssistantStatus {
+  enabled: boolean;
+  /** Últimas 24 horas. */
+  readings: {
+    count: number;
+    first: string | null;
+    last: string | null;
+    refresh_median: number | null;
+    refresh_p90: number | null;
+    changes: number;
+    has_apparent: boolean;
+    has_voltage: boolean;
+  };
 }
 export interface Reading {
   channel: number;
   power_w: number;
   total_wh: number;
 }
-export interface Channel {
-  available: boolean;
-  linked: boolean;
-  enabled: boolean;
+export interface Recipient {
+  id: string;
+  kind: "email" | "telegram";
+  name: string;
+  email: string | null;
+  receives_prices: boolean;
+  receives_spending: boolean;
+  verified: boolean;
 }
-export type Channels = Record<"email" | "telegram", Channel> & { daily_summary: boolean };
+export interface Channels {
+  telegram_available: boolean;
+  max: number;
+  recipients: Recipient[];
+}
 
 const nf = (min: number, max = min) =>
   new Intl.NumberFormat("es-ES", { minimumFractionDigits: min, maximumFractionDigits: max });

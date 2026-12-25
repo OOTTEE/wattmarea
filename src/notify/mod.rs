@@ -8,7 +8,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::config::Config;
+use crate::{AppState, api::auth, config::Config, crypto};
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct Message {
@@ -84,6 +84,7 @@ const MAX_ATTEMPTS: i32 = 8;
 #[derive(sqlx::FromRow)]
 struct Due {
     id: Uuid,
+    channel_id: Uuid,
     kind: String,
     address: String,
     #[sqlx(flatten)]
@@ -91,8 +92,17 @@ struct Due {
     attempts: i32,
 }
 
+/// Los mails llevan un enlace de baja que no necesita cuenta. En Telegram existe /baja.
+pub fn add_leave_link(s: &AppState, kind: &str, channel: Uuid, message: &mut Message) {
+    if kind == "email" {
+        let token = crypto::leave_token(&s.config.app_secret, channel);
+        message.body += &format!("\n\nDejar de recibir estos avisos: {}", auth::link(s, "baja", &token));
+    }
+}
+
 /// Envía los avisos pendientes. Devuelve cuántos se han intentado.
-pub async fn deliver_due(db: &PgPool, notifiers: &Notifiers, now: DateTime<Utc>) -> anyhow::Result<usize> {
+pub async fn deliver_due(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<usize> {
+    let db = &s.db;
     // Los precios de un día que ya ha pasado no interesan.
     sqlx::query(
         "UPDATE notification_outbox SET status = 'failed', last_error = 'caducado'
@@ -102,22 +112,24 @@ pub async fn deliver_due(db: &PgPool, notifiers: &Notifiers, now: DateTime<Utc>)
     .execute(db)
     .await?;
     // Reservar antes de enviar evita bloquear filas mientras responde el servicio externo.
-    let due: Vec<Due> = sqlx::query_as(
+    let mut due: Vec<Due> = sqlx::query_as(
         "UPDATE notification_outbox o
          SET attempts = attempts + 1, next_attempt_at = $1 + interval '1 minute' * power(2, attempts + 1)
          FROM notification_channels c
          WHERE c.id = o.channel_id AND o.id IN (
              SELECT o2.id FROM notification_outbox o2
-             JOIN notification_channels c2 ON c2.id = o2.channel_id AND c2.enabled
+             JOIN notification_channels c2 ON c2.id = o2.channel_id AND c2.verified_at IS NOT NULL
+               AND CASE o2.kind WHEN 'summary' THEN c2.receives_spending ELSE c2.receives_prices END
              WHERE o2.status = 'pending' AND o2.next_attempt_at <= $1
              ORDER BY o2.next_attempt_at LIMIT 50 FOR UPDATE OF o2 SKIP LOCKED)
-         RETURNING o.id, c.kind, c.address, o.subject, o.body, o.image, o.attempts",
+         RETURNING o.id, o.channel_id, c.kind, c.address, o.subject, o.body, o.image, o.attempts",
     )
     .bind(now)
     .fetch_all(db)
     .await?;
-    for d in &due {
-        let result = match notifiers.get(&d.kind) {
+    for d in &mut due {
+        add_leave_link(s, &d.kind, d.channel_id, &mut d.message);
+        let result = match s.notifiers.get(&d.kind) {
             Some(n) => n.send(&d.address, &d.message).await,
             None => Err(anyhow::anyhow!("canal {} no configurado", d.kind)),
         };

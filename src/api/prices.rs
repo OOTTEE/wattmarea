@@ -7,7 +7,7 @@ use super::User;
 use crate::{
     AppState,
     error::AppResult,
-    prices::{PricePoint, final_kwh},
+    prices::{PricePoint, bands, final_kwh},
 };
 
 pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Value>> {
@@ -24,7 +24,16 @@ pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Value>
             "base_kwh": final_kwh(p.price_mwh, Decimal::ONE),
         })
     };
-    let list = |v: Vec<PricePoint>| v.iter().map(view).collect::<Vec<_>>();
+    let list = |v: Vec<PricePoint>| {
+        v.iter()
+            .zip(bands(&v))
+            .map(|(p, band)| {
+                let mut row = view(p);
+                row["band"] = json!(band);
+                row
+            })
+            .collect::<Vec<_>>()
+    };
     Ok(Json(json!({
         "timezone": zone.tz.name(),
         "electricity_tax_pct": user.electricity_tax_pct,

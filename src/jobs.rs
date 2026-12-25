@@ -1,19 +1,25 @@
 //! Tareas periódicas. Cada función hace una pasada y recibe la hora, para poder probarla.
 
-use std::time::Duration;
+use std::{
+    collections::{HashMap, hash_map::Entry},
+    time::Duration,
+};
 
 use chrono::{DateTime, Days, NaiveDate, NaiveTime, TimeDelta, Utc};
 use chrono_tz::Tz;
 use rust_decimal::Decimal;
+use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use crate::{
     AppState, bot, energy,
     notify::{self, messages},
     prices::{ZONES, Zone, day_bounds, final_kwh, tax_factor},
-    shelly,
+    shelly::{self, Reading},
 };
 
+/// Cuentas de Shelly que se leen a la vez.
+const PARALLEL_ACCOUNTS: usize = 10;
 const SUMMARY_TIME: NaiveTime = NaiveTime::from_hms_opt(8, 0, 0).unwrap();
 const SUMMARY_DEADLINE: NaiveTime = NaiveTime::from_hms_opt(12, 0, 0).unwrap();
 /// Reintento de un envío fallido. El mínimo que admite Shelly es un minuto.
@@ -42,11 +48,16 @@ pub fn spawn_all(state: &AppState) {
     every("precios", 600, state.clone(), |s| async move { refresh_prices(&s, Utc::now()).await });
     every("avisos", 60, state.clone(), |s| async move { enqueue_daily(&s, Utc::now()).await });
     every("resumen", 60, state.clone(), |s| async move { enqueue_summaries(&s, Utc::now()).await });
-    every("envios", 10, state.clone(), |s| async move {
-        notify::deliver_due(&s.db, &s.notifiers, Utc::now()).await.map(drop)
-    });
+    every(
+        "envios",
+        10,
+        state.clone(),
+        |s| async move { notify::deliver_due(&s, Utc::now()).await.map(drop) },
+    );
     every("tarifa", 10, state.clone(), |s| async move { push_tariffs(&s, Utc::now()).await });
     every("consumo", 300, state.clone(), |s| async move { poll_meters(&s).await });
+    every("lectura rápida", 10, state.clone(), |s| async move { poll_fine(&s, Utc::now()).await });
+    every("cierre", 600, state.clone(), |s| async move { close_days(&s, Utc::now()).await });
     every("limpieza", 3600, state.clone(), |s| async move { cleanup(&s).await });
 
     if state.notifiers.telegram.is_some() {
@@ -103,7 +114,7 @@ pub async fn enqueue_daily(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<(
         let channels: Vec<(Uuid, Decimal, Decimal)> = sqlx::query_as(
             "SELECT c.id, u.electricity_tax_pct, u.vat_pct
              FROM notification_channels c JOIN users u ON u.id = c.user_id
-             WHERE c.enabled AND u.zone = $1 AND NOT EXISTS (
+             WHERE c.verified_at IS NOT NULL AND c.receives_prices AND u.zone = $1 AND NOT EXISTS (
                  SELECT 1 FROM notification_outbox o
                  WHERE o.channel_id = c.id AND o.kind = 'daily' AND o.ref_date = $2)",
         )
@@ -115,9 +126,15 @@ pub async fn enqueue_daily(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<(
             continue;
         }
         let prices = s.prices.day(zone, date).await?;
+        // Mismos impuestos, mismo mensaje: la gráfica se dibuja una sola vez.
+        let mut ready: HashMap<Decimal, notify::Message> = HashMap::new();
         for (channel, etax, vat) in channels {
-            let msg = messages::day_prices(zone, date, &prices, tax_factor(etax, vat)).await;
-            notify::enqueue(&s.db, channel, "daily", date, &msg).await?;
+            let factor = tax_factor(etax, vat);
+            let msg = match ready.entry(factor) {
+                Entry::Occupied(e) => e.into_mut(),
+                Entry::Vacant(e) => e.insert(messages::day_prices(zone, date, &prices, factor).await),
+            };
+            notify::enqueue(&s.db, channel, "daily", date, msg).await?;
         }
     }
     Ok(())
@@ -140,9 +157,10 @@ pub async fn enqueue_summaries(s: &AppState, now: DateTime<Utc>) -> anyhow::Resu
         // Sin una lectura de hoy, el consumo de ayer puede estar incompleto.
         let channels: Vec<(Uuid, Uuid)> = sqlx::query_as(
             "SELECT c.id, u.id FROM notification_channels c JOIN users u ON u.id = c.user_id
-             WHERE c.enabled AND u.daily_summary AND u.zone = $1
+             WHERE c.verified_at IS NOT NULL AND c.receives_spending AND u.zone = $1
                AND EXISTS (SELECT 1 FROM devices d JOIN energy_samples e ON e.device_id = d.id
-                           WHERE d.user_id = u.id AND e.taken_at >= $3)
+                           WHERE d.user_id = u.id AND d.role = 'main' AND d.retired_at IS NULL
+                             AND e.taken_at >= $3)
                AND NOT EXISTS (SELECT 1 FROM notification_outbox o
                    WHERE o.channel_id = c.id AND o.kind = 'summary' AND o.ref_date = $2)",
         )
@@ -242,47 +260,186 @@ pub async fn push_tariffs(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()
     Ok(())
 }
 
+/// Una cuenta de Shelly con sus medidores activos, en el mismo orden en las tres listas.
 #[derive(sqlx::FromRow)]
-struct Meter {
-    id: Uuid,
+struct MeterAccount {
     user_id: Uuid,
-    shelly_id: String,
-    channel: i16,
     server: String,
     auth_key_enc: Vec<u8>,
+    ids: Vec<Uuid>,
+    shelly_ids: Vec<String>,
+    channels: Vec<i16>,
+}
+
+impl MeterAccount {
+    /// Lee todos los medidores. Falla entero si falla la cuenta; si no, cada medidor por separado.
+    async fn read(&self, s: &AppState) -> anyhow::Result<Vec<(Uuid, anyhow::Result<Reading>)>> {
+        let key = s.cipher.decrypt(self.user_id, "auth_key", &self.auth_key_enc)?;
+        // Varios canales pueden ser del mismo dispositivo: se pide una sola vez.
+        let mut devices: Vec<&str> = self.shelly_ids.iter().map(String::as_str).collect();
+        devices.sort_unstable_by_key(|d| d.to_lowercase());
+        devices.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        let results = s.shelly.read_many(&self.server, &key, &devices).await?;
+        Ok(self
+            .ids
+            .iter()
+            .zip(&self.shelly_ids)
+            .zip(&self.channels)
+            .map(|((id, device), channel)| {
+                let i =
+                    devices.iter().position(|d| d.eq_ignore_ascii_case(device)).expect("está en la lista");
+                let reading = match &results[i] {
+                    Ok(list) => list
+                        .iter()
+                        .find(|r| r.channel == *channel)
+                        .cloned()
+                        .ok_or_else(|| anyhow::anyhow!("El canal {} no existe", channel + 1)),
+                    Err(e) => Err(anyhow::anyhow!("{e:#}")),
+                };
+                (*id, reading)
+            })
+            .collect())
+    }
+}
+
+/// Aplica `job` a cada cuenta, varias a la vez. Una que falla no detiene las demás.
+async fn for_each_account<F, Fut>(s: &AppState, accounts: Vec<MeterAccount>, job: F) -> anyhow::Result<()>
+where
+    F: Fn(AppState, MeterAccount) -> Fut,
+    Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
+{
+    let mut first_error = Ok(());
+    let mut keep = |r: Result<anyhow::Result<()>, tokio::task::JoinError>| {
+        if let Err(e) = r.map_err(anyhow::Error::from).flatten()
+            && first_error.is_ok()
+        {
+            first_error = Err(e);
+        }
+    };
+    let mut running = JoinSet::new();
+    for a in accounts {
+        if running.len() >= PARALLEL_ACCOUNTS
+            && let Some(r) = running.join_next().await
+        {
+            keep(r);
+        }
+        running.spawn(job(s.clone(), a));
+    }
+    while let Some(r) = running.join_next().await {
+        keep(r);
+    }
+    first_error
 }
 
 pub async fn poll_meters(s: &AppState) -> anyhow::Result<()> {
-    let meters: Vec<Meter> = sqlx::query_as(
-        "SELECT d.id, d.user_id, d.shelly_id, d.channel, a.server, a.auth_key_enc
-         FROM devices d JOIN shelly_accounts a ON a.user_id = d.user_id
-         WHERE a.server IS NOT NULL AND a.auth_key_enc IS NOT NULL",
+    let accounts: Vec<MeterAccount> = sqlx::query_as(
+        "SELECT a.user_id, a.server, a.auth_key_enc, array_agg(d.id ORDER BY d.id) AS ids,
+                array_agg(d.shelly_id ORDER BY d.id) AS shelly_ids,
+                array_agg(d.channel ORDER BY d.id) AS channels
+         FROM shelly_accounts a JOIN devices d ON d.user_id = a.user_id AND d.retired_at IS NULL
+         WHERE a.server IS NOT NULL AND a.auth_key_enc IS NOT NULL GROUP BY a.user_id",
     )
     .fetch_all(&s.db)
     .await?;
-    for m in meters {
-        let result = async {
-            let key = s.cipher.decrypt(m.user_id, "auth_key", &m.auth_key_enc)?;
-            let readings = s.shelly.read(&m.server, &key, &m.shelly_id).await?;
-            let reading = readings
-                .iter()
-                .find(|r| r.channel == m.channel)
-                .ok_or_else(|| anyhow::anyhow!("El canal {} no existe", m.channel))?;
-            energy::record(&s.db, m.user_id, m.id, Utc::now(), reading).await
+    for_each_account(s, accounts, |s, a| async move {
+        let results = match a.read(&s).await {
+            Ok(r) => r,
+            Err(e) => a.ids.iter().map(|id| (*id, Err(anyhow::anyhow!("{e:#}")))).collect(),
+        };
+        // La misma hora para todos: permite sumar varios medidores generales.
+        let at = Utc::now();
+        for (id, reading) in results {
+            let result = match reading {
+                Ok(r) => energy::record(&s.db, a.user_id, id, at, &r).await,
+                Err(e) => Err(e),
+            };
+            let error = result.err().map(|e| format!("{e:#}"));
+            if let Some(e) = &error {
+                tracing::warn!(user = %a.user_id, device = %id, error = e, "medidor no leído");
+            }
+            sqlx::query(
+                "UPDATE devices SET last_poll_error = $2,
+                   last_poll_at = CASE WHEN $2 IS NULL THEN $3 ELSE last_poll_at END WHERE id = $1",
+            )
+            .bind(id)
+            .bind(error)
+            .bind(at)
+            .execute(&s.db)
+            .await?;
         }
-        .await;
-        let error = result.err().map(|e| format!("{e:#}"));
-        if let Some(e) = &error {
-            tracing::warn!(user = %m.user_id, error = e, "medidor no leído");
+        Ok(())
+    })
+    .await
+}
+
+/// Potencia cada 10 segundos, solo en cuentas con el asistente activado.
+pub async fn poll_fine(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
+    let accounts: Vec<MeterAccount> = sqlx::query_as(
+        "SELECT a.user_id, a.server, a.auth_key_enc, array_agg(d.id ORDER BY d.id) AS ids,
+                array_agg(d.shelly_id ORDER BY d.id) AS shelly_ids,
+                array_agg(d.channel ORDER BY d.id) AS channels
+         FROM shelly_accounts a JOIN users u ON u.id = a.user_id AND u.assistant_enabled
+         JOIN devices d ON d.user_id = a.user_id AND d.retired_at IS NULL
+         WHERE a.server IS NOT NULL AND a.auth_key_enc IS NOT NULL
+           AND (a.fine_retry_at IS NULL OR a.fine_retry_at <= $1) GROUP BY a.user_id",
+    )
+    .bind(now)
+    .fetch_all(&s.db)
+    .await?;
+    for_each_account(s, accounts, move |s, a| async move {
+        let results = match a.read(&s).await {
+            Ok(r) => r,
+            Err(e) => {
+                // 20 s, 40 s, 80 s... hasta 10 minutos.
+                tracing::warn!(user = %a.user_id, error = format!("{e:#}"), "lectura rápida fallida");
+                sqlx::query(
+                    "UPDATE shelly_accounts SET fine_failures = fine_failures + 1,
+                       fine_retry_at = $2 + least(600, 20 * power(2, least(fine_failures, 10)))
+                                            * interval '1 second' WHERE user_id = $1",
+                )
+                .bind(a.user_id)
+                .bind(now)
+                .execute(&s.db)
+                .await?;
+                return Ok(());
+            }
+        };
+        let at = Utc::now();
+        // Un medidor desconectado ya queda anotado en la lectura de cada 5 minutos.
+        for (id, r) in results.into_iter().filter_map(|(id, r)| Some((id, r.ok()?))) {
+            // Si entretanto se ha desactivado el asistente o quitado el medidor, no se guarda.
+            sqlx::query(
+                "INSERT INTO power_fine (device_id, taken_at, power_w, apparent_va, voltage)
+                 SELECT d.id, $2, $3, $4, $5 FROM devices d JOIN users u ON u.id = d.user_id
+                 WHERE d.id = $1 AND d.retired_at IS NULL AND u.assistant_enabled ON CONFLICT DO NOTHING",
+            )
+            .bind(id)
+            .bind(at)
+            .bind(r.power_w as f32)
+            .bind(r.apparent_va.map(|v| v as f32))
+            .bind(r.voltage.map(|v| v as f32))
+            .execute(&s.db)
+            .await?;
         }
         sqlx::query(
-            "UPDATE shelly_accounts SET last_poll_error = $2,
-               last_poll_at = CASE WHEN $2 IS NULL THEN now() ELSE last_poll_at END WHERE user_id = $1",
+            "UPDATE shelly_accounts SET fine_failures = 0, fine_retry_at = NULL
+             WHERE user_id = $1 AND fine_failures > 0",
         )
-        .bind(m.user_id)
-        .bind(error)
+        .bind(a.user_id)
         .execute(&s.db)
         .await?;
+        Ok(())
+    })
+    .await
+}
+
+/// Guarda los totales de los días terminados.
+pub async fn close_days(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
+    for zone in ZONES {
+        let n = energy::close_days(&s.db, zone, now).await?;
+        if n > 0 {
+            tracing::info!(zone = zone.id, n, "días cerrados");
+        }
     }
     Ok(())
 }
@@ -291,11 +448,9 @@ pub async fn cleanup(s: &AppState) -> anyhow::Result<()> {
     for sql in [
         "DELETE FROM sessions WHERE expires_at < now()",
         "DELETE FROM email_tokens WHERE expires_at < now()",
-        "DELETE FROM telegram_link_codes WHERE expires_at < now()",
+        "DELETE FROM recipient_invites WHERE expires_at < now()",
+        "DELETE FROM power_fine WHERE taken_at < now() - interval '14 days'",
         "DELETE FROM notification_outbox WHERE ref_date < now() - interval '90 days'",
-        // Conserva la última lectura de cada medidor: es la base de la siguiente.
-        "DELETE FROM energy_samples s WHERE taken_at < now() - interval '30 days'
-           AND EXISTS (SELECT 1 FROM energy_samples n WHERE n.device_id = s.device_id AND n.taken_at > s.taken_at)",
     ] {
         sqlx::query(sql).execute(&s.db).await?;
     }

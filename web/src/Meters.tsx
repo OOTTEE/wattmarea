@@ -1,0 +1,276 @@
+import { useState } from "react";
+import {
+  APPLIANCES,
+  type Appliance,
+  type Meter,
+  type Reading,
+  type Shelly,
+  api,
+  applianceNames,
+  fmt,
+} from "./api";
+import { Field, Form, Note, useAction } from "./ui";
+
+const MAX = 10;
+type Access = { server?: string; auth_key?: string; device_id: string };
+const text = (d: FormData, k: string) => String(d.get(k) ?? "").trim();
+
+export function Meters({ s, reload }: { s: Shelly; reload: () => Promise<void> }) {
+  const { busy, note, run } = useAction();
+  const [adding, setAdding] = useState(false);
+  const [found, setFound] = useState<{ access: Access; readings: Reading[] }>();
+  const open = adding || s.meters.length === 0;
+  const hasMain = s.meters.some((m) => !m.excluded);
+  const close = () => {
+    setFound(undefined);
+    setAdding(false);
+  };
+
+  return (
+    <section className="panel">
+      <h2>Medidores</h2>
+      {s.meters.length > 0 && (
+        <ul className="people">
+          {s.meters.map((m) => (
+            <Row
+              key={m.id}
+              m={m}
+              busy={busy}
+              others={s.meters.some((o) => o.id !== m.id && !o.excluded)}
+              save={async (v) => {
+                let saved = false;
+                await run(async () => {
+                  await api("PUT", `/shelly/meters/${m.id}`, v);
+                  saved = true;
+                  await reload();
+                });
+                return saved;
+              }}
+              remove={() => {
+                const last = s.meters.length === 1 ? " También se borra la clave de Shelly." : "";
+                if (!confirm(`¿Quitar ${m.name}? Se conservan sus lecturas.${last}`)) return;
+                void run(async () => {
+                  await api("DELETE", `/shelly/meters/${m.id}`);
+                  await reload();
+                });
+              }}
+            />
+          ))}
+        </ul>
+      )}
+      {s.meters.length > 0 && !hasMain && (
+        <p className="note bad">⚠ Todas las pinzas están excluidas: no hay total de la casa.</p>
+      )}
+      {!open && s.meters.length < MAX && <button onClick={() => setAdding(true)}>Añadir medidor</button>}
+      {open && !found && (
+        <Form
+          onSubmit={(d) =>
+            run(async () => {
+              const access: Access = { device_id: text(d, "device_id") };
+              if (!s.server) Object.assign(access, { server: text(d, "server"), auth_key: text(d, "auth_key") });
+              setFound({ access, readings: await api<Reading[]>("POST", "/shelly/meters/test", access) });
+            })
+          }
+        >
+          {s.server ? (
+            <p className="muted">Se usa la clave de Shelly que ya está guardada.</p>
+          ) : (
+            <>
+              <p className="muted">
+                En la app de Shelly: ajustes de usuario, «Clave de autorización en la nube». Ahí están el servidor y la
+                clave.
+              </p>
+              <Field label="Servidor" name="server" required placeholder="shelly-21-eu.shelly.cloud" />
+              <Field
+                label="Clave de autorización"
+                name="auth_key"
+                type="password"
+                autoComplete="off"
+                required
+                hint="Esta clave también permite controlar tus dispositivos. Se guarda cifrada y aquí solo se usa para leer."
+              />
+            </>
+          )}
+          <Field
+            label="Identificador del dispositivo"
+            name="device_id"
+            required
+            placeholder="b48a0a1cd978"
+            hint="Está en la app de Shelly, en la información del dispositivo."
+          />
+          <span className="actions">
+            <button disabled={busy}>{busy ? "Comprobando…" : "Comprobar"}</button>
+            {s.meters.length > 0 && (
+              <button type="button" className="quiet" onClick={close}>
+                Cancelar
+              </button>
+            )}
+          </span>
+        </Form>
+      )}
+      {open && found && (
+        <NewMeter
+          readings={found.readings}
+          others={hasMain}
+          busy={busy}
+          back={() => setFound(undefined)}
+          save={(body) =>
+            run(async () => {
+              await api("POST", "/shelly/meters", { ...found.access, ...body });
+              close();
+              await reload();
+              return "Medidor añadido.";
+            })
+          }
+        />
+      )}
+      <Note note={note} />
+    </section>
+  );
+}
+
+type Values = { name: string; excluded: boolean; appliances: Appliance[] };
+
+function Row(props: {
+  m: Meter;
+  others: boolean;
+  busy: boolean;
+  save: (v: Values) => Promise<boolean>;
+  remove: () => void;
+}) {
+  const { m, busy } = props;
+  const [editing, setEditing] = useState(false);
+  if (editing) {
+    return (
+      <li className="editing">
+        <Form
+          onSubmit={async (d) => {
+            if (await props.save(values(d))) setEditing(false);
+          }}
+        >
+          <Options m={m} others={props.others} />
+          <span className="actions">
+            <button disabled={busy}>Guardar</button>
+            <button type="button" className="quiet" onClick={() => setEditing(false)}>
+              Cancelar
+            </button>
+          </span>
+        </Form>
+      </li>
+    );
+  }
+  return (
+    <li>
+      <div>
+        <strong>{m.name}</strong>
+        {m.excluded && <span className="small">Excluida de la suma total</span>}
+        {m.appliances.length > 0 && <span className="muted small">{applianceNames(m.appliances)}</span>}
+        <span className="muted small">
+          {m.device_id}, canal {m.channel + 1}
+          {m.power_w !== null && `: ${fmt.watts(m.power_w)}`}
+        </span>
+        {m.last_poll_error ? (
+          <span className="note bad small">⚠ {m.last_poll_error}</span>
+        ) : (
+          <span className="muted small">
+            {m.last_poll_at ? `Última lectura: ${fmt.when(m.last_poll_at)}` : "Primera lectura en menos de 5 minutos"}
+          </span>
+        )}
+        {/* Unos pocos vatios negativos son ruido de la medida. */}
+        {m.power_w !== null && m.power_w < -10 && (
+          <span className="note bad small">
+            ⚠ Potencia negativa: la pinza puede estar al revés. Es normal si tienes placas solares.
+          </span>
+        )}
+      </div>
+      <span className="actions">
+        <button className="quiet" disabled={busy} onClick={() => setEditing(true)}>
+          Editar
+        </button>
+        <button className="quiet" disabled={busy} onClick={props.remove}>
+          Quitar
+        </button>
+      </span>
+    </li>
+  );
+}
+
+const values = (d: FormData): Values => ({
+  name: text(d, "name"),
+  excluded: d.has("excluded"),
+  appliances: d.getAll("appliances") as Appliance[],
+});
+
+/** Nombre, exclusión y aparatos. `others`: hay más pinzas que suman. */
+function Options({ m, others }: { m?: Meter; others: boolean }) {
+  const [excluded, setExcluded] = useState(m?.excluded ?? false);
+  return (
+    <>
+      <Field label="Nombre" name="name" required maxLength={60} defaultValue={m?.name ?? (others ? "" : "General")} />
+      <label className="check">
+        <input
+          type="checkbox"
+          name="excluded"
+          checked={excluded}
+          onChange={(e) => setExcluded(e.target.checked)}
+        />
+        <span>
+          Excluida de la suma total
+          <small>Márcala si mide una línea que otra pinza ya cuenta. Su consumo se verá en «Por dispositivos».</small>
+        </span>
+      </label>
+      {!excluded && others && (
+        <p className="muted small">Se sumará a las demás pinzas que no están excluidas.</p>
+      )}
+      {m && excluded !== m.excluded && (
+        <p className="muted small">El cambio cuenta desde ahora. El histórico anterior no se modifica.</p>
+      )}
+      {excluded && (
+        <fieldset>
+          <legend>Qué aparatos hay en esa línea</legend>
+          {Object.entries(APPLIANCES).map(([id, name]) => (
+            <label key={id}>
+              <input
+                type="checkbox"
+                name="appliances"
+                value={id}
+                defaultChecked={m?.appliances.includes(id as Appliance)}
+              />{" "}
+              {name}
+            </label>
+          ))}
+        </fieldset>
+      )}
+    </>
+  );
+}
+
+function NewMeter(props: {
+  readings: Reading[];
+  others: boolean;
+  busy: boolean;
+  back: () => void;
+  save: (body: Values & { channel: number }) => void;
+}) {
+  return (
+    <Form onSubmit={(d) => props.save({ channel: Number(d.get("channel")), ...values(d) })}>
+      <label className="field">
+        <span>Canal</span>
+        <select name="channel">
+          {props.readings.map((r) => (
+            <option key={r.channel} value={r.channel}>
+              Canal {r.channel + 1}: {fmt.watts(r.power_w)} ahora
+            </option>
+          ))}
+        </select>
+      </label>
+      <Options others={props.others} />
+      <span className="actions">
+        <button disabled={props.busy}>Añadir</button>
+        <button type="button" className="quiet" onClick={props.back}>
+          Volver
+        </button>
+      </span>
+    </Form>
+  );
+}

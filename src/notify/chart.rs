@@ -6,6 +6,8 @@ use anyhow::Context;
 use chrono::NaiveDate;
 use resvg::{tiny_skia, usvg};
 
+use crate::prices::Band;
+
 const W: f64 = 1000.0;
 const H: f64 = 560.0;
 const LEFT: f64 = 70.0;
@@ -13,10 +15,14 @@ const RIGHT: f64 = 24.0;
 const TOP: f64 = 128.0;
 const BOTTOM: f64 = 52.0;
 
-// Azul y naranja se distinguen también con daltonismo; además se rotulan los extremos.
-const CHEAP: &str = "#257de0";
-const DEAR: &str = "#f47230";
-const NORMAL: &str = "#b9c0ca";
+// Pasan la comprobación para daltonismo; además se rotulan el mínimo y el máximo.
+const fn color(band: Band) -> &'static str {
+    match band {
+        Band::Low => "#257de0",
+        Band::Mid => "#f2a600",
+        Band::High => "#ec4647",
+    }
+}
 const INK: &str = "#191919";
 const MUTED: &str = "#5f6368";
 
@@ -34,6 +40,7 @@ pub struct Bar {
     /// Hora local, "HH:MM".
     pub label: String,
     pub value: f64,
+    pub band: Band,
 }
 
 fn step(range: f64) -> f64 {
@@ -57,29 +64,21 @@ fn svg(date: NaiveDate, bars: &[Bar]) -> String {
     let bw = (band - 2.0).clamp(1.0, 30.0);
     let x = |i: usize| LEFT + band * i as f64 + (band - bw) / 2.0;
 
-    // Tres horas de cada extremo, o su equivalente si los tramos son de 15 minutos.
     let mut order: Vec<usize> = (0..bars.len()).collect();
     order.sort_by(|a, b| bars[*a].value.total_cmp(&bars[*b].value));
-    let n = (bars.len() / 8).max(1);
-    let color = |i: usize| {
-        if order[..n].contains(&i) {
-            CHEAP
-        } else if order[order.len() - n..].contains(&i) {
-            DEAR
-        } else {
-            NORMAL
-        }
-    };
 
     let mut s = format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" font-family="Liberation Sans"><rect width="{W}" height="{H}" fill="#ffffff"/><text x="24" y="44" font-size="28" font-weight="bold" fill="{INK}">Precio de la luz, {}</text><text x="24" y="76" font-size="18" fill="{MUTED}">€/kWh, con impuestos</text>"##,
         date.format("%d/%m/%Y"),
     );
-    for (i, (c, name)) in [(CHEAP, "Más baratas"), (DEAR, "Más caras")].into_iter().enumerate() {
-        let lx = W - RIGHT - 300.0 + 155.0 * i as f64;
+    for (i, (band, name)) in
+        [(Band::Low, "Barata"), (Band::Mid, "Media"), (Band::High, "Cara")].into_iter().enumerate()
+    {
+        let lx = W - RIGHT - 320.0 + 112.0 * i as f64;
         let _ = write!(
             s,
-            r#"<rect x="{lx}" y="62" width="16" height="16" rx="3" fill="{c}"/><text x="{}" y="76" font-size="18" fill="{MUTED}">{name}</text>"#,
+            r#"<rect x="{lx}" y="62" width="16" height="16" rx="3" fill="{}"/><text x="{}" y="76" font-size="18" fill="{MUTED}">{name}</text>"#,
+            color(band),
             lx + 24.0
         );
     }
@@ -111,7 +110,7 @@ fn svg(date: NaiveDate, bars: &[Bar]) -> String {
         let _ = write!(
             s,
             r#"<path fill="{}" d="M{l},{y0}V{}Q{l},{y1} {},{y1}H{}Q{e},{y1} {e},{}V{y0}Z"/>"#,
-            color(i),
+            color(b.band),
             y1 + d,
             l + r,
             e - r,
@@ -154,7 +153,7 @@ mod tests {
     use super::*;
 
     fn bars(n: usize, f: impl Fn(usize) -> f64) -> Vec<Bar> {
-        (0..n).map(|i| Bar { label: format!("{:02}:00", i % 24), value: f(i) }).collect()
+        (0..n).map(|i| Bar { label: format!("{:02}:00", i % 24), value: f(i), band: Band::Mid }).collect()
     }
 
     #[test]
