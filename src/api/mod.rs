@@ -91,6 +91,7 @@ pub fn router(state: AppState) -> Router {
         .route("/energy", get(energy::get))
         .route("/energy/history", get(energy::history))
         .route("/energy/devices", get(energy::devices))
+        .route("/energy/standby", get(energy::standby))
         .route("/shelly", get(shelly::get))
         .route("/shelly/tariff", put(shelly::put_tariff).delete(shelly::delete_tariff))
         .route("/shelly/meters", post(shelly::add_meter))

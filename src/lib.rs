@@ -9,6 +9,7 @@ pub mod notify;
 pub mod prices;
 pub mod ratelimit;
 pub mod shelly;
+pub mod standby;
 
 use std::sync::Arc;
 

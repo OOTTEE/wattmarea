@@ -24,7 +24,7 @@ export function Recipients() {
       <h2>Avisos</h2>
       <p className="muted">
         Cada persona recibe lo que elijas: los precios del día siguiente, cada noche, y el gasto de la casa del día
-        anterior, a partir de las 8:00.
+        anterior, a partir de las 8:00. Con el gasto llega también un aviso si sube el consumo fantasma.
       </p>
       <ul className="people">
         {data.recipients.map((r) => (

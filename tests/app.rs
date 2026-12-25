@@ -1064,3 +1064,95 @@ async fn device_costs_match_the_house_on_a_25_hour_day(db: PgPool) {
     assert_eq!(r["devices"][0]["total"]["cost"], r["total"]["cost"]);
     assert_eq!((&r["rest"]["kwh"], &r["rest"]["cost"]), (&json!(0.0), &json!(0.0)), "nunca negativo");
 }
+
+#[sqlx::test]
+async fn standby_ignores_partial_days_and_warns_once(db: PgPool) {
+    let s = state(db.clone(), None, None);
+    let app = api::router(s.clone());
+    let u = user(&db, "a@example.com").await;
+    user(&db, "b@example.com").await;
+    sqlx::query("UPDATE notification_channels SET receives_spending = true").execute(&db).await.unwrap();
+    let zone = ZONES[0];
+    // Dos pinzas que suman y una excluida. Días terminados: 1 es ayer.
+    let now = Utc::now();
+    let today = zone.today(now);
+    let devices: Vec<Uuid> = sqlx::query_scalar(
+        "INSERT INTO devices (user_id, shelly_id, channel, role, created_at)
+         SELECT $1, 'em', n, CASE WHEN n < 2 THEN 'main' ELSE 'sub' END, '-infinity'
+         FROM generate_series(0, 2) n RETURNING id",
+    )
+    .bind(u)
+    .fetch_all(&db)
+    .await
+    .unwrap();
+    // Un 20 % del día en reposo y el resto con aparatos en marcha.
+    let fill = async |ago: u64, floor: f64, hours: f64| {
+        let (from, to) = day_bounds(today - chrono::Days::new(ago), zone.tz);
+        for d in &devices {
+            sqlx::query(
+                "INSERT INTO energy_samples (device_id, taken_at, total_wh, power_w)
+                 SELECT $1, t, 0, CASE WHEN extract(epoch from t)::bigint / 300 % 5 = 0 THEN $4 ELSE 900 END
+                 FROM generate_series($2, $2 + $3 * interval '1 hour', interval '5 minutes') t WHERE t < $5",
+            )
+            .bind(d)
+            .bind(from)
+            .bind(hours)
+            .bind(floor / 2.0)
+            .bind(to)
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+    };
+    for ago in 4..=10 {
+        fill(ago, 60.0, 25.0).await;
+    }
+    fill(11, 5.0, 12.0).await; // Medio día: no cuenta.
+    seed_prices(&s, today - chrono::Days::new(1)).await;
+    let a = login(&app, "a@example.com").await;
+    let get = async |cookie: &str| {
+        let r = call(&app, Method::GET, "/api/energy/standby", cookie, Value::Null).await;
+        assert_eq!(r.status, 200);
+        r.body
+    };
+    let r = get(&a).await;
+    assert_eq!((&r["watts"], &r["days_used"]), (&json!(60.0), &json!(7)), "{r}");
+    assert_eq!(r["days"].as_array().unwrap().len(), 7);
+    // 60 W todo el año son 525,6 kWh. Precio medio del día de prueba, unos 0,11 €/kWh.
+    assert!((r["kwh_year"].as_f64().unwrap() - 525.6).abs() < 1e-6);
+    let (base, cost) = (r["year"]["cost_base"].as_f64().unwrap(), r["year"]["cost"].as_f64().unwrap());
+    assert!((55.0..62.0).contains(&base), "{base}");
+    assert!((cost / base - 1.2718636).abs() < 1e-6);
+    let noon = day_bounds(today, zone.tz).0 + TimeDelta::hours(12);
+    let sent = async || {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM notification_outbox WHERE kind = 'standby'")
+            .fetch_one(&db)
+            .await
+            .unwrap()
+    };
+    jobs::enqueue_standby(&s, noon).await.unwrap();
+    assert_eq!(sent().await, 0);
+
+    // Sube tres días: un solo aviso, aunque la subida siga al día siguiente.
+    for ago in 1..=3 {
+        fill(ago, 100.0, 25.0).await;
+    }
+    assert_eq!(get(&a).await["rise"], json!({"before": 60.0, "now": 100.0}));
+    jobs::enqueue_standby(&s, noon - TimeDelta::hours(6)).await.unwrap();
+    assert_eq!(sent().await, 0, "de madrugada no se avisa");
+    for h in [0, 1, 24] {
+        jobs::enqueue_standby(&s, noon + TimeDelta::hours(h)).await.unwrap();
+    }
+    assert_eq!(sent().await, 1);
+
+    // Otra cuenta no ve nada mío.
+    let r = get(&login(&app, "b@example.com").await).await;
+    assert_eq!((&r["watts"], &r["days"]), (&Value::Null, &json!([])));
+    // Con placas, la pinza no mide lo que consume la casa.
+    sqlx::query("UPDATE energy_samples SET power_w = -500 WHERE taken_at = (SELECT max(taken_at) FROM energy_samples)")
+        .execute(&db)
+        .await
+        .unwrap();
+    let r = get(&a).await;
+    assert_eq!((&r["exports"], &r["watts"]), (&json!(true), &Value::Null));
+}

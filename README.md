@@ -7,6 +7,7 @@ Precio de la luz (PVPC), gasto real con Shelly y avisos diarios.
 - Potencia, consumo y coste con un Shelly EM o Pro EM.
 - Tres franjas de color por nivel de precio: barata, media y cara.
 - Consumo y gasto por dispositivos.
+- Consumo fantasma: lo que gasta la casa sin usar nada, con aviso si sube.
 - Histórico por día, mes y año, con la potencia cada 5 minutos.
 - Avisos por Telegram y mail a varias personas. Cada una recibe los precios del día siguiente, con gráfica, el gasto del día anterior o ambos.
 - Bot de Telegram con consultas: /ahora, /hoy, /manana, /gasto y /baja.
@@ -81,6 +82,13 @@ En **Ajustes → Avisos → Añadir persona**, hasta 20 por cuenta. No necesitan
 - El consumo sale de la diferencia del contador cada 5 minutos. Los huecos de más de 15 minutos se reparten por horas y se marcan como estimados.
 - Las franjas dividen en tres partes iguales la distancia entre el precio mínimo y el máximo del día. Si todas las horas cuestan lo mismo, todas son «media».
 - No incluye potencia contratada ni alquiler del contador: no sustituye a la factura.
+
+## Consumo fantasma
+
+- El valor de cada día es el percentil 5 de la potencia de la casa. Solo cuentan los días terminados con más de 20 horas de lecturas.
+- Se muestra la mediana de los últimos 7 días. El coste usa el precio medio de los últimos 30 días, sin ponderar por horas, porque es un gasto constante.
+- Se avisa a quien recibe el gasto si 3 días seguidos superan lo normal en más de un 25 % y 10 W; como mucho, una vez cada 14 días.
+- Si la casa vierte a la red no se calcula: la pinza ya no mide todo el consumo.
 
 ## Histórico
 

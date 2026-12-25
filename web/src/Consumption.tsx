@@ -3,6 +3,7 @@ import { type Bar, BarChart } from "./Chart";
 import { Devices } from "./Devices";
 import { PeriodHeader, title, usePeriod } from "./Period";
 import { PowerChart } from "./PowerChart";
+import { Standby } from "./Standby";
 import { useLoad } from "./ui";
 
 const MINUTE = 60_000;
@@ -54,6 +55,7 @@ export function Consumption({ taxes }: { taxes: boolean }) {
         </p>
       </section>
       <Devices taxes={taxes} />
+      {mains.length > 0 && <Standby taxes={taxes} />}
       <HistoryPanel taxes={taxes} />
     </>
   );

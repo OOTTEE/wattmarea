@@ -119,7 +119,7 @@ pub async fn deliver_due(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<usi
          WHERE c.id = o.channel_id AND o.id IN (
              SELECT o2.id FROM notification_outbox o2
              JOIN notification_channels c2 ON c2.id = o2.channel_id AND c2.verified_at IS NOT NULL
-               AND CASE o2.kind WHEN 'summary' THEN c2.receives_spending ELSE c2.receives_prices END
+               AND CASE WHEN o2.kind IN ('summary', 'standby') THEN c2.receives_spending ELSE c2.receives_prices END
              WHERE o2.status = 'pending' AND o2.next_attempt_at <= $1
              ORDER BY o2.next_attempt_at LIMIT 50 FOR UPDATE OF o2 SKIP LOCKED)
          RETURNING o.id, o.channel_id, c.kind, c.address, o.subject, o.body, o.image, o.attempts",

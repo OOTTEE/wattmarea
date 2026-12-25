@@ -10,6 +10,7 @@ use super::{
 use crate::{
     energy::{HourCost, Total},
     prices::{PricePoint, Zone, bands, day_bounds, final_kwh},
+    standby::Rise,
 };
 
 fn num(d: Decimal, decimals: u32) -> String {
@@ -144,6 +145,21 @@ pub fn summary(zone: &Zone, date: NaiveDate, hours: &[HourCost]) -> Option<Messa
         &format!("Tu gasto del {day}: {}", if no_prices { kwh(t.kwh) } else { eur(t.cost) }),
         body,
     ))
+}
+
+/// El consumo fantasma ha subido y se mantiene.
+pub fn standby_rise(rise: &Rise) -> Message {
+    let (before, now) = (rise.before, rise.now);
+    Message::text(
+        &format!("Tu consumo fantasma ha subido a {now:.0} W"),
+        format!(
+            "Lleva 3 días en unos {now:.0} W y antes era de unos {before:.0} W.\n\n\
+             Es lo que gasta tu casa cuando no usas nada. Puede que algo se haya quedado encendido, \
+             o que haya un aparato nuevo.\n\n\
+             Para encontrarlo, desenchufa aparatos de uno en uno y mira cuánto baja la potencia en la web. \
+             El dato puede tardar un par de minutos en cambiar.",
+        ),
+    )
 }
 
 pub fn spending(

@@ -14,6 +14,7 @@ use crate::{
     energy::{self, Total},
     error::{AppError, AppResult},
     prices::{Zone, day_bounds},
+    standby,
 };
 
 pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Value>> {
@@ -200,5 +201,22 @@ pub async fn devices(
         "slots": slots,
     });
     p.describe(&s, &user, &mut out).await?;
+    Ok(Json(out))
+}
+
+/// Consumo fantasma, con su coste al precio medio reciente.
+pub async fn standby(user: User, State(s): State<AppState>) -> AppResult<Json<Value>> {
+    let zone = user.zone();
+    let now = Utc::now();
+    let data = standby::of(&s.db, user.id, zone, now).await?;
+    let price = standby::mean_price(&s.db, zone, now).await?;
+    let year = data.watts.zip(price).map(|(w, p)| {
+        let base = f64::try_from(p).unwrap_or_default() * standby::kwh_year(w);
+        json!({ "cost": base * f64::try_from(user.factor()).unwrap_or(1.0), "cost_base": base })
+    });
+    let mut out = json!(data);
+    out["kwh_year"] = json!(data.watts.map(standby::kwh_year));
+    out["year"] = json!(year);
+    out["days_needed"] = json!(standby::TYPICAL_DAYS);
     Ok(Json(out))
 }

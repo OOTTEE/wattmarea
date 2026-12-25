@@ -16,6 +16,7 @@ use crate::{
     notify::{self, messages},
     prices::{ZONES, Zone, day_bounds, final_kwh, tax_factor},
     shelly::{self, Reading},
+    standby,
 };
 
 /// Cuentas de Shelly que se leen a la vez.
@@ -48,6 +49,7 @@ pub fn spawn_all(state: &AppState) {
     every("precios", 600, state.clone(), |s| async move { refresh_prices(&s, Utc::now()).await });
     every("avisos", 60, state.clone(), |s| async move { enqueue_daily(&s, Utc::now()).await });
     every("resumen", 60, state.clone(), |s| async move { enqueue_summaries(&s, Utc::now()).await });
+    every("fantasma", 3600, state.clone(), |s| async move { enqueue_standby(&s, Utc::now()).await });
     every(
         "envios",
         10,
@@ -173,6 +175,37 @@ pub async fn enqueue_summaries(s: &AppState, now: DateTime<Utc>) -> anyhow::Resu
             let hours = energy::hours(&s.db, user, from, to).await?;
             if let Some(msg) = messages::summary(zone, yesterday, &hours) {
                 notify::enqueue(&s.db, channel, "summary", today, &msg).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Avisa si sube el consumo fantasma, a quien recibe el gasto. Como mucho, una vez cada 14 días.
+pub async fn enqueue_standby(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
+    for zone in ZONES {
+        if now.with_timezone(&zone.tz).time() < SUMMARY_TIME {
+            continue;
+        }
+        let today = zone.today(now);
+        let accounts: Vec<(Uuid, Vec<Uuid>)> = sqlx::query_as(
+            "SELECT u.id, array_agg(c.id) FROM notification_channels c JOIN users u ON u.id = c.user_id
+             WHERE c.verified_at IS NOT NULL AND c.receives_spending AND u.zone = $1
+               AND EXISTS (SELECT 1 FROM devices d
+                           WHERE d.user_id = u.id AND d.role = 'main' AND d.retired_at IS NULL)
+               AND NOT EXISTS (SELECT 1 FROM notification_outbox o
+                   WHERE o.channel_id = c.id AND o.kind = 'standby' AND o.ref_date > $2 - 14)
+             GROUP BY u.id",
+        )
+        .bind(zone.id)
+        .bind(today)
+        .fetch_all(&s.db)
+        .await?;
+        for (user, channels) in accounts {
+            let Some(rise) = standby::of(&s.db, user, zone, now).await?.rise else { continue };
+            let msg = messages::standby_rise(&rise);
+            for channel in channels {
+                notify::enqueue(&s.db, channel, "standby", today, &msg).await?;
             }
         }
     }

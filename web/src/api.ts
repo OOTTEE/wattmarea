@@ -96,6 +96,19 @@ export interface DeviceUsage {
 }
 export type DevicesUsage = HistoryBase & { devices: DeviceUsage[]; rest: Total; slots: string[] };
 
+export interface Standby {
+  /** Días terminados con lecturas suficientes. */
+  days: { date: string; watts: number }[];
+  watts: number | null;
+  days_used: number;
+  days_needed: number;
+  rise: { before: number; now: number } | null;
+  /** Vierte a la red: no se puede calcular. */
+  exports: boolean;
+  kwh_year: number | null;
+  year: { cost: number; cost_base: number } | null;
+}
+
 export const APPLIANCES = {
   washer: "Lavadora",
   dryer: "Secadora",
