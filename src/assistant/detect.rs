@@ -40,6 +40,9 @@ const QUIET_LONG: TimeDelta = TimeDelta::minutes(10);
 const QUIET_GAP: TimeDelta = TimeDelta::minutes(3);
 /// Dos tramos así de largos no son golpes de un termostato.
 const WHOLE_USE: TimeDelta = TimeDelta::minutes(20);
+/// Una secadora termina dando vueltas sin calor: varios minutos a menos de la mitad de potencia.
+const COOLING: std::ops::RangeInclusive<TimeDelta> = TimeDelta::minutes(4)..=TimeDelta::minutes(20);
+const COOLING_SHARE: f64 = 0.4;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Sample {
@@ -71,6 +74,8 @@ pub struct Cycle {
     pub heats: Vec<Heat>,
     /// Motor en marcha después de calentar.
     pub motor: Option<Heat>,
+    /// Ha terminado enfriando la ropa, como una secadora.
+    pub cooled: bool,
 }
 
 impl Cycle {
@@ -277,10 +282,31 @@ pub fn cycles(heats: Vec<Heat>, samples: &[Sample]) -> Vec<Cycle> {
             .min_by(|(_, a), (_, b)| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
         match best {
             Some((i, _)) => out[i].heats.push(h),
-            None => out.push(Cycle { heats: vec![h], motor: None }),
+            None => out.push(Cycle { heats: vec![h], motor: None, cooled: false }),
         }
     }
     out
+}
+
+/// Une varios ciclos en uno. Los fuegos que coinciden suman potencia, no tiempo.
+pub fn join(parts: Vec<Cycle>) -> Cycle {
+    let mut all: Vec<Heat> = parts.into_iter().flat_map(|c| c.heats).collect();
+    all.sort_by_key(|h| h.from);
+    let mut heats: Vec<Heat> = Vec::new();
+    for h in all {
+        match heats.last_mut() {
+            Some(b) if h.from <= b.to => {
+                let work = |h: &Heat| h.watts * h.long().as_seconds_f64();
+                let total = work(b) + work(&h);
+                b.to = b.to.max(h.to);
+                b.watts = total / b.long().as_seconds_f64();
+                b.open |= h.open;
+                b.cut |= h.cut;
+            }
+            _ => heats.push(h),
+        }
+    }
+    Cycle { heats, motor: None, cooled: false }
 }
 
 /// Vatios que oscila la potencia por minuto tras el último calentamiento. El tambor de una lavadora
@@ -345,12 +371,12 @@ pub fn motor(samples: &[Sample], from: DateTime<Utc>) -> Option<Heat> {
 pub fn quiet_runs(samples: &[Sample], heats: &[Heat]) -> Vec<Cycle> {
     let on = |at: DateTime<Utc>| heats.iter().filter(move |h| h.from <= at && at < h.to);
     let rest: Vec<f64> = samples.iter().map(|s| s.watts - on(s.at).map(|h| h.watts).sum::<f64>()).collect();
+    // La mediana quita los volteos sueltos con los que una secadora evita arrugas al terminar.
+    let smooth: Vec<f64> =
+        (0..rest.len()).map(|i| median(&rest[i.saturating_sub(3)..(i + 4).min(rest.len())])).collect();
     let mut runs: Vec<(usize, usize)> = Vec::new();
     for i in 0..rest.len() {
-        // La mediana quita los golpes sueltos del tambor al terminar.
-        let mut near = rest[i.saturating_sub(3)..(i + 4).min(rest.len())].to_vec();
-        near.sort_by(f64::total_cmp);
-        if near[near.len() / 2] < QUIET_WATTS {
+        if smooth[i] < QUIET_WATTS {
             continue;
         }
         match runs.last_mut() {
@@ -371,8 +397,23 @@ pub fn quiet_runs(samples: &[Sample], heats: &[Heat]) -> Vec<Cycle> {
                 cut: samples[a..=b].windows(2).any(|w| w[1].at - w[0].at > HOLE),
             }],
             motor: None,
+            cooled: cooled(&samples[a..=b], &smooth[a..=b]),
         })
         .collect()
+}
+
+fn median(v: &[f64]) -> f64 {
+    let mut v = v.to_vec();
+    v.sort_by(f64::total_cmp);
+    v[v.len() / 2]
+}
+
+/// Tras un uso largo y estable, baja de golpe y sigue unos minutos con el tambor en marcha.
+fn cooled(samples: &[Sample], watts: &[f64]) -> bool {
+    let level = median(watts);
+    let Some(last) = watts.iter().rposition(|w| *w > level * COOLING_SHARE) else { return false };
+    let (from, end) = (samples[last].at, samples[samples.len() - 1].at);
+    from - samples[0].at >= WHOLE_USE && COOLING.contains(&(end - from))
 }
 
 #[cfg(test)]
@@ -558,5 +599,42 @@ pub mod tests {
         // Un horno que gasta algo más con el tiempo no es otro aparato.
         let s = trace(&[(0, 0.0), (600, 2000.0), (1200, 2100.0), (3000, 0.0)], 4000);
         assert!(quiet_runs(&s, &heats(&s)).is_empty());
+    }
+
+    #[test]
+    fn a_dryer_cools_down_and_then_tumbles() {
+        // Volteos de un instante cada minuto, o de un minuto cada 12.
+        for (every, long) in [(60, 10), (90, 20), (720, 60)] {
+            let mut levels = vec![(0, 0.0), (600, 200.0), (660, 450.0), (3000, 110.0), (3420, 3.0)];
+            for at in (3420 + every..7000).step_by(every as usize) {
+                levels.extend([(at, 120.0), (at + long, 3.0)]);
+            }
+            let s = trace(&levels, 7200);
+            let runs = quiet_runs(&s, &heats(&s));
+            assert_eq!(runs.len(), 1, "los volteos no son otro uso: {every}");
+            assert!((runs[0].end() - t(3420)).num_seconds().abs() <= 30, "ni lo alargan: {every}");
+            assert!(runs[0].cooled && !runs[0].open());
+        }
+        // Un final de golpe o un nivel estable no es enfriar.
+        for levels in [
+            vec![(0, 0.0), (600, 200.0), (660, 450.0), (3420, 0.0)],
+            vec![(0, 0.0), (600, 110.0), (3420, 0.0)],
+        ] {
+            let s = trace(&levels, 5000);
+            assert!(!quiet_runs(&s, &heats(&s))[0].cooled);
+        }
+    }
+
+    #[test]
+    fn joining_adds_power_but_not_time() {
+        let heat = |from, to, watts| Cycle {
+            heats: vec![Heat { from: t(from), to: t(to), watts, open: false, cut: false }],
+            motor: None,
+            cooled: false,
+        };
+        let c = join(vec![heat(300, 900, 500.0), heat(0, 600, 1000.0), heat(1200, 1500, 800.0)]);
+        assert_eq!(spans(&c.heats).iter().map(|h| (h.0, h.1)).collect::<Vec<_>>(), [(0, 900), (1200, 1500)]);
+        assert_eq!(c.on(), TimeDelta::minutes(20));
+        assert!((c.wh() - (600.0 * 1000.0 + 600.0 * 500.0 + 300.0 * 800.0) / 3600.0).abs() < 1e-9);
     }
 }

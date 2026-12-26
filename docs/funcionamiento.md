@@ -34,15 +34,11 @@ La línea de tiempo de «Por dispositivos» tiene una fila por pinza excluida y 
 
 ## Asistente de aparatos (en pruebas)
 
-Desactivado por defecto; se activa en Ajustes. Reconoce lavadora, secadora, lavavajillas, horno, vitro, microondas, secador de pelo, termo y aire por la forma de su consumo. En el total de la casa no ve lo que gasta menos de 300 W, como la nevera; en una pinza de aparatos, desde 50 W durante 10 minutos.
+Desactivado de serie. Reconoce aparatos por la forma de su consumo: busca encendidos, los agrupa en usos, los compara con lo habitual de cada aparato y aprende de tus respuestas. El algoritmo completo está en [Cómo se identifican los aparatos](identificacion.md).
 
-1. **Lecturas** (`power_fine`): potencia cada 10 segundos, 14 días (unos 15 MB por medidor). Shelly solo envía datos nuevos cuando el consumo cambia. Si falla o limita, se espera cada vez más, hasta 10 minutos.
-2. **Detección** (`src/assistant/detect.rs`): empareja subidas y bajadas de potencia y junta los tramos del mismo uso. Resta lo que ya miden otras pinzas; una pinza con varios aparatos se analiza aparte. Tras calentar, sigue la oscilación del motor de la lavadora hasta el final del centrifugado, y no pregunta hasta entonces. Un posible lavavajillas espera a su segundo calentamiento.
-3. **Clasificación** (`src/assistant/classify.rs`): compara potencia, duración, calentamientos y oscilación posterior con valores orientativos y con tus ejemplos. «Desconocido» siempre compite.
-4. **Aprendizaje:** respondes en el Panel o por Telegram, o avisas antes con `/perfilar`.
-5. **Reparto** (`src/assistant/known.rs`): lo confirmado, o reconocido con un 85 % o más, aparece en «Por dispositivos» y «Cuándo se usan» como estimado. Se resta del resto de la casa y nunca supera lo medido en cada hora.
-
-La confianza se limita según los ejemplos confirmados de cada aparato: 60 % sin ninguno, 80 % con uno o dos y 95 % desde tres. Desde el 85 % se asigna solo, y uno de cada diez se pregunta igualmente. Las preguntas van solo a la persona elegida: hasta 3 al día, de 9:00 a 22:00, y caducan en 24 horas.
+- Lee la potencia cada 10 segundos (`power_fine`) y la guarda 14 días, unos 15 MB por medidor. Si Shelly falla o limita, espera cada vez más, hasta 10 minutos.
+- En el total de la casa no ve lo que gasta menos de 300 W, como la nevera. En una pinza de aparatos, desde 50 W durante 10 minutos.
+- Lo confirmado, o reconocido con un 85 % o más, aparece como estimado en «Por dispositivos» y «Cuándo se usan».
 
 ## Histórico
 

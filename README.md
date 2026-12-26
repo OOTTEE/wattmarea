@@ -111,7 +111,7 @@ En **Ajustes → Avisos → Añadir persona**, hasta 20. No necesitan cuenta y e
 
 ### Asistente de aparatos
 
-Actívalo en **Ajustes → Asistente de aparatos**, marca los que hay en casa y elige a quién se pregunta. Cuando detecte un uso preguntará qué era, hasta 3 veces al día. Tus respuestas le enseñan. No ve aparatos de poco consumo, como la nevera.
+Actívalo en **Ajustes → Asistente de aparatos**, marca los que hay en casa y elige a quién se pregunta. Cuando detecte un uso preguntará qué era, hasta 3 veces al día. Tus respuestas le enseñan; así [identifica los aparatos](docs/identificacion.md). No ve aparatos de poco consumo, como la nevera.
 
 ### Variables de `.env`
 
@@ -161,4 +161,5 @@ Wattmarea calcula la energía con impuestos, sin potencia contratada ni alquiler
 ## Más información
 
 - [Cómo funciona](docs/funcionamiento.md): cálculos, datos que se guardan y cómo ampliarlo.
+- [Cómo se identifican los aparatos](docs/identificacion.md): el algoritmo, con ejemplos y límites.
 - [AGENTS.md](AGENTS.md): guía para desarrollar, para personas y agentes. `./check.sh` pasa todas las comprobaciones.

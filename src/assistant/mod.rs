@@ -29,6 +29,10 @@ const EDGE: TimeDelta = TimeDelta::hours(3);
 const QUIET: TimeDelta = TimeDelta::minutes(20);
 /// Con el final del centrifugado a la vista basta con menos.
 const QUIET_MOTOR: TimeDelta = TimeDelta::minutes(10);
+/// Tras enfriar la ropa, lo que quede son volteos para que no se arrugue.
+const QUIET_COOLED: TimeDelta = TimeDelta::minutes(5);
+/// Al cocinar se apagan y encienden fuegos: con menos pausa que esta es la misma comida.
+const COOKING_GAP: TimeDelta = TimeDelta::minutes(10);
 /// Desde aquí, un solo calentamiento puede ser la primera mitad de un lavavajillas.
 const HALF_DISHWASHER: f64 = 0.3;
 /// Menos que esto no merece una línea.
@@ -213,11 +217,55 @@ fn patience(c: &Cycle, guesses: &Guesses) -> TimeDelta {
     let half = c.heats.len() == 1 && guesses.iter().any(|g| g.0 == "dishwasher" && g.1 >= HALF_DISHWASHER);
     if c.motor.is_some() {
         QUIET_MOTOR
+    } else if c.cooled {
+        QUIET_COOLED
     } else if half {
         detect::HEAT_GAP
     } else {
         QUIET
     }
+}
+
+/// Un uso con su reparto de probabilidades y los inicios de los trozos que ha absorbido.
+struct Found {
+    cycle: Cycle,
+    guesses: Guesses,
+    absorbed: Vec<DateTime<Utc>>,
+}
+
+/// Junta los fuegos de una misma comida: a la vez o casi seguidos. Manda lo que haya respondido
+/// una persona, y al menos uno tiene que ser claramente la vitro.
+fn join_cooking(list: Vec<Found>, labels: &BTreeMap<DateTime<Utc>, String>) -> Vec<Found> {
+    let label = |f: &Found| labels.get(&f.cycle.start()).map(String::as_str);
+    let hob = |f: &Found| f.guesses.iter().find(|g| g.0 == "hob").map_or(0.0, |g| g.1);
+    let (mut fires, mut out): (Vec<Found>, Vec<Found>) = list.into_iter().partition(|f| match label(f) {
+        Some(l) => l == "hob",
+        None => f.guesses.iter().find(|g| g.0 != UNKNOWN).is_some_and(|g| g.0 == "hob"),
+    });
+    fires.sort_by_key(|f| f.cycle.start());
+    let mut meals: Vec<(DateTime<Utc>, Vec<Found>)> = Vec::new();
+    for f in fires {
+        let end = f.cycle.end();
+        match meals.last_mut() {
+            Some((until, meal)) if f.cycle.start() - *until <= COOKING_GAP => {
+                *until = end.max(*until);
+                meal.push(f);
+            }
+            _ => meals.push((end, vec![f])),
+        }
+    }
+    for (_, meal) in meals {
+        if meal.len() == 1 || !meal.iter().any(|f| label(f).is_some() || hob(f) >= LIKELY) {
+            out.extend(meal);
+            continue;
+        }
+        let absorbed = meal[1..].iter().map(|f| f.cycle.start()).collect();
+        let best = meal.iter().max_by(|a, b| hob(a).total_cmp(&hob(b))).expect("hay al menos dos");
+        let guesses = best.guesses.clone();
+        let cycle = detect::join(meal.into_iter().map(|f| f.cycle).collect());
+        out.push(Found { cycle, guesses, absorbed });
+    }
+    out
 }
 
 async fn examples(db: &PgPool, user: Uuid) -> anyhow::Result<Vec<(String, Features)>> {
@@ -247,15 +295,34 @@ async fn detect_user(db: &PgPool, user: Uuid, owned: &[String], now: DateTime<Ut
         let heats = detect::heats(&sig.samples);
         // En una pinza de aparatos, lo que gasta poco también es uno de ellos.
         let quiet = if sig.device.is_some() { detect::quiet_runs(&sig.samples, &heats) } else { Vec::new() };
-        let mut found: Vec<Cycle> = detect::cycles(heats, &sig.samples)
+        let list = detect::cycles(heats, &sig.samples)
             .into_iter()
             .chain(quiet)
-            .filter(|c| c.start() >= trusted && c.wh() >= MIN_WH)
+            .filter(|c| c.wh() >= MIN_WH)
+            .map(|c| {
+                let x = classify::features(&c, detect::motion(&sig.samples, &c));
+                let guesses = classify::classify(&x, &sig.candidates, &examples, c.cut(), c.cooled);
+                Found { cycle: c, guesses, absorbed: Vec::new() }
+            })
             .collect();
         let mut tx = db.begin().await?;
-        for c in &mut found {
+        let labels: BTreeMap<DateTime<Utc>, String> = sqlx::query_as::<_, (DateTime<Utc>, String)>(
+            "SELECT started_at, label FROM activations
+             WHERE user_id = $1 AND device_id IS NOT DISTINCT FROM $2 AND started_at >= $3
+               AND label IS NOT NULL FOR UPDATE",
+        )
+        .bind(user)
+        .bind(sig.device)
+        .bind(from)
+        .fetch_all(&mut *tx)
+        .await?
+        .into_iter()
+        .collect();
+        // Primero se juntan y después se descarta el borde: al revés, una comida partida por él se repetiría.
+        let mut found = join_cooking(list, &labels);
+        found.retain(|f| f.cycle.start() >= trusted);
+        for Found { cycle: c, guesses, absorbed } in &mut found {
             let x = classify::features(c, detect::motion(&sig.samples, c));
-            let guesses = classify::classify(&x, &sig.candidates, &examples, c.cut());
             if guesses[0].0 == "washer" && !c.open() {
                 c.motor = detect::motor(&sig.samples, c.heat_end());
             }
@@ -277,12 +344,46 @@ async fn detect_user(db: &PgPool, user: Uuid, owned: &[String], now: DateTime<Ut
             .bind(sig.device)
             .bind(c.start())
             .bind(c.end())
-            .bind(c.open() || last - c.end() < patience(c, &guesses))
+            .bind(c.open() || last - c.end() < patience(c, guesses))
             .bind(c.cut())
             .bind(wh)
             .bind(Json(heats))
             .bind(x.to_vec())
-            .bind(Json(guesses))
+            .bind(Json(&*guesses))
+            .execute(&mut *tx)
+            .await?;
+            let hob = !absorbed.is_empty()
+                || labels.get(&c.start()).is_some_and(|l| l == "hob")
+                || guesses[0].0 == "hob" && guesses[0].1 >= LIKELY;
+            if !hob {
+                continue;
+            }
+            // Trozos de la misma comida que se guardaron por separado. La limpieza de abajo no borra lo
+            // respondido, y contaría dos veces: su respuesta pasa a la comida entera.
+            let inside: Vec<_> = labels
+                .iter()
+                .filter(|(t, l)| **t > c.start() && **t <= c.end() && *l == "hob")
+                .map(|(t, _)| *t)
+                .collect();
+            sqlx::query(
+                "UPDATE activations SET label = 'hob'
+                 WHERE user_id = $1 AND device_id IS NOT DISTINCT FROM $2 AND started_at = $3
+                   AND label IS NULL AND $4",
+            )
+            .bind(user)
+            .bind(sig.device)
+            .bind(c.start())
+            .bind(!inside.is_empty())
+            .execute(&mut *tx)
+            .await?;
+            absorbed.extend(inside);
+            sqlx::query(
+                "DELETE FROM activations
+                 WHERE user_id = $1 AND device_id IS NOT DISTINCT FROM $2 AND started_at = ANY($3)",
+            )
+            .bind(user)
+            .bind(sig.device)
+            .bind(&*absorbed)
             .execute(&mut *tx)
             .await?;
         }
@@ -297,7 +398,7 @@ async fn detect_user(db: &PgPool, user: Uuid, owned: &[String], now: DateTime<Ut
         .bind(trusted)
         // Las lecturas pueden empezar después que la ventana.
         .bind(sig.samples[0].at)
-        .bind(found.iter().map(Cycle::start).collect::<Vec<_>>())
+        .bind(found.iter().map(|f| f.cycle.start()).collect::<Vec<_>>())
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;

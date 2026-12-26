@@ -23,6 +23,10 @@ const PRIORS: &[(&str, Prior)] = &[
 ];
 /// Secadora con bomba de calor: mucha menos potencia y sin parar.
 const HEAT_PUMP: Prior = [(500.0, 1.5), (80.0, 1.7), (80.0, 1.7), (1.0, 1.5), (30.0, 2.5)];
+/// Horno calentando solo unos minutos: mucha potencia y ningún golpe de termostato.
+const SHORT_OVEN: Prior = [(3300.0, 1.2), (5.0, 2.0), (6.0, 2.0), (1.2, 1.5), (30.0, 2.0)];
+/// Lo que suma terminar enfriando la ropa a favor de la secadora.
+const COOLED: f64 = 2.0;
 /// Compite siempre, para no forzar una respuesta.
 pub const UNKNOWN: &str = "unknown";
 const ANYTHING: Prior = [(1500.0, 2.2), (6.0, 3.5), (10.0, 4.0), (2.0, 2.5), (50.0, 3.0)];
@@ -86,6 +90,7 @@ pub fn classify(
     candidates: &[&str],
     examples: &[(String, Features)],
     cut: bool,
+    cooled: bool,
 ) -> Vec<(String, f64)> {
     let of =
         |kind: &str| -> Vec<&Features> { examples.iter().filter(|e| e.0 == kind).map(|e| &e.1).collect() };
@@ -95,8 +100,12 @@ pub fn classify(
         .map(|(kind, prior)| {
             let ex = of(kind);
             let mut score = log_density(prior, &ex, x);
-            if *kind == "dryer" {
-                score = score.max(log_density(&HEAT_PUMP, &ex, x));
+            match *kind {
+                "dryer" => {
+                    score = score.max(log_density(&HEAT_PUMP, &ex, x)) + if cooled { COOLED } else { 0.0 }
+                }
+                "oven" => score = score.max(log_density(&SHORT_OVEN, &ex, x)),
+                _ => {}
             }
             (*kind, score, cap(ex.len()))
         })
@@ -130,7 +139,7 @@ mod tests {
         [watts, on, total, heats, after].map(f64::ln)
     }
     fn best(x: Features, examples: &[(String, Features)]) -> (String, f64) {
-        classify(&x, HOUSE, examples, false).remove(0)
+        classify(&x, HOUSE, examples, false, false).remove(0)
     }
 
     #[test]
@@ -154,14 +163,35 @@ mod tests {
     #[test]
     fn both_kinds_of_dryer() {
         for x in [f(1800.0, 60.0, 75.0, 3.0, 50.0), f(400.0, 70.0, 70.0, 1.0, 20.0)] {
-            let r = classify(&x, &["dryer", "oven", "microwave"], &[], false);
+            let r = classify(&x, &["dryer", "oven", "microwave"], &[], false, false);
             assert_eq!(r[0].0, "dryer", "{r:?}");
         }
     }
 
     #[test]
+    fn a_short_oven_is_told_by_its_power() {
+        let kitchen = &["dryer", "oven", "microwave"];
+        let r = classify(&f(3400.0, 2.7, 2.7, 1.0, 20.0), kitchen, &[], false, false);
+        assert_eq!(r[0].0, "oven", "{r:?}");
+        let r = classify(&f(1120.0, 1.3, 1.3, 1.0, 20.0), kitchen, &[], false, false);
+        assert_eq!(r[0].0, "microwave", "{r:?}");
+        // Un hervidor en el total de la casa no pasa a ser un horno.
+        assert_ne!(best(f(2100.0, 3.0, 3.0, 1.0, 20.0), &[]).0, "oven");
+    }
+
+    #[test]
+    fn cooling_down_points_to_a_dryer() {
+        let x = f(1000.0, 25.0, 25.0, 1.0, 20.0);
+        let p = |cooled| {
+            let r = classify(&x, &["dryer", "washer", "air"], &[], false, cooled);
+            r.into_iter().find(|g| g.0 == "dryer").unwrap().1
+        };
+        assert!(p(true) > p(false), "{} {}", p(true), p(false));
+    }
+
+    #[test]
     fn probabilities_add_up_and_only_include_candidates() {
-        let r = classify(&f(2050.0, 15.0, 140.0, 2.0, 25.0), &["dryer", "oven"], &[], true);
+        let r = classify(&f(2050.0, 15.0, 140.0, 2.0, 25.0), &["dryer", "oven"], &[], true, false);
         assert!((r.iter().map(|x| x.1).sum::<f64>() - 1.0).abs() < 1e-9);
         assert_eq!(r.len(), 3);
         assert!(r.iter().all(|(k, p)| k == UNKNOWN || *p <= 0.48 + 1e-9));
@@ -177,6 +207,7 @@ mod tests {
                 &odd,
                 HOUSE,
                 &[example(1.0), example(1.05), example(0.95), example(1.0), example(1.02)][..n],
+                false,
                 false,
             )
             .into_iter()

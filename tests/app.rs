@@ -1721,3 +1721,57 @@ async fn a_wash_is_followed_until_the_drum_stops(db: PgPool) {
     let q = sent(&tg).await;
     assert_eq!(q.len(), 1);
 }
+
+/// Una comida: un fuego largo y otros dos que se encienden y apagan mientras tanto.
+const MEAL: &[(i64, f64)] = &[
+    (0, 120.0),
+    (600, 1720.0),
+    (900, 1220.0),
+    (1080, 1820.0),
+    (1500, 1220.0),
+    (1620, 2620.0),
+    (1800, 1220.0),
+    (1920, 120.0),
+    (2160, 1520.0),
+    (2520, 120.0),
+];
+
+#[sqlx::test]
+async fn a_meal_is_one_use_and_keeps_the_answers(db: PgPool) {
+    let (_tg, s, _app, u, main, _) = assistant_home(&db).await;
+    let start = at(20, 11, 0, 0);
+    fine(&db, main, start, MEAL, 9000).await;
+    let seen = async |now| {
+        assistant::detect(&s, now).await.unwrap();
+        assistant::recent(&db, u, at(19, 0, 0, 0)).await.unwrap()
+    };
+    let rows = seen(at(20, 13, 0, 0)).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let meal = &rows[0];
+    assert_eq!((meal.started_at, meal.ended_at), (at(20, 11, 10, 0), at(20, 11, 42, 0)));
+    assert_eq!((meal.best().unwrap().0, meal.heats.len(), meal.running), ("hob", 2, false));
+
+    // Como si se hubiera respondido antes por dos trozos sueltos, y no por el primero.
+    for (label, from) in [("hob", at(20, 11, 18, 0)), ("hob", at(20, 11, 36, 0))] {
+        sqlx::query(
+            "INSERT INTO activations
+                 (user_id, started_at, ended_at, running, cut, wh, heats, features, guesses, label)
+             SELECT user_id, $2, ended_at, false, false, 50, heats, features, guesses, $3
+             FROM activations WHERE id = $1",
+        )
+        .bind(meal.id)
+        .bind(from)
+        .bind(label)
+        .execute(&db)
+        .await
+        .unwrap();
+    }
+    let rows = seen(at(20, 13, 5, 0)).await;
+    assert_eq!(rows.len(), 1, "los trozos no cuentan dos veces: {rows:?}");
+    assert_eq!((rows[0].id, rows[0].label.as_deref()), (meal.id, Some("hob")));
+
+    // Al salir de la ventana, la comida no vuelve a aparecer a medias.
+    for minute in [5, 20, 30, 40, 50] {
+        assert_eq!(seen(at(21, 8, minute, 0)).await.len(), 1, "minuto {minute}");
+    }
+}

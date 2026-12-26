@@ -1,6 +1,6 @@
 # Wattmarea: guía para agentes
 
-Servicio en Rust con PostgreSQL y web en TypeScript. Lee el PVPC, lo envía a Shelly, mide el gasto de la casa y avisa por Telegram y mail. El producto está en `README.md`; los cálculos y sus motivos, en `docs/funcionamiento.md`.
+Servicio en Rust con PostgreSQL y web en TypeScript. Lee el PVPC, lo envía a Shelly, mide el gasto de la casa y avisa por Telegram y mail. El producto está en `README.md`; los cálculos y sus motivos, en `docs/funcionamiento.md`; el reconocimiento de aparatos, en `docs/identificacion.md`.
 
 ## Órdenes
 
