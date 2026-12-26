@@ -15,6 +15,7 @@ use crate::{
 pub async fn me(user: User) -> Json<Value> {
     Json(json!({
         "email": user.email,
+        "version": crate::VERSION,
         "zone": user.zone,
         "electricity_tax_pct": user.electricity_tax_pct,
         "vat_pct": user.vat_pct,

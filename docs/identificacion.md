@@ -30,7 +30,7 @@ flowchart LR
   G -. tu respuesta .-> E
 ```
 
-Se repite cada 5 minutos sobre las últimas 24 horas. Por eso un uso puede cambiar mientras está en marcha: con más lecturas se entiende mejor.
+Se repite cada 5 minutos sobre las últimas 24 horas. Por eso un uso puede cambiar mientras está en marcha: con más lecturas se entiende mejor. Cuando una versión nueva cambia el algoritmo, revisa una vez los 14 días guardados y conserva tus respuestas.
 
 ## 1. Separar sitios
 
@@ -69,7 +69,8 @@ Un aparato se enciende y se apaga muchas veces en un mismo uso. Hay que juntar s
 | Golpes de termostato | Pausa de hasta 10 minutos y potencia parecida (diferencia de hasta el 40 %) |
 | Los dos calentamientos del lavavajillas | Pausa de hasta 2 h 30 min, potencia casi igual (15 %) y más de 4 minutos cada uno |
 | Dos secadoras o lavadoras seguidas | Dos tramos de más de 20 minutos, con más de 3 de pausa, son dos usos |
-| Una comida | Los usos de vitro que coinciden o van con menos de 10 minutos de pausa son uno solo |
+| Una comida o un horno | Tienen varias resistencias: sus partes que coinciden o van con menos de 10 minutos de pausa son un solo uso |
+| Una resistencia del horno que suelta parece un microondas | Es del horno si está dentro de su uso y da varios golpes o cambia justo cuando cambia él |
 
 Después se mira el final, porque el consumo alto no es todo el uso:
 
@@ -148,7 +149,8 @@ Cuando respondes qué era, los rasgos de ese uso se guardan como ejemplo.
 - El valor habitual de cada aparato pasa a ser una media entre el de partida, que pesa como 2 ejemplos, y los tuyos. Con 5 respuestas ya mandan las tuyas.
 - El margen también se ajusta: si tu lavadora siempre hace lo mismo, se estrecha.
 - Se usan los 20 ejemplos más recientes, así que un aparato nuevo sustituye al viejo.
-- «Otro» y los usos con lecturas perdidas no sirven de ejemplo.
+- **«Otro» enseña qué no confundir:** lo que se parezca más a ese uso que a tus ejemplos de otros aparatos tiende a «desconocido».
+- Los usos con lecturas perdidas no sirven de ejemplo.
 
 **La mejor forma de enseñarle** es `/perfilar` en Telegram: eliges el aparato, lo enciendes, y el siguiente uso queda como ejemplo. Evita encender otra cosa potente a la vez.
 
@@ -164,6 +166,12 @@ Espera a que el uso haya terminado, y cuánto depende de lo que parezca:
 | Lo demás | 20 minutos |
 
 Pregunta solo a la persona elegida, por usos de más de 100 Wh, hasta 3 veces al día, de 9:00 a 22:00, y empieza por lo que más gastó.
+
+En Telegram ofrece los tres aparatos más probables; «Otro…» abre la lista completa.
+
+## Cuándo deja de estar en pruebas
+
+Con 20 respuestas y al menos 5 usos respondidos que se habrían asignado solos, si acertó el 90 % de estos. El acierto compara tu respuesta con lo que pensaba antes de tenerla. El panel enseña cuánto falta y qué parte del consumo tiene nombre.
 
 ## Qué se hace con el resultado
 
@@ -188,10 +196,12 @@ El factor de potencia, que distingue motores de resistencias, se guarda cuando S
 |---|---|
 | Separar sitios | `split`, en `src/assistant/mod.rs` |
 | Tramos | `heats` y `quiet_runs`, en `src/assistant/detect.rs` |
-| Usos | `cycles` y `join`, en `detect.rs`; `join_cooking`, en `mod.rs` |
+| Usos | `cycles` y `join`, en `detect.rs`; `join_cooking` e `is_element`, en `mod.rs` |
 | Motor y final | `motion`, `motor` y `cooled`, en `detect.rs` |
 | Rasgos, perfiles y confianza | `features`, `PRIORS` y `classify`, en `src/assistant/classify.rs` |
 | Espera, preguntas y respuestas | `patience`, `ask` y `press`, en `mod.rs` |
 | Reparto del gasto | `src/assistant/known.rs` |
+
+Si cambias la detección o la clasificación, sube `VERSION` (`mod.rs`) para que se revise lo guardado.
 
 Los umbrales son constantes con su motivo al principio de cada fichero. Para añadir un aparato: una línea en `PRIORS`, su nombre en `name` (`mod.rs`) y en `APPLIANCES` (`web/src/api.ts`), y una prueba con su forma.

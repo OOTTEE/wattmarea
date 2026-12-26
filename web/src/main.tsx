@@ -84,6 +84,13 @@ function App() {
           <Dashboard />
         )}
       </main>
+      {me && (
+        <footer>
+          <a href="https://github.com/OOTTEE/wattmarea/blob/main/CHANGELOG.md" target="_blank" rel="noreferrer">
+            Wattmarea {me.version}
+          </a>
+        </footer>
+      )}
     </>
   );
 }

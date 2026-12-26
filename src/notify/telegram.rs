@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 
 use super::{Message, Notifier};
+use crate::assistant::Reply;
 
 pub struct Telegram {
     http: reqwest::Client,
@@ -105,12 +106,15 @@ impl Telegram {
         self.call("sendMessage", payload).await.map(drop)
     }
 
-    /// Cierra el botón pulsado y sustituye la pregunta, que se queda sin botones.
-    pub async fn answer_press(&self, p: &Press, text: Option<&str>) -> anyhow::Result<()> {
-        let note = if text.is_some() { "" } else { "Este botón ya no sirve." };
+    /// Cierra el botón pulsado y sustituye la pregunta.
+    pub async fn answer_press(&self, p: &Press, reply: Option<&Reply>) -> anyhow::Result<()> {
+        let note = if reply.is_some() { "" } else { "Este botón ya no sirve." };
         self.call("answerCallbackQuery", json!({ "callback_query_id": p.id, "text": note })).await?;
-        if let Some(text) = text {
-            let payload = json!({ "chat_id": p.chat, "message_id": p.message, "text": text });
+        if let Some(r) = reply {
+            let mut payload = json!({ "chat_id": p.chat, "message_id": p.message, "text": r.text });
+            if !r.buttons.is_empty() {
+                payload["reply_markup"] = keyboard(&r.buttons);
+            }
             self.call("editMessageText", payload).await?;
         }
         Ok(())

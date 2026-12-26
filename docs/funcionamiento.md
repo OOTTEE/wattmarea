@@ -53,9 +53,9 @@ La línea de tiempo de «Por dispositivos» tiene una fila por pinza excluida y 
 - Se avisa a quien recibe el gasto si 3 días seguidos superan lo normal en más de un 25 % y 10 W; como mucho, una vez cada 14 días.
 - Si la casa vierte a la red no se calcula: la pinza ya no mide todo el consumo.
 
-## Asistente de aparatos (en pruebas)
+## Asistente de aparatos
 
-Desactivado de serie. Reconoce aparatos por la forma de su consumo: busca encendidos, los agrupa en usos, los compara con lo habitual de cada aparato y aprende de tus respuestas. El algoritmo completo está en [Cómo se identifican los aparatos](identificacion.md).
+Desactivado de serie y en pruebas hasta que acierta lo suficiente en cada casa. Reconoce aparatos por la forma de su consumo: busca encendidos, los agrupa en usos, los compara con lo habitual de cada aparato y aprende de tus respuestas. El algoritmo completo está en [Cómo se identifican los aparatos](identificacion.md).
 
 - Lee la potencia cada 10 segundos (`power_fine`) y la guarda 14 días, unos 15 MB por medidor. Si Shelly falla o limita, espera cada vez más, hasta 10 minutos.
 - En el total de la casa no ve lo que gasta menos de 300 W, como la nevera. En una pinza de aparatos, desde 50 W durante 10 minutos.

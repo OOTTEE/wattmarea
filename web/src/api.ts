@@ -30,6 +30,8 @@ export const message = (e: unknown) => (e instanceof Error ? e.message : String(
 
 export interface Me {
   email: string;
+  /** Versión del servidor. */
+  version: string;
   zone: string;
   electricity_tax_pct: number;
   vat_pct: number;
@@ -307,9 +309,23 @@ export interface Activations {
   activations: Activation[];
   /** Aciertos en lo que ya tiene respuesta. */
   hits: { kind: Appliance; right: number; total: number }[];
+  /** Lo que falta para dejar de estar en pruebas. */
+  progress: {
+    answered: number;
+    answered_needed: number;
+    /** De los respondidos, los que se habrían asignado solos. */
+    sure: number;
+    sure_right: number;
+    sure_needed: number;
+    ready: boolean;
+  };
+  /** Consumo con nombre desde que hay lecturas rápidas. */
+  identified: { from: string; kwh: number; total_kwh: number } | null;
 }
 export interface AssistantStatus {
   enabled: boolean;
+  /** Ya no está en pruebas. */
+  ready: boolean;
   /** Aparatos que hay en casa. Vacío: todos los conocidos. */
   appliances: Appliance[];
   known: Appliance[];

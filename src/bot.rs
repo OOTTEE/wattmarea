@@ -51,8 +51,8 @@ pub async fn poll(s: &AppState, offset: &mut i64) -> anyhow::Result<()> {
         if let Some(p) = &u.press
             && s.limiter.hit(format!("bot:{}", p.chat), 20, Duration::from_secs(60))
         {
-            let text = assistant::press(s, &p.chat, &p.data, Utc::now()).await?;
-            if let Err(e) = tg.answer_press(p, text.as_deref()).await {
+            let reply = assistant::press(s, &p.chat, &p.data, Utc::now()).await?;
+            if let Err(e) = tg.answer_press(p, reply.as_ref()).await {
                 tracing::warn!(error = format!("{e:#}"), "no se pudo responder a un botón de Telegram");
             }
         }

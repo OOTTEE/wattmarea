@@ -38,6 +38,17 @@ migrations() {
   [[ -z $changed ]] || { echo "Crea una migración nueva en vez de cambiar: $changed"; return 1; }
 }
 
+# Una sola versión, X.Y.Z, con su apartado en CHANGELOG.md.
+version() {
+  local v locked
+  v=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+  [[ $v =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "Versión no válida: $v"; return 1; }
+  locked=$(sed -n '/^name = "wattmarea"$/{n;s/^version = "\(.*\)"$/\1/p}' Cargo.lock)
+  [[ $locked == "$v" ]] || { echo "Cargo.toml dice $v y Cargo.lock, $locked"; return 1; }
+  grep -qF "## [$v] - " CHANGELOG.md || { echo "Falta $v en CHANGELOG.md"; return 1; }
+  grep -qxF "## [Sin publicar]" CHANGELOG.md || { echo "Falta «Sin publicar» en CHANGELOG.md"; return 1; }
+}
+
 # Ningún secreto de .env en ficheros que puedan acabar en Git. No los imprime.
 secrets() {
   [[ -f .env ]] || return 0
@@ -82,6 +93,7 @@ database() {
 step web web & web_pid=$!
 step scripts scripts || failed=1
 step migraciones migrations || failed=1
+step version version || failed=1
 step secretos secrets || failed=1
 step formato cargo fmt --check || failed=1
 # Uno detrás de otro: comparten target/ y se bloquearían.

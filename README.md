@@ -164,6 +164,20 @@ podman compose exec -T db pg_dump -U wattmarea wattmarea > copia.sql
 
 La factura es una simulación del PVPC: el medidor y el contador oficial no miden exactamente igual, y no calcula el descuento del bono social ni excedentes de placas. Los precios vienen de [ESIOS](https://www.esios.ree.es/es/pvpc), de Red Eléctrica. No está afiliado a Shelly ni a Red Eléctrica.
 
+## Versiones
+
+Wattmarea usa [versionado semántico](https://semver.org/lang/es/): `MAYOR.MENOR.PARCHE`. Los cambios de cada una están en [CHANGELOG.md](CHANGELOG.md) y la tuya, al pie de la web.
+
+| Sube | Cuándo | Al actualizar |
+|---|---|---|
+| Parche | Se corrige un error | Reiniciar |
+| Menor | Hay algo nuevo o cambia un cálculo, y todo lo anterior sigue sirviendo | Reiniciar |
+| Mayor | Hay que hacer algo a mano: variable de `.env` quitada o cambiada, otra versión de PostgreSQL, función retirada | Leer CHANGELOG.md antes |
+
+Hasta la 1.0.0, lo que exija hacer algo a mano sube el número menor y se avisa en CHANGELOG.md. Las migraciones se aplican solas y no se deshacen: para volver a una versión anterior hace falta una copia de la base de datos de entonces.
+
+Para crear una versión desde `main`: `./release.sh patch`, `minor` o `major`. Comprueba el proyecto y crea el commit y la etiqueta, sin subirlos.
+
 ## Más información
 
 - [Cómo funciona](docs/funcionamiento.md): cálculos, datos que se guardan y cómo ampliarlo.

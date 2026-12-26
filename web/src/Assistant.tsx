@@ -12,7 +12,7 @@ export function Assistant({ hasMain }: { hasMain: boolean }) {
   const { enabled, readings: r } = data;
   return (
     <section className="panel">
-      <h2>Asistente de aparatos (en pruebas)</h2>
+      <h2>Asistente de aparatos{!data.ready && " (en pruebas)"}</h2>
       <p className="muted">
         Reconoce aparatos que gastan más de 300 W por la forma de su consumo, y aprende cuando le dices qué eran. Lee
         la potencia cada 10 segundos. Las lecturas se guardan 14 días y los usos encontrados, hasta que los borres:

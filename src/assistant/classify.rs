@@ -27,6 +27,8 @@ const HEAT_PUMP: Prior = [(500.0, 1.5), (80.0, 1.7), (80.0, 1.7), (1.0, 1.5), (3
 const SHORT_OVEN: Prior = [(3300.0, 1.2), (5.0, 2.0), (6.0, 2.0), (1.2, 1.5), (30.0, 2.0)];
 /// Lo que suma terminar enfriando la ropa a favor de la secadora.
 const COOLED: f64 = 2.0;
+/// Margen alrededor de un uso que alguien marcó como «Otro».
+const NEAR_OTHER: f64 = 1.5;
 /// Compite siempre, para no forzar una respuesta.
 pub const UNKNOWN: &str = "unknown";
 const ANYTHING: Prior = [(1500.0, 2.2), (6.0, 3.5), (10.0, 4.0), (2.0, 2.5), (50.0, 3.0)];
@@ -75,6 +77,25 @@ fn log_density(prior: &Prior, examples: &[&Features], x: &Features) -> f64 {
         * TEMPER
 }
 
+/// Cuánto se parece a algo que una persona ha dicho que es «Otro». Solo cuenta si no hay ninguna
+/// respuesta de los candidatos más cerca: una equivocación no debe tapar un aparato conocido.
+fn like_other(examples: &[(String, Features)], candidates: &[&str], x: &Features) -> Option<f64> {
+    let far = |e: &Features| e.iter().zip(x).map(|(a, b)| (a - b).powi(2)).sum::<f64>();
+    let nearest = |other: bool| {
+        examples
+            .iter()
+            .filter(|(k, _)| if other { k == "other" } else { candidates.contains(&k.as_str()) })
+            .map(|(_, e)| far(e))
+            .min_by(f64::total_cmp)
+    };
+    let d = nearest(true)?;
+    if nearest(false).is_some_and(|known| known <= d) {
+        return None;
+    }
+    let var = NEAR_OTHER.ln().powi(2);
+    Some(-0.5 * (d / var + x.len() as f64 * var.ln()) * TEMPER)
+}
+
 /// Lo máximo que se promete según los ejemplos confirmados de ese aparato.
 fn cap(examples: usize) -> f64 {
     match examples {
@@ -110,7 +131,9 @@ pub fn classify(
             (*kind, score, cap(ex.len()))
         })
         .collect();
-    scores.push((UNKNOWN, log_density(&ANYTHING, &[], x), 1.0));
+    let unknown = log_density(&ANYTHING, &[], x);
+    let other = like_other(examples, candidates, x).unwrap_or(f64::MIN);
+    scores.push((UNKNOWN, unknown.max(other), 1.0));
     let top = scores.iter().map(|s| s.1).fold(f64::MIN, f64::max);
     let sum: f64 = scores.iter().map(|s| (s.1 - top).exp()).sum();
     let mut spare = 0.0;
@@ -177,6 +200,24 @@ mod tests {
         assert_eq!(r[0].0, "microwave", "{r:?}");
         // Un hervidor en el total de la casa no pasa a ser un horno.
         assert_ne!(best(f(2100.0, 3.0, 3.0, 1.0, 20.0), &[]).0, "oven");
+    }
+
+    #[test]
+    fn other_teaches_what_not_to_confuse() {
+        // Un hervidor, y una casa donde la vitro ya se conoce.
+        let kettle = f(1700.0, 4.0, 5.0, 2.0, 25.0);
+        let hob = |k: f64| ("hob".to_owned(), f(1500.0 * k, 12.0 * k, 16.0 * k, 5.0, 25.0));
+        let mut examples = vec![hob(0.7), hob(1.0), hob(1.3)];
+        let p = |x: &Features, ex: &[(String, Features)]| {
+            classify(x, HOUSE, ex, false, false).into_iter().find(|g| g.0 == "hob").unwrap().1
+        };
+        let (before, usual) = (p(&kettle, &examples), p(&hob(1.1).1, &examples));
+        examples.push(("other".to_owned(), f(1650.0, 4.2, 5.0, 2.0, 25.0)));
+        assert!(p(&kettle, &examples) < before / 2.0, "{before} {}", p(&kettle, &examples));
+        assert_eq!(p(&hob(1.1).1, &examples), usual, "lo que se parece a la vitro no cambia");
+        // Un «Otro» equivocado encima de un ejemplo bueno tampoco lo tapa.
+        examples.push(("other".to_owned(), hob(1.0).1));
+        assert_eq!(p(&hob(1.0).1, &examples), p(&hob(1.0).1, &examples[..3]));
     }
 
     #[test]

@@ -77,6 +77,7 @@ pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Value>
     Ok(Json(json!({
         "enabled": enabled, "appliances": appliances, "channel": channel, "people": people,
         "known": assistant::classify::kinds().collect::<Vec<_>>(), "readings": readings,
+        "ready": assistant::progress(&s.db, user.id).await?.ready,
     })))
 }
 
@@ -134,6 +135,8 @@ pub async fn activations(user: User, State(s): State<AppState>) -> AppResult<Jso
         "enabled": enabled, "known": assistant::classify::kinds().collect::<Vec<_>>(),
         "timezone": user.zone().tz.name(), "sure": assistant::classify::SURE,
         "likely": assistant::classify::LIKELY, "activations": list, "hits": hits,
+        "progress": assistant::progress(&s.db, user.id).await?,
+        "identified": super::energy::identified(&s, &user, Utc::now()).await?,
     })))
 }
 

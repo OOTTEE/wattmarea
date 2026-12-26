@@ -19,6 +19,8 @@ use crate::{
 use classify::{Features, LIKELY, SURE, UNKNOWN};
 use detect::{Cycle, Heat, Sample};
 
+/// Súbela al cambiar cómo se detecta o clasifica: se revisan de nuevo todas las lecturas guardadas.
+const VERSION: i32 = 1;
 /// Lecturas que se revisan en cada pasada.
 const WINDOW: TimeDelta = TimeDelta::hours(24);
 /// La primera vez, todas las que se conservan.
@@ -31,6 +33,8 @@ const QUIET: TimeDelta = TimeDelta::minutes(20);
 const QUIET_MOTOR: TimeDelta = TimeDelta::minutes(10);
 /// Tras enfriar la ropa, lo que quede son volteos para que no se arrugue.
 const QUIET_COOLED: TimeDelta = TimeDelta::minutes(5);
+/// Tienen varias resistencias que se encienden por separado, a la vez o por turnos.
+const MANY_PARTS: &[&str] = &["hob", "oven"];
 /// Al cocinar se apagan y encienden fuegos: con menos pausa que esta es la misma comida.
 const COOKING_GAP: TimeDelta = TimeDelta::minutes(10);
 /// Desde aquí, un solo calentamiento puede ser la primera mitad de un lavavajillas.
@@ -233,14 +237,39 @@ struct Found {
     absorbed: Vec<DateTime<Utc>>,
 }
 
-/// Junta los fuegos de una misma comida: a la vez o casi seguidos. Manda lo que haya respondido
-/// una persona, y al menos uno tiene que ser claramente la vitro.
-fn join_cooking(list: Vec<Found>, labels: &BTreeMap<DateTime<Utc>, String>) -> Vec<Found> {
+/// El más probable de los conocidos, aunque lo sea poco.
+fn top(guesses: &Guesses) -> Option<&str> {
+    guesses.iter().find(|g| g.0 != UNKNOWN).map(|g| g.0.as_str())
+}
+
+/// Otra resistencia del horno, aunque suelta parezca un microondas: está dentro de su uso y da varios
+/// golpes o cambia justo cuando cambia el horno. Un microondas a la vez no hace ninguna de las dos.
+fn is_element(c: &Cycle, oven: &[Cycle]) -> bool {
+    let start = oven.iter().map(Cycle::start).min();
+    let end = oven.iter().map(Cycle::end).max();
+    if start.is_none_or(|s| c.start() < s) || end.is_none_or(|e| c.end() > e) {
+        return false;
+    }
+    let near = |t: DateTime<Utc>| {
+        let mut edges = oven.iter().flat_map(|o| &o.heats).flat_map(|h| [h.from, h.to]);
+        edges.any(|e| (e - t).abs() <= TimeDelta::seconds(10))
+    };
+    c.heats.len() > 1 || near(c.start()) || near(c.end())
+}
+
+/// Junta las partes de un mismo uso de la vitro o del horno (`kind`): a la vez o casi seguidas. Manda
+/// lo que haya respondido una persona, y al menos una tiene que ser claramente ese aparato.
+fn join_cooking(
+    kind: &str,
+    list: Vec<Found>,
+    labels: &BTreeMap<DateTime<Utc>, String>,
+    classify: impl Fn(&Cycle) -> Guesses,
+) -> Vec<Found> {
     let label = |f: &Found| labels.get(&f.cycle.start()).map(String::as_str);
-    let hob = |f: &Found| f.guesses.iter().find(|g| g.0 == "hob").map_or(0.0, |g| g.1);
+    let share = |g: &Guesses| g.iter().find(|g| g.0 == kind).map_or(0.0, |g| g.1);
     let (mut fires, mut out): (Vec<Found>, Vec<Found>) = list.into_iter().partition(|f| match label(f) {
-        Some(l) => l == "hob",
-        None => f.guesses.iter().find(|g| g.0 != UNKNOWN).is_some_and(|g| g.0 == "hob"),
+        Some(l) => l == kind,
+        None => top(&f.guesses) == Some(kind),
     });
     fires.sort_by_key(|f| f.cycle.start());
     let mut meals: Vec<(DateTime<Utc>, Vec<Found>)> = Vec::new();
@@ -254,32 +283,45 @@ fn join_cooking(list: Vec<Found>, labels: &BTreeMap<DateTime<Utc>, String>) -> V
             _ => meals.push((end, vec![f])),
         }
     }
-    for (_, meal) in meals {
-        if meal.len() == 1 || !meal.iter().any(|f| label(f).is_some() || hob(f) >= LIKELY) {
+    for (_, mut meal) in meals {
+        if kind == "oven" && meal.iter().any(|f| label(f).is_some() || share(&f.guesses) >= LIKELY) {
+            let main: Vec<Cycle> = meal.iter().map(|f| f.cycle.clone()).collect();
+            let (parts, rest) =
+                out.into_iter().partition(|f| label(f).is_none() && is_element(&f.cycle, &main));
+            out = rest;
+            meal.extend::<Vec<Found>>(parts);
+            meal.sort_by_key(|f| f.cycle.start());
+        }
+        if meal.len() == 1 || !meal.iter().any(|f| label(f).is_some() || share(&f.guesses) >= LIKELY) {
             out.extend(meal);
             continue;
         }
         let absorbed = meal[1..].iter().map(|f| f.cycle.start()).collect();
-        let best = meal.iter().max_by(|a, b| hob(a).total_cmp(&hob(b))).expect("hay al menos dos");
-        let guesses = best.guesses.clone();
+        let best = meal.iter().map(|f| &f.guesses).max_by(|a, b| share(a).total_cmp(&share(b)));
+        let best = best.expect("hay al menos dos").clone();
         let cycle = detect::join(meal.into_iter().map(|f| f.cycle).collect());
+        // Entero se parece más a los ejemplos, que también son usos enteros.
+        let whole = classify(&cycle);
+        let better = top(&whole) == Some(kind) && share(&whole) >= share(&best);
+        let guesses = if better { whole } else { best };
         out.push(Found { cycle, guesses, absorbed });
     }
     out
 }
 
-async fn examples(db: &PgPool, user: Uuid) -> anyhow::Result<Vec<(String, Features)>> {
+/// Respuestas con su fecha. «Otro» también enseña: a qué no hay que confundir.
+async fn examples(db: &PgPool, user: Uuid) -> anyhow::Result<Vec<(DateTime<Utc>, String, Features)>> {
     // Los más recientes: un aparato nuevo sustituye al anterior.
-    let rows: Vec<(String, Vec<f64>)> = sqlx::query_as(
-        "SELECT label, features FROM (
-             SELECT label, features, row_number() OVER (PARTITION BY label ORDER BY started_at DESC) AS n
-             FROM activations WHERE user_id = $1 AND label IS NOT NULL AND label <> 'other' AND NOT cut
+    let rows: Vec<(DateTime<Utc>, String, Vec<f64>)> = sqlx::query_as(
+        "SELECT started_at, label, features FROM (
+             SELECT started_at, label, features, row_number() OVER (PARTITION BY label ORDER BY started_at DESC) AS n
+             FROM activations WHERE user_id = $1 AND label IS NOT NULL AND NOT cut
          ) t WHERE n <= 20",
     )
     .bind(user)
     .fetch_all(db)
     .await?;
-    Ok(rows.into_iter().filter_map(|(l, f)| Some((l, f.try_into().ok()?))).collect())
+    Ok(rows.into_iter().filter_map(|(t, l, f)| Some((t, l, f.try_into().ok()?))).collect())
 }
 
 async fn detect_user(db: &PgPool, user: Uuid, owned: &[String], now: DateTime<Utc>) -> anyhow::Result<()> {
@@ -287,7 +329,37 @@ async fn detect_user(db: &PgPool, user: Uuid, owned: &[String], now: DateTime<Ut
         .bind(user)
         .fetch_one(db)
         .await?;
-    let from = now - if known { WINDOW } else { FIRST_WINDOW };
+    let version: i32 = sqlx::query_scalar("SELECT assistant_version FROM users WHERE id = $1")
+        .bind(user)
+        .fetch_one(db)
+        .await?;
+    if version < VERSION {
+        // La primera vuelta junta trozos sueltos que servían de ejemplo; la segunda ya no los usa.
+        for _ in 0..2 {
+            look(db, user, owned, now, known, true).await?;
+        }
+        sqlx::query("UPDATE users SET assistant_version = $2 WHERE id = $1")
+            .bind(user)
+            .bind(VERSION)
+            .execute(db)
+            .await?;
+    } else {
+        look(db, user, owned, now, known, false).await?;
+    }
+    learn_announced(db, user, now).await
+}
+
+/// Una pasada. Con `review` mira todas las lecturas guardadas y rehace también lo que se pensó de los
+/// usos ya respondidos, solo con las respuestas anteriores a cada uno: así se mide el acierto.
+async fn look(
+    db: &PgPool,
+    user: Uuid,
+    owned: &[String],
+    now: DateTime<Utc>,
+    known: bool,
+    review: bool,
+) -> anyhow::Result<()> {
+    let from = now - if known && !review { WINDOW } else { FIRST_WINDOW };
     let trusted = if known { from + EDGE } else { from };
     let examples = examples(db, user).await?;
     for sig in signals(db, user, owned, from).await? {
@@ -295,16 +367,6 @@ async fn detect_user(db: &PgPool, user: Uuid, owned: &[String], now: DateTime<Ut
         let heats = detect::heats(&sig.samples);
         // En una pinza de aparatos, lo que gasta poco también es uno de ellos.
         let quiet = if sig.device.is_some() { detect::quiet_runs(&sig.samples, &heats) } else { Vec::new() };
-        let list = detect::cycles(heats, &sig.samples)
-            .into_iter()
-            .chain(quiet)
-            .filter(|c| c.wh() >= MIN_WH)
-            .map(|c| {
-                let x = classify::features(&c, detect::motion(&sig.samples, &c));
-                let guesses = classify::classify(&x, &sig.candidates, &examples, c.cut(), c.cooled);
-                Found { cycle: c, guesses, absorbed: Vec::new() }
-            })
-            .collect();
         let mut tx = db.begin().await?;
         let labels: BTreeMap<DateTime<Utc>, String> = sqlx::query_as::<_, (DateTime<Utc>, String)>(
             "SELECT started_at, label FROM activations
@@ -318,8 +380,29 @@ async fn detect_user(db: &PgPool, user: Uuid, owned: &[String], now: DateTime<Ut
         .await?
         .into_iter()
         .collect();
+        let guess = |c: &Cycle| {
+            let x = classify::features(c, detect::motion(&sig.samples, c));
+            let past = labels.contains_key(&c.start());
+            let usable: Vec<_> = examples
+                .iter()
+                .filter(|e| !past || e.0 < c.start())
+                .map(|(_, label, x)| (label.clone(), *x))
+                .collect();
+            classify::classify(&x, &sig.candidates, &usable, c.cut(), c.cooled)
+        };
+        let mut found: Vec<Found> = detect::cycles(heats, &sig.samples)
+            .into_iter()
+            .chain(quiet)
+            .filter(|c| c.wh() >= MIN_WH)
+            .map(|c| {
+                let guesses = guess(&c);
+                Found { cycle: c, guesses, absorbed: Vec::new() }
+            })
+            .collect();
         // Primero se juntan y después se descarta el borde: al revés, una comida partida por él se repetiría.
-        let mut found = join_cooking(list, &labels);
+        for kind in MANY_PARTS {
+            found = join_cooking(kind, found, &labels, guess);
+        }
         found.retain(|f| f.cycle.start() >= trusted);
         for Found { cycle: c, guesses, absorbed } in &mut found {
             let x = classify::features(c, detect::motion(&sig.samples, c));
@@ -337,7 +420,7 @@ async fn detect_user(db: &PgPool, user: Uuid, owned: &[String], now: DateTime<Ut
                  ON CONFLICT (user_id, device_id, started_at) DO UPDATE SET
                      ended_at = excluded.ended_at, running = excluded.running, cut = excluded.cut,
                      wh = excluded.wh, heats = excluded.heats, features = excluded.features,
-                     guesses = CASE WHEN activations.label IS NULL THEN excluded.guesses
+                     guesses = CASE WHEN activations.label IS NULL OR $11 THEN excluded.guesses
                                     ELSE activations.guesses END",
             )
             .bind(user)
@@ -350,23 +433,24 @@ async fn detect_user(db: &PgPool, user: Uuid, owned: &[String], now: DateTime<Ut
             .bind(Json(heats))
             .bind(x.to_vec())
             .bind(Json(&*guesses))
+            .bind(review)
             .execute(&mut *tx)
             .await?;
-            let hob = !absorbed.is_empty()
-                || labels.get(&c.start()).is_some_and(|l| l == "hob")
-                || guesses[0].0 == "hob" && guesses[0].1 >= LIKELY;
-            if !hob {
-                continue;
-            }
+            let kind = match labels.get(&c.start()) {
+                Some(l) => Some(l.as_str()),
+                None if !absorbed.is_empty() || guesses[0].1 >= LIKELY => top(guesses),
+                None => None,
+            };
+            let Some(kind) = kind.filter(|k| MANY_PARTS.contains(k)) else { continue };
             // Trozos de la misma comida que se guardaron por separado. La limpieza de abajo no borra lo
             // respondido, y contaría dos veces: su respuesta pasa a la comida entera.
             let inside: Vec<_> = labels
                 .iter()
-                .filter(|(t, l)| **t > c.start() && **t <= c.end() && *l == "hob")
+                .filter(|(t, l)| **t > c.start() && **t <= c.end() && *l == kind)
                 .map(|(t, _)| *t)
                 .collect();
             sqlx::query(
-                "UPDATE activations SET label = 'hob'
+                "UPDATE activations SET label = $5
                  WHERE user_id = $1 AND device_id IS NOT DISTINCT FROM $2 AND started_at = $3
                    AND label IS NULL AND $4",
             )
@@ -374,6 +458,7 @@ async fn detect_user(db: &PgPool, user: Uuid, owned: &[String], now: DateTime<Ut
             .bind(sig.device)
             .bind(c.start())
             .bind(!inside.is_empty())
+            .bind(kind)
             .execute(&mut *tx)
             .await?;
             absorbed.extend(inside);
@@ -403,7 +488,7 @@ async fn detect_user(db: &PgPool, user: Uuid, owned: &[String], now: DateTime<Ut
         .await?;
         tx.commit().await?;
     }
-    learn_announced(db, user, now).await
+    Ok(())
 }
 
 /// Aplica /perfilar al primer uso que termina después del aviso.
@@ -468,6 +553,43 @@ pub async fn hits(db: &PgPool, user: Uuid) -> sqlx::Result<Vec<(String, i64, i64
     .bind(user)
     .fetch_all(db)
     .await
+}
+
+/// Respuestas y asignaciones que hacen falta para fiarse.
+const READY_ANSWERS: i64 = 20;
+const READY_SURE: i64 = 5;
+
+/// Cuánto falta para dejar de estar en pruebas.
+#[derive(Debug, Serialize)]
+pub struct Progress {
+    pub answered: i64,
+    pub answered_needed: i64,
+    /// De los respondidos, los que se habrían asignado solos, y cuántos bien.
+    pub sure: i64,
+    pub sure_right: i64,
+    pub sure_needed: i64,
+    pub ready: bool,
+}
+
+impl Progress {
+    fn new(answered: i64, sure: i64, sure_right: i64) -> Self {
+        let ready = answered >= READY_ANSWERS && sure >= READY_SURE && sure_right * 10 >= sure * 9;
+        Self { answered, answered_needed: READY_ANSWERS, sure, sure_right, sure_needed: READY_SURE, ready }
+    }
+}
+
+pub async fn progress(db: &PgPool, user: Uuid) -> sqlx::Result<Progress> {
+    let (answered, sure, right): (i64, i64, i64) = sqlx::query_as(
+        "SELECT count(*), count(*) FILTER (WHERE sure), count(*) FILTER (WHERE sure AND guesses->0->>0 = label)
+         FROM (SELECT label, guesses, guesses->0->>0 <> $2 AND (guesses->0->>1)::float8 >= $3 AS sure
+               FROM activations WHERE user_id = $1 AND label IS NOT NULL) t",
+    )
+    .bind(user)
+    .bind(UNKNOWN)
+    .bind(SURE)
+    .fetch_one(db)
+    .await?;
+    Ok(Progress::new(answered, sure, right))
 }
 
 /// Guarda lo que dice una persona. `None` quita la respuesta anterior.
@@ -591,7 +713,7 @@ fn question(a: &Activation, zone: &Zone, now: DateTime<Utc>) -> String {
     )
 }
 
-/// Los tres más probables y las salidas de siempre.
+/// Los tres más probables y el resto de la lista detrás de «Otro».
 fn buttons(a: &Activation) -> Vec<(String, String)> {
     let data = |k: &str| format!("a:{}:{k}", a.id);
     let mut out: Vec<_> = a
@@ -601,22 +723,44 @@ fn buttons(a: &Activation) -> Vec<(String, String)> {
         .take(3)
         .map(|g| (name(&g.0).to_owned(), data(&g.0)))
         .collect();
-    out.push(("Otro".into(), data("other")));
+    out.push(("Otro…".into(), data("more")));
     out.push(("No lo sé".into(), data("skip")));
     out
 }
 
-/// Atiende un botón. Devuelve el texto que sustituye a la pregunta, o `None` si no es para este chat.
+/// Todos los aparatos: puede ser uno que no está marcado en Ajustes.
+fn all_buttons(id: Uuid) -> Vec<(String, String)> {
+    let data = |k: &str| format!("a:{id}:{k}");
+    let mut out: Vec<_> = classify::kinds().map(|k| (name(k).to_owned(), data(k))).collect();
+    out.push(("Ninguno de estos".into(), data("other")));
+    out.push(("No lo sé".into(), data("skip")));
+    out
+}
+
+/// Lo que sustituye a un mensaje al pulsar uno de sus botones.
+#[derive(Debug, PartialEq)]
+pub struct Reply {
+    pub text: String,
+    pub buttons: Vec<(String, String)>,
+}
+
+impl From<String> for Reply {
+    fn from(text: String) -> Self {
+        Self { text, buttons: Vec::new() }
+    }
+}
+
+/// Atiende un botón. Devuelve lo que sustituye a la pregunta, o `None` si no es para este chat.
 pub async fn press(
     s: &AppState,
     chat: &str,
     data: &str,
     now: DateTime<Utc>,
-) -> anyhow::Result<Option<String>> {
+) -> anyhow::Result<Option<Reply>> {
     let mut parts = data.split(':');
     let (what, arg, kind) = (parts.next(), parts.next(), parts.next());
     match (what, arg, kind) {
-        (Some("a"), Some(id), Some(kind)) if kind == "skip" || is_label(kind) => {
+        (Some("a"), Some(id), Some(kind)) if matches!(kind, "skip" | "more") || is_label(kind) => {
             let Ok(id) = id.parse::<Uuid>() else { return Ok(None) };
             let mut tx = s.db.begin().await?;
             // Solo vale la respuesta del chat al que se preguntó, y una vez.
@@ -632,10 +776,25 @@ pub async fn press(
             .await?;
             let Some((asked, answered)) = row else { return Ok(None) };
             if answered {
-                return Ok(Some("Ya estaba respondida. Puedes corregirla en la web.".into()));
+                return Ok(Some(String::from("Ya estaba respondida. Puedes corregirla en la web.").into()));
             }
             if now - asked > EXPIRY {
-                return Ok(Some("Esta pregunta ha caducado. Puedes responderla en la web.".into()));
+                return Ok(Some(
+                    String::from("Esta pregunta ha caducado. Puedes responderla en la web.").into(),
+                ));
+            }
+            let (started, zone): (DateTime<Utc>, String) = sqlx::query_as(
+                "SELECT a.started_at, u.zone FROM activations a JOIN users u ON u.id = a.user_id WHERE a.id = $1",
+            )
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+            let hour = started.with_timezone(&crate::jobs::zone_of(&zone).tz).format("%H:%M");
+            if kind == "more" {
+                return Ok(Some(Reply {
+                    text: format!("¿Qué era lo de las {hour}?"),
+                    buttons: all_buttons(id),
+                }));
             }
             sqlx::query("UPDATE assistant_questions SET answered_at = $2 WHERE activation_id = $1")
                 .bind(id)
@@ -649,27 +808,18 @@ pub async fn press(
                     .execute(&mut *tx)
                     .await?;
             }
-            let started: DateTime<Utc> =
-                sqlx::query_scalar("SELECT started_at FROM activations WHERE id = $1")
-                    .bind(id)
-                    .fetch_one(&mut *tx)
-                    .await?;
-            let zone: String = sqlx::query_scalar(
-                "SELECT u.zone FROM activations a JOIN users u ON u.id = a.user_id WHERE a.id = $1",
-            )
-            .bind(id)
-            .fetch_one(&mut *tx)
-            .await?;
             tx.commit().await?;
-            let hour = started.with_timezone(&crate::jobs::zone_of(&zone).tz).format("%H:%M");
-            Ok(Some(match kind {
-                "skip" => format!("Lo de las {hour} queda sin identificar."),
-                "other" => format!("Anotado: lo de las {hour} era otro aparato."),
-                k => format!(
-                    "Anotado: lo de las {hour} era {}. Lo usaré como ejemplo.",
-                    name(k).to_lowercase()
-                ),
-            }))
+            Ok(Some(
+                match kind {
+                    "skip" => format!("Lo de las {hour} queda sin identificar."),
+                    "other" => format!("Anotado: lo de las {hour} era otro aparato."),
+                    k => format!(
+                        "Anotado: lo de las {hour} era {}. Lo usaré como ejemplo.",
+                        name(k).to_lowercase()
+                    ),
+                }
+                .into(),
+            ))
         }
         (Some("p"), Some(kind), None) if is_label(kind) && kind != "other" => {
             let done = sqlx::query(
@@ -688,6 +838,7 @@ pub async fn press(
                      mientras tanto. Si no lo veo en 6 horas, lo olvido.",
                     name(kind).to_lowercase()
                 )
+                .into()
             }))
         }
         _ => Ok(None),

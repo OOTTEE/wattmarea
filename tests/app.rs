@@ -151,6 +151,7 @@ async fn account_lifecycle(db: PgPool) {
     let cookie = login(&app, "ana@example.com").await;
     let me = call(&app, Method::GET, "/api/me", &cookie, Value::Null).await;
     assert_eq!(me.body["email"], "ana@example.com");
+    assert_eq!(me.body["version"], wattmarea::VERSION);
 
     // Recuperar la contraseña cierra las sesiones.
     let r = call(&app, Method::POST, "/api/auth/forgot", "", json!({"email": "ana@example.com"})).await;
@@ -1328,10 +1329,18 @@ async fn assistant_asks_once_by_day_and_learns_from_the_answer(db: PgPool) {
     assert!(data.len() <= 64, "límite de Telegram");
 
     // Otro chat no puede responder, ni inventarse un aparato.
-    let press = async |chat: &str, data: &str, at| assistant::press(&s, chat, data, at).await.unwrap();
+    let press = async |chat: &str, data: &str, at| {
+        assistant::press(&s, chat, data, at).await.unwrap().map(|r| r.text)
+    };
     assert_eq!(press("43", data, morning).await, None);
     assert_eq!(press("42", &format!("a:{}:cohete", a.id), morning).await, None);
     assert!(press("42", data, morning + TimeDelta::hours(25)).await.unwrap().contains("caducado"));
+    // «Otro…» enseña la lista entera y la pregunta sigue abierta.
+    let more = assistant::press(&s, "42", &format!("a:{}:more", a.id), morning).await.unwrap().unwrap();
+    assert!(more.text.contains("02:10"), "{}", more.text);
+    let names: Vec<_> = more.buttons.iter().map(|b| b.0.as_str()).collect();
+    assert!(names.contains(&"Secador de pelo") && names.contains(&"Ninguno de estos"), "{names:?}");
+    assert!(more.buttons.iter().all(|b| b.1.len() <= 64));
     assert!(press("42", data, morning).await.unwrap().contains("lavavajillas"));
     assert!(press("42", &format!("a:{}:hob", a.id), morning).await.unwrap().contains("respondida"));
     assert_eq!(assistant::hits(&db, u).await.unwrap(), [("dishwasher".to_owned(), 1, 1)]);
@@ -1350,7 +1359,7 @@ async fn announced_cycle_becomes_an_example(db: PgPool) {
     let (_tg, s, _app, u, main, _) = assistant_home(&db).await;
     let start = at(20, 1, 0, 0);
     assert_eq!(assistant::press(&s, "43", "p:washer", start).await.unwrap(), None);
-    assert!(assistant::press(&s, "42", "p:washer", start).await.unwrap().unwrap().contains("lavadora"));
+    assert!(assistant::press(&s, "42", "p:washer", start).await.unwrap().unwrap().text.contains("lavadora"));
     // Un hervidor de dos minutos antes de la lavadora no cuenta.
     let levels = [(0, 100.0), (300, 2100.0), (420, 100.0), (1200, 2100.0), (2100, 400.0), (3000, 100.0)];
     fine(&db, main, start, &levels, 7200).await;
@@ -1538,6 +1547,10 @@ async fn detected_appliances_come_out_of_the_rest_of_the_house(db: PgPool) {
         assert!((sum - v(&r["total"])).abs() < 1e-5, "{f}");
         assert_eq!(v(&r["total"]), v(&before["total"]), "el total de la casa no cambia");
     }
+    let known = get("/api/assistant/activations").await["identified"].clone();
+    // Lavavajillas y horno; de la pinza con varios aparatos solo cuenta lo reconocido.
+    assert!((kwh(&known) - 1.532).abs() < 0.015, "{known}");
+    assert!((known["total_kwh"].as_f64().unwrap() - 2.01).abs() < 1e-6);
     let slots = r["slots"].as_array().unwrap();
     assert!(dish["series"].as_object().unwrap().keys().all(|k| slots.contains(&json!(k))));
 
@@ -1894,4 +1907,133 @@ async fn old_prices_get_their_tolls_when_needed(db: PgPool) {
     assert!(prices.incomplete(&ZONES[0], &[day(24)]).await.unwrap().is_empty());
     prices.ensure_days(&[day(24)]).await;
     assert_eq!(esios.received_requests().await.unwrap().len(), 2, "completo, no se pide más");
+}
+
+/// Un horno con dos resistencias: arrancan juntas y luego cada termostato va a su ritmo.
+const OVEN: &[(i64, f64)] = &[
+    (0, 5.0),
+    (600, 3400.0),
+    (860, 2300.0),
+    (870, 3400.0),
+    (1180, 5.0),
+    (1320, 3400.0),
+    (1340, 1200.0),
+    (1350, 2250.0),
+    (1500, 1150.0),
+    (1590, 5.0),
+    (1620, 2200.0),
+    (1640, 1100.0),
+    (1700, 2250.0),
+    (1740, 5.0),
+    (1860, 2200.0),
+    (1960, 5.0),
+];
+
+async fn kitchen(db: &PgPool, user: Uuid) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO devices (user_id, shelly_id, channel, name, role, appliances)
+         VALUES ($1, 'x', 1, 'Cocina', 'sub', '{dryer,oven,microwave}') RETURNING id",
+    )
+    .bind(user)
+    .fetch_one(db)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test]
+async fn an_oven_with_several_elements_is_one_use(db: PgPool) {
+    let (_tg, s, _app, u, main, _) = assistant_home(&db).await;
+    let group = kitchen(&db, u).await;
+    let start = at(20, 11, 0, 0);
+    fine(&db, main, start, &[(0, 100.0)], 5400).await;
+    fine(&db, group, start, OVEN, 5400).await;
+    for minutes in [0, 5] {
+        assistant::detect(&s, at(20, 12, 30, 0) + TimeDelta::minutes(minutes)).await.unwrap();
+        let rows = assistant::recent(&db, u, start).await.unwrap();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!((rows[0].started_at, rows[0].best().unwrap().0), (at(20, 11, 10, 0), "oven"));
+        assert_eq!(rows[0].ended_at, at(20, 11, 32, 40));
+    }
+
+    // El microondas a la vez que el horno sigue siendo otro uso.
+    let mut both = vec![(0, 5.0), (600, 3400.0)];
+    both.extend([(700, 4550.0), (800, 3400.0), (1100, 5.0), (1300, 3400.0), (1400, 5.0)]);
+    let start = at(20, 15, 0, 0);
+    fine(&db, main, start, &[(0, 100.0)], 5400).await;
+    fine(&db, group, start, &both, 5400).await;
+    assistant::detect(&s, at(20, 16, 30, 0)).await.unwrap();
+    let rows = assistant::recent(&db, u, start).await.unwrap();
+    let found: Vec<_> = rows.iter().map(|a| (a.started_at, a.best().unwrap().0)).collect();
+    assert_eq!(found, [(at(20, 15, 11, 40), "microwave"), (at(20, 15, 10, 0), "oven")]);
+}
+
+#[sqlx::test]
+async fn a_new_detector_reviews_everything_once(db: PgPool) {
+    let (_tg, s, _app, u, main, _) = assistant_home(&db).await;
+    // Hace tres días: fuera de lo que se mira en cada pasada.
+    fine(&db, main, at(17, 11, 0, 0), MEAL, 9000).await;
+    fine(&db, main, at(20, 11, 0, 0), &[(0, 100.0)], 600).await;
+    let now = at(20, 11, 10, 0);
+    assistant::detect(&s, now).await.unwrap();
+    let recent = async || assistant::recent(&db, u, at(16, 0, 0, 0)).await.unwrap();
+    let meal = recent().await.remove(0);
+    // Como lo dejó una versión anterior: partido en dos, respondido y con otra idea de lo que era.
+    let old = async || {
+        sqlx::query("UPDATE activations SET label = 'hob', guesses = '[[\"unknown\", 1.0]]'")
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO activations (user_id, started_at, ended_at, running, cut, wh, heats, features, guesses, label)
+             SELECT user_id, $1, ended_at, false, false, 50, heats, features, guesses, 'hob' FROM activations",
+        )
+        .bind(at(17, 11, 18, 0))
+        .execute(&db)
+        .await
+        .unwrap();
+    };
+    old().await;
+    assistant::detect(&s, now).await.unwrap();
+    assert_eq!(recent().await.len(), 2, "sin versión nueva, lo antiguo no se toca");
+    sqlx::query("UPDATE users SET assistant_version = 0").execute(&db).await.unwrap();
+    assistant::detect(&s, now).await.unwrap();
+    let rows = recent().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].id, rows[0].label.as_deref()), (meal.id, Some("hob")));
+    // Lo que habría dicho entonces, sin contar con su propia respuesta.
+    assert_eq!((rows[0].best().unwrap().0, rows[0].best().unwrap().1), ("hob", meal.best().unwrap().1));
+    let version: i32 =
+        sqlx::query_scalar("SELECT assistant_version FROM users").fetch_one(&db).await.unwrap();
+    assert!(version > 0);
+}
+
+#[sqlx::test]
+async fn testing_ends_with_enough_right_answers(db: PgPool) {
+    let (_tg, _s, app, u, _main, cookie) = assistant_home(&db).await;
+    let add = async |n: i32, first: i32, guess: &str, p: f64| {
+        sqlx::query(
+            "INSERT INTO activations (user_id, started_at, ended_at, running, cut, wh, heats, features, guesses, label)
+             SELECT $1, now() - i * interval '1 hour', now(), false, false, 50, '[]', '{}',
+                    jsonb_build_array(jsonb_build_array($4::text, $5::float8)), 'hob'
+             FROM generate_series($3, $3 + $2 - 1) i",
+        )
+        .bind(u)
+        .bind(n)
+        .bind(first)
+        .bind(guess)
+        .bind(p)
+        .execute(&db)
+        .await
+        .unwrap();
+        call(&app, Method::GET, "/api/assistant/activations", &cookie, Value::Null).await.body["progress"]
+            .clone()
+    };
+    let p = add(16, 1, "hob", 0.6).await;
+    assert_eq!((&p["answered"], &p["sure"], &p["ready"]), (&json!(16), &json!(0), &json!(false)));
+    let p = add(4, 20, "hob", 0.9).await;
+    assert_eq!((&p["sure"], &p["ready"]), (&json!(4), &json!(false)), "pocos para fiarse");
+    let p = add(1, 30, "washer", 0.9).await;
+    assert_eq!((&p["sure"], &p["sure_right"], &p["ready"]), (&json!(5), &json!(4), &json!(false)));
+    let p = add(5, 40, "hob", 0.9).await;
+    assert_eq!((&p["sure_right"], &p["ready"]), (&json!(9), &json!(true)));
 }

@@ -52,6 +52,14 @@ header {
   align-items: center;
   justify-content: space-between;
 }
+footer {
+  padding: 8px 16px 24px;
+  font-size: 0.875rem;
+  text-align: center;
+}
+footer a {
+  color: var(--muted);
+}
 h1,
 h2,
 p,

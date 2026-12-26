@@ -218,6 +218,31 @@ async fn estimates(
         .collect())
 }
 
+/// Parte del consumo de la casa que se sabe de qué aparato es, desde que hay lecturas rápidas.
+pub async fn identified(s: &AppState, user: &User, now: DateTime<Utc>) -> AppResult<Option<Value>> {
+    let first: Option<DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT min(f.taken_at) FROM power_fine f JOIN devices d ON d.id = f.device_id WHERE d.user_id = $1",
+    )
+    .bind(user.id)
+    .fetch_one(&s.db)
+    .await?;
+    let Some(from) = first.map(known::hour) else { return Ok(None) };
+    let total = Total::of(&energy::hours(&s.db, user.id, from, now).await?).kwh;
+    let measured = energy::device_hours(&s.db, user.id, from, now).await?;
+    let detected = estimates(s, user.id, (from, now), &measured).await?;
+    // De una pinza con varios aparatos solo cuenta lo reconocido dentro de ella.
+    let groups: BTreeSet<(String, i16)> = energy::devices(&s.db, user.id)
+        .await?
+        .into_iter()
+        .filter(|d| d.appliances.len() > 1)
+        .map(|d| (d.shelly_id, d.channel))
+        .collect();
+    let single = measured.iter().filter(|h| !groups.contains(&(h.shelly_id.clone(), h.channel)));
+    let wh = single.map(|h| h.hour.wh).sum::<f64>()
+        + detected.iter().flat_map(|(_, hours)| hours).map(|h| h.wh).sum::<f64>();
+    Ok((total > 0.0).then(|| json!({ "from": from, "kwh": (wh / 1000.0).min(total), "total_kwh": total })))
+}
+
 /// Consumo de cada pinza excluida del total, de cada aparato reconocido y del resto de la casa.
 pub async fn devices(
     user: User,

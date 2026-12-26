@@ -11,48 +11,85 @@ export function Activations() {
   const { busy, note, run } = useAction();
   const [all, setAll] = useState(false);
   if (!data?.enabled) return null;
-  const list = all ? data.activations : data.activations.slice(0, FEW);
+  // Lo que se asigna solo no necesita respuesta, pero se puede corregir.
+  const pending = data.activations.filter((a) => !a.label && !sure(a, data));
+  const done = data.activations.filter((a) => a.label || sure(a, data));
+  const list = all ? pending : pending.slice(0, FEW);
   const answer = (id: string, kind: string) =>
     run(async () => {
       await api("PUT", `/assistant/activations/${id}`, { kind: kind || null });
       await reload();
       return kind && kind !== "other" ? "Anotado. Servirá de ejemplo." : "Anotado.";
     });
+  const row = (a: Activation) => (
+    <Use key={a.id} a={a} data={data} busy={busy} onAnswer={(kind) => answer(a.id, kind)} />
+  );
+  const { identified: known, progress } = data;
   return (
     <section className="panel">
-      <h2>Aparatos detectados (en pruebas)</h2>
+      <h2>Aparatos detectados{!progress.ready && " (en pruebas)"}</h2>
       {error && <p className="note bad">⚠ {error}</p>}
-      {list.length === 0 ? (
+      {known && (
+        <p>
+          <strong>{pct.format(known.kwh / known.total_kwh)}</strong> del consumo tiene nombre: {fmt.kwh(known.kwh)} de{" "}
+          {fmt.kwh(known.total_kwh)} kWh <span className="muted">desde el {fmt.when(known.from)}</span>
+        </p>
+      )}
+      {data.activations.length === 0 ? (
         <p className="empty-state">
           Todavía no hay usos de aparatos. Aparecen unos minutos después de encender un aparato.
         </p>
+      ) : pending.length === 0 ? (
+        <p className="muted">No hay nada pendiente de responder.</p>
       ) : (
         <>
+          <h3>Pendientes de responder</h3>
           <p className="muted small">
             El porcentaje es la confianza. Dile qué era cada uno: sin ejemplos no pasa del 60 %, y desde tres empieza a
             reconocerlo solo.
           </p>
-          <ul className="uses">
-            {list.map((a) => (
-              <Use key={a.id} a={a} data={data} busy={busy} onAnswer={(kind) => answer(a.id, kind)} />
-            ))}
-          </ul>
+          <ul className="uses">{list.map(row)}</ul>
         </>
       )}
-      {data.activations.length > FEW && (
+      {pending.length > FEW && (
         <button type="button" className="quiet" aria-expanded={all} onClick={() => setAll(!all)}>
-          {all ? "Ver menos" : `Ver los ${data.activations.length} de los últimos 14 días`}
+          {all ? "Ver menos" : `Ver los ${pending.length} pendientes`}
         </button>
       )}
-      {data.hits.length > 0 && (
-        <p className="muted small">
-          Aciertos: {data.hits.map((h) => `${APPLIANCES[h.kind]}, ${h.right} de ${h.total}`).join(" · ")}
-        </p>
-      )}
       <Note note={note} />
+      {done.length > 0 && (
+        <details>
+          <summary>
+            {done.length === 1 ? "1 uso identificado" : `${done.length} usos identificados`} en los últimos 14 días
+          </summary>
+          <ul className="uses">{done.map(row)}</ul>
+        </details>
+      )}
+      {(!progress.ready || data.hits.length > 0) && (
+        <details>
+          <summary>Cuánto acierta</summary>
+          {data.hits.length > 0 && (
+            <p>
+              Primera opción acertada: {data.hits.map((h) => `${APPLIANCES[h.kind]}, ${h.right} de ${h.total}`).join(" · ")}
+            </p>
+          )}
+          {!progress.ready && (
+            <p className="muted">
+              Deja de estar en pruebas con {progress.answered_needed} respuestas (llevas {progress.answered}) y{" "}
+              {progress.sure_needed} usos reconocidos con seguridad y comprobados, con un 90 % de aciertos (llevas{" "}
+              {progress.sure_right} de {progress.sure}).
+            </p>
+          )}
+        </details>
+      )}
     </section>
   );
 }
+
+const sure = (a: Activation, data: Data) => {
+  const [kind, p] = a.guesses[0] ?? ["unknown", 1];
+  return kind !== "unknown" && p >= data.sure;
+};
 
 function Use(props: { a: Activation; data: Data; busy: boolean; onAnswer: (kind: string) => void }) {
   const { a, data } = props;
