@@ -1,5 +1,6 @@
 pub mod api;
 pub mod assistant;
+pub mod bill;
 pub mod bot;
 pub mod config;
 pub mod crypto;

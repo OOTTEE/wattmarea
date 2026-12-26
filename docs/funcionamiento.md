@@ -8,7 +8,28 @@ Detalle de los cálculos, los datos que se guardan y cómo ampliarlo. Para insta
 - Precio final = PVPC × (1 + impuesto eléctrico) × (1 + IVA). Los porcentajes se editan en Ajustes y se aplican también a los precios de fechas pasadas, aunque entonces fueran otros.
 - El consumo sale de la diferencia del contador cada 5 minutos. Los huecos de más de 15 minutos se reparten por horas y se marcan como estimados.
 - Las franjas dividen en tres partes iguales la distancia entre el precio mínimo y el máximo del día. Si todas las horas cuestan lo mismo, todas son «media».
-- No incluye potencia contratada ni alquiler del contador: no sustituye a la factura.
+- El PVPC ya incluye los peajes y cargos de la energía. No incluye potencia, bono social ni contador: los añade «Coste completo».
+
+## Factura simulada
+
+`src/bill.rs` calcula las mismas líneas que una factura del PVPC (2.0TD) y redondea cada una al céntimo:
+
+| Línea | Cálculo |
+|---|---|
+| Potencia | kW × €/kW y año × días ÷ días del año, en punta, valle y margen de comercialización |
+| Energía | kWh × PVPC de cada hora. Los peajes y cargos se separan para enseñarlos, no se suman |
+| Bono social y contador | €/día × días |
+| Impuesto de electricidad | Sobre potencia, energía y bono social |
+| IVA | Sobre todo lo anterior y el contador |
+
+- **Punta, llano y valle** salen del peaje que ESIOS publica para cada hora (`prices.toll_mwh`), que ya tiene en cuenta festivos y zonas. La fuente de reserva no lo separa: esos kWh van enteros en el coste de la energía.
+- **Precios regulados:** están en `REFERENCES`, con la fecha desde la que valen. Hay que añadir los de cada año cuando salgan en el BOE; mientras tanto se usan los últimos y la pantalla avisa. Cada cuenta puede poner los suyos.
+- **Periodo:** va de un corte al siguiente. Con el último día de una factura real, los demás se cuentan por meses; sin él, son meses naturales.
+- **Cambios de contrato o impuestos:** se guardan con su fecha (`bill_terms`, `tax_rates`) y no alteran las facturas anteriores. Los impuestos son los del último día del periodo.
+- **Horas sin lecturas:** antes de la primera lectura o después de la última se usa tu consumo medio a esa hora, con su precio real. Hace falta un día de lecturas.
+- **Previsión:** para las horas que faltan, ese mismo consumo y el precio medio de la energía a esa hora desde 14 días antes del periodo. No conoce los festivos futuros.
+- **Coste completo:** suma la parte fija de cada día con lecturas a los totales de día, mes y año. No se reparte por horas ni aparatos, porque apagarlos no la reduce.
+- **No calcula** el descuento del bono social, los excedentes de placas ni el impuesto mínimo.
 
 ## Envío a Shelly y lecturas
 

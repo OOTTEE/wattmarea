@@ -335,17 +335,12 @@ fieldset {
   border-radius: 8px;
 }
 .taxes-switch {
-  display: flex;
-  gap: 6px;
-  align-items: center;
   justify-self: end;
-  min-height: 24px;
-  font-size: 0.875rem;
-  color: var(--muted);
-  cursor: pointer;
 }
-.taxes-switch input {
-  margin: 0;
+.taxes-switch .tabs button {
+  min-height: 36px;
+  padding: 0 12px;
+  font-size: 0.875rem;
 }
 .devices {
   padding: 0;
@@ -709,4 +704,79 @@ td {
 .swatch.behind {
   background: color-mix(in srgb, var(--ink) 12%, transparent);
   border-top: 2px solid var(--ink);
+}
+
+/* Factura simulada */
+.bill-totals {
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+}
+.bill-totals dd:not(.muted) {
+  font-size: 2rem;
+  line-height: 1.2;
+}
+.bill th,
+.bill td {
+  padding: 8px 0;
+  vertical-align: baseline;
+}
+.bill td:last-child {
+  padding-left: 16px;
+  text-align: right;
+  white-space: nowrap;
+}
+.bill th {
+  font-weight: 600;
+}
+.bill small {
+  display: block;
+  font-weight: 400;
+  color: var(--muted);
+}
+.bill .sub td {
+  padding: 4px 0;
+  font-size: 0.875rem;
+  border-bottom: 0;
+}
+.bill .sub td:first-child {
+  padding-left: 16px;
+}
+.bill .sub + tr:not(.sub) > * {
+  border-top: 1px solid var(--line);
+}
+.bill tfoot > tr > * {
+  font-size: 1.15rem;
+  font-weight: 600;
+  border-bottom: 0;
+}
+.split {
+  display: grid;
+  gap: 6px;
+}
+.split .track {
+  display: flex;
+  gap: 2px;
+  background: none;
+}
+.split .energy {
+  background: var(--series);
+}
+.split .fixed {
+  background: var(--muted);
+}
+.split .swatch:not(:first-child) {
+  margin-left: 12px;
+}
+details .row {
+  margin-top: 12px;
+}
+@media (max-width: 420px) {
+  .taxes-switch,
+  .taxes-switch .tabs {
+    width: 100%;
+  }
+  .taxes-switch .tabs button {
+    flex: 1;
+    padding: 0 4px;
+    font-size: 0.8125rem;
+  }
 }

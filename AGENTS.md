@@ -44,6 +44,7 @@ No arranques dos servidores con la misma configuración: chocan en Telegram y en
 | `src/api/` | Rutas HTTP en `mod.rs`; un fichero por área |
 | `src/jobs.rs` | Tareas periódicas: precios, envío a Shelly, lecturas, avisos y limpieza |
 | `src/prices/` | Zonas, límites del día, `PriceProvider` y PVPC |
+| `src/bill.rs` | Factura simulada y precios regulados (`REFERENCES`) |
 | `src/shelly/` | Cliente de la nube de Shelly |
 | `src/energy.rs`, `usage.rs`, `standby.rs` | Consumo y coste, cuándo se usa cada aparato, consumo fantasma |
 | `src/assistant/` | `detect` busca usos, `classify` los nombra, `known` los reparte |
@@ -56,6 +57,7 @@ No arranques dos servidores con la misma configuración: chocan en Telegram y en
 
 - **Migraciones:** nunca cambies una publicada. Añade `migrations/000N_nombre.sql`.
 - **Dinero:** precios, impuestos y costes en `Decimal`. El histórico guarda la zona y los impuestos de su momento.
+- **PVPC:** ya incluye los peajes y cargos de la energía; no los sumes otra vez. Los precios regulados de cada año se añaden al final de `REFERENCES`, sin cambiar los anteriores.
 - **Tiempo:** UTC en la base de datos y zona de la cuenta para los días, con `day_bounds`. Hay días de 23 y 25 horas.
 - **Cuentas:** toda consulta de datos de usuario filtra por `user_id`. Una ruta nueva se prueba también con otra cuenta.
 - **Secretos:** la clave y la dirección de Shelly se guardan cifradas. No salen en respuestas, errores ni logs.

@@ -16,6 +16,7 @@ use crate::{
         self,
         known::{self, Hours, Known},
     },
+    bill::Contract,
     energy::{self, HourCost, Total},
     error::{AppError, AppResult},
     prices::{Zone, day_bounds},
@@ -27,12 +28,16 @@ pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Value>
     let zone = user.zone();
     let today = zone.today(Utc::now());
     let month = today.with_day(1).expect("el día 1 existe");
-    let days = energy::days(&s.db, user.id, zone, month, today + Days::new(1)).await?;
+    let mut days = energy::days(&s.db, user.id, zone, month, today + Days::new(1)).await?;
+    let contract = Contract::load(&s.db, user.id).await?;
+    contract.add_fixed(&mut days);
     let last = energy::last_power(&s.db, user.id).await?;
     Ok(Json(json!({
         "power": last.map(|(at, w)| json!({ "at": at, "watts": w })),
         "today": days.get(&today).cloned().unwrap_or_default(),
         "month": Total::sum(days.values()),
+        // Sin él no se conoce la parte fija.
+        "contract": contract.configured(),
     })))
 }
 
@@ -110,10 +115,15 @@ pub async fn history(
 ) -> AppResult<Json<Value>> {
     let zone = user.zone();
     let p = Period::new(&q, zone)?;
+    let contract = Contract::load(&s.db, user.id).await?;
     let mut out = match p.view {
         View::Day => {
             let (from, to) = p.bounds(zone);
             let hours = energy::hours(&s.db, user.id, from, to).await?;
+            let mut total = Total::of(&hours);
+            if !hours.is_empty() {
+                total.fixed = contract.fixed_day(p.from).unwrap_or_default();
+            }
             let samples: Vec<(DateTime<Utc>, f64)> = energy::samples(&s.db, user.id, from, to).await?;
             json!({
                 "from": from,
@@ -122,18 +132,20 @@ pub async fn history(
                     "at": h.hour, "total": Total::of(std::slice::from_ref(h)),
                 })).collect::<Vec<_>>(),
                 "samples": samples,
-                "total": Total::of(&hours),
+                "total": total,
             })
         }
         View::Month => {
-            let days = energy::days(&s.db, user.id, zone, p.from, p.to).await?;
+            let mut days = energy::days(&s.db, user.id, zone, p.from, p.to).await?;
+            contract.add_fixed(&mut days);
             json!({
                 "days": days.iter().map(|(d, t)| json!({ "date": d, "total": t })).collect::<Vec<_>>(),
                 "total": Total::sum(days.values()),
             })
         }
         View::Year => {
-            let days = energy::days(&s.db, user.id, zone, p.from, p.to).await?;
+            let mut days = energy::days(&s.db, user.id, zone, p.from, p.to).await?;
+            contract.add_fixed(&mut days);
             let months: Vec<_> = (0..12)
                 .map(|m| p.from + Months::new(m))
                 .filter_map(|m| {

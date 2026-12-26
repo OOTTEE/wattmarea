@@ -112,6 +112,7 @@ async fn seed_prices(s: &AppState, date: NaiveDate) {
                 starts_at: from + TimeDelta::hours(h),
                 duration_secs: 3600,
                 price_mwh: Decimal::from(100 + h),
+                toll_mwh: None,
                 currency: "EUR".into(),
                 source: "test".into(),
             })
@@ -196,6 +197,7 @@ async fn private_routes_need_login(db: PgPool) {
         "/api/prices",
         "/api/prices/history?view=day",
         "/api/energy",
+        "/api/bill",
         "/api/shelly",
         "/api/channels",
         "/api/assistant",
@@ -814,6 +816,7 @@ impl PriceProvider for Backup {
                     starts_at: from + TimeDelta::hours(h),
                     duration_secs: 3600,
                     price_mwh: Decimal::ONE,
+                    toll_mwh: None,
                     currency: "EUR".into(),
                     source: "backup".into(),
                 })
@@ -1576,6 +1579,7 @@ impl PriceProvider for Archive {
                 starts_at: from + TimeDelta::hours(h),
                 duration_secs: 3600,
                 price_mwh: Decimal::from(100 + h),
+                toll_mwh: None,
                 currency: "EUR".into(),
                 source: "archive".into(),
             }));
@@ -1774,4 +1778,120 @@ async fn a_meal_is_one_use_and_keeps_the_answers(db: PgPool) {
     for minute in [5, 20, 30, 40, 50] {
         assert_eq!(seen(at(21, 8, minute, 0)).await.len(), 1, "minuto {minute}");
     }
+}
+
+#[sqlx::test]
+async fn bill_adds_the_fixed_part_and_keeps_past_terms(db: PgPool) {
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut s = state(db.clone(), None, None);
+    s.prices = std::sync::Arc::new(PriceService::new(db.clone(), vec![Box::new(Archive(asked))]));
+    let app = api::router(s);
+    let ana = user(&db, "ana@example.com").await;
+    user(&db, "luis@example.com").await;
+    let (ca, cl) = (login(&app, "ana@example.com").await, login(&app, "luis@example.com").await);
+    let get = async |c: &str, uri: &str| call(&app, Method::GET, uri, c, Value::Null).await.body;
+    let put = async |body: Value| call(&app, Method::PUT, "/api/bill", &ca, body).await.status;
+    // Marzo de 2026 entero, 1 kWh cada hora. El día 29 tiene 23 horas.
+    let (from, to) =
+        (day_bounds(date(2026, 3, 1), ZONES[0].tz).0, day_bounds(date(2026, 4, 1), ZONES[0].tz).0);
+    add_hours(&db, ana, from, (to - from).num_hours() as i32).await;
+
+    // Descarga los precios del mes.
+    get(&ca, "/api/prices/history?view=month&date=2026-03-15").await;
+    let march = "/api/bill?date=2026-03-15";
+    let r = get(&ca, march).await;
+    assert_eq!((&r["terms"], &r["bill"]), (&Value::Null, &Value::Null), "sin contrato no se inventa");
+    let before = get(&ca, "/api/energy/history?view=month&date=2026-03-15").await;
+    assert_eq!(before["total"]["fixed"], 0.0);
+
+    let terms = json!({"valid_from": "2026-01-01", "power_peak_kw": 4.6, "power_valley_kw": 4.6});
+    let with = |k: &str, v: Value| {
+        let mut t = terms.clone();
+        t[k] = v;
+        t
+    };
+    for bad in [
+        with("power_peak_kw", json!(0)),
+        with("power_valley_kw", json!(100)),
+        with("meter_day", json!(-1)),
+        with("valid_from", json!("2999-01-01")),
+        with("last_cut", json!("2999-01-01")),
+    ] {
+        assert_eq!(put(bad.clone()).await, 400, "{bad}");
+    }
+    assert_eq!(put(terms.clone()).await, 204);
+    let r = get(&ca, march).await;
+    let bill = &r["bill"];
+    assert_eq!((&bill["from"], &bill["to"]), (&json!("2026-03-01"), &json!("2026-03-31")));
+    assert_eq!((&bill["closed"], &bill["forecast"]), (&json!(true), &Value::Null));
+    let now = &bill["now"];
+    assert_eq!((&now["days"], &now["kwh"], &now["estimated_kwh"]), (&json!(31), &json!(743.0), &json!(0.0)));
+    // El día 10 no tiene precio y la fuente no separa los peajes.
+    assert_eq!((&now["kwh_without_price"], &now["kwh_without_toll"]), (&json!(24.0), &json!(719.0)));
+    let sum = |keys: &[&str]| keys.iter().map(|k| now[*k].as_f64().unwrap()).sum::<f64>();
+    let base = sum(&["power", "energy", "social"]);
+    assert!((now["electricity_tax"]["base"].as_f64().unwrap() - base).abs() < 0.001);
+    let (vat, total) = (&now["vat"], now["total"].as_f64().unwrap());
+    assert!((vat["base"].as_f64().unwrap() + vat["amount"].as_f64().unwrap() - total).abs() < 0.001);
+
+    // En el histórico la parte fija va aparte: los costes de la energía no cambian.
+    let after = get(&ca, "/api/energy/history?view=month&date=2026-03-15").await;
+    assert_eq!(after["total"]["cost"], before["total"]["cost"]);
+    let one = after["days"][0]["total"]["fixed"].as_f64().unwrap();
+    assert!((after["total"]["fixed"].as_f64().unwrap() - one * 31.0).abs() < 0.001 && one > 0.4);
+    let day = get(&ca, "/api/energy/history?view=day&date=2026-03-01").await;
+    assert_eq!((&day["total"]["fixed"], &day["hours"][0]["total"]["fixed"]), (&json!(one), &json!(0.0)));
+    let empty = get(&ca, "/api/energy/history?view=day&date=2026-02-01").await;
+    assert_eq!(empty["total"]["fixed"], 0.0, "sin lecturas no se suma");
+
+    // Cambiar el contrato o los impuestos no toca lo anterior.
+    let mut new = with("valid_from", json!("2026-06-01"));
+    new["power_peak_kw"] = json!(5.75);
+    new["last_cut"] = json!("2026-06-10");
+    assert_eq!(put(new).await, 204);
+    let me = json!({"zone": "ES-PCB", "electricity_tax_pct": 0.5, "vat_pct": 10});
+    assert_eq!(call(&app, Method::PUT, "/api/me", &ca, me).await.status, 204);
+    let r = get(&ca, march).await;
+    assert_eq!((&r["terms"]["power_peak_kw"], &r["last_cut"]), (&json!(5.75), &json!("2026-06-10")));
+    let bill = &r["bill"];
+    assert_eq!((&bill["from"], &bill["to"]), (&json!("2026-03-11"), &json!("2026-04-10")));
+    assert_eq!(bill["now"]["power_lines"][0]["quantity"], 4.6);
+    assert_eq!(bill["now"]["vat"]["pct"], 21.0);
+    let after = get(&ca, "/api/energy/history?view=day&date=2026-03-01").await;
+    assert_eq!(after["total"]["fixed"], one);
+    // Un corte cercano corrige el anterior; sin corte, meses naturales.
+    assert_eq!(put(with("last_cut", json!("2026-06-12"))).await, 204);
+    let cuts = async || -> Vec<NaiveDate> {
+        sqlx::query_scalar("SELECT day FROM bill_cuts").fetch_all(&db).await.unwrap()
+    };
+    assert_eq!(cuts().await, [date(2026, 6, 12)]);
+    assert_eq!(put(terms).await, 204);
+    assert!(cuts().await.is_empty());
+
+    let other = get(&cl, march).await;
+    assert_eq!((&other["terms"], &other["first"]), (&Value::Null, &Value::Null));
+}
+
+fn date(y: i32, m: u32, d: u32) -> NaiveDate {
+    NaiveDate::from_ymd_opt(y, m, d).unwrap()
+}
+
+#[sqlx::test]
+async fn old_prices_get_their_tolls_when_needed(db: PgPool) {
+    let esios = MockServer::start().await;
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/esios-2026-12-24.json");
+    let body: Value = serde_json::from_str(&std::fs::read_to_string(fixture).unwrap()).unwrap();
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        .mount(&esios)
+        .await;
+    let prices =
+        PriceService::new(db.clone(), vec![Box::new(Esios::new(reqwest::Client::new(), &esios.uri()))]);
+    assert!(prices.ensure_day(day(24)).await.unwrap());
+    sqlx::query("UPDATE prices SET toll_mwh = NULL").execute(&db).await.unwrap();
+    assert_eq!(prices.incomplete(&ZONES[0], &[day(24)]).await.unwrap(), [day(24)]);
+    prices.ensure_days(&[day(24)]).await;
+    assert!(prices.incomplete(&ZONES[0], &[day(24)]).await.unwrap().is_empty());
+    prices.ensure_days(&[day(24)]).await;
+    assert_eq!(esios.received_requests().await.unwrap().len(), 2, "completo, no se pide más");
 }

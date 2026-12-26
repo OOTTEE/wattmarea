@@ -1,5 +1,6 @@
 mod assistant;
 pub(crate) mod auth;
+mod bill;
 mod channels;
 mod energy;
 mod prices;
@@ -89,6 +90,7 @@ pub fn router(state: AppState) -> Router {
         .route("/me", get(settings::me).put(settings::update))
         .route("/prices", get(prices::get))
         .route("/prices/history", get(prices::history))
+        .route("/bill", get(bill::get).put(bill::update))
         .route("/energy", get(energy::get))
         .route("/energy/history", get(energy::history))
         .route("/energy/devices", get(energy::devices))

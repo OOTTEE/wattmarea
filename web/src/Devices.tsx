@@ -6,7 +6,7 @@ import { Timeline } from "./Timeline";
 import { useLoad } from "./ui";
 
 const MINUTE = 60_000;
-const EMPTY: Total = { kwh: 0, cost: 0, cost_base: 0, estimated: false, kwh_without_price: 0, hours: 0 };
+const EMPTY: Total = { kwh: 0, cost: 0, cost_base: 0, fixed: 0, estimated: false, kwh_without_price: 0, hours: 0 };
 /** Por debajo de esta parte del total, o de 10 Wh, se junta con los demás que apenas gastan. */
 const LITTLE = 0.01;
 const pct = new Intl.NumberFormat("es-ES", { style: "percent", maximumFractionDigits: 0 });
@@ -73,6 +73,7 @@ const sum = (list: Total[]) =>
       kwh: a.kwh + t.kwh,
       cost: a.cost + t.cost,
       cost_base: a.cost_base + t.cost_base,
+      fixed: a.fixed + t.fixed,
       estimated: a.estimated || t.estimated,
       kwh_without_price: a.kwh_without_price + t.kwh_without_price,
       hours: Math.max(a.hours, t.hours),

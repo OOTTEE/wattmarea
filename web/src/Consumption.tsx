@@ -1,5 +1,6 @@
 import { type Energy, type History, type Shelly, type Total, fmt } from "./api";
 import { Activations } from "./Activations";
+import { FixedSplit } from "./Bill";
 import { type Bar, BarChart } from "./Chart";
 import { Devices } from "./Devices";
 import { PeriodHeader, title, usePeriod } from "./Period";
@@ -9,8 +10,9 @@ import { useLoad } from "./ui";
 
 const MINUTE = 60_000;
 
-export const amounts = (taxes: boolean) => {
-  const net = (t: Total) => (taxes ? t.cost : t.cost_base);
+/** Con `full` se suma la parte fija, que solo llevan los totales de días. */
+export const amounts = (taxes: boolean, full = false) => {
+  const net = (t: Total) => (taxes ? t.cost : t.cost_base) + (full ? t.fixed : 0);
   return {
     net,
     taxes: (t: Total) => `${taxes ? "incluye" : "más"} ${fmt.eur(t.cost - t.cost_base)} de impuestos`,
@@ -19,11 +21,11 @@ export const amounts = (taxes: boolean) => {
   };
 };
 
-export function Consumption({ taxes }: { taxes: boolean }) {
+export function Consumption({ taxes, full }: { taxes: boolean; full: boolean }) {
   const { data, error } = useLoad<Energy>("/energy", MINUTE);
   const { data: shelly } = useLoad<Shelly>("/shelly", MINUTE);
   if (!data || !shelly) return <section className="panel">{error ?? "Cargando consumo…"}</section>;
-  const show = amounts(taxes);
+  const show = amounts(taxes, full);
   const mains = shelly.meters.filter((m) => !m.excluded);
   const failed = mains.find((m) => m.last_poll_error);
   return (
@@ -47,30 +49,46 @@ export function Consumption({ taxes }: { taxes: boolean }) {
               <dt>{k === "today" ? "Hoy" : "Este mes"}</dt>
               <dd>{fmt.eur(show.net(data[k]))}</dd>
               <dd className="muted">{fmt.kwh(data[k].kwh)} kWh</dd>
-              <dd className="muted">{show.taxes(data[k])}</dd>
+              <dd className="muted">
+                {full && data.contract ? `incluye ${fmt.eur(data[k].fixed)} de parte fija` : show.taxes(data[k])}
+              </dd>
             </div>
           ))}
         </dl>
         <p className="muted small">
-          Solo energía, {taxes ? "con" : "sin"} impuestos. No incluye potencia contratada ni alquiler del contador.
+          {!full ? (
+            <>
+              Energía con sus peajes y cargos, {taxes ? "con" : "sin"} impuestos. No incluye potencia contratada, bono
+              social ni alquiler del contador.
+            </>
+          ) : data.contract ? (
+            <>
+              Con impuestos y parte fija: potencia, bono social y contador, que se pagan cada día aunque no gastes. No se
+              reparte por horas ni aparatos. <a href="#/factura">Ver la factura</a>
+            </>
+          ) : (
+            <>
+              Para sumar la parte fija faltan los datos de tu contrato. <a href="#/factura">Ponerlos en Factura</a>
+            </>
+          )}
         </p>
       </section>
       <Devices taxes={taxes} />
       <Activations />
       {mains.length > 0 && <Standby taxes={taxes} />}
-      <HistoryPanel taxes={taxes} />
+      <HistoryPanel taxes={taxes} full={full} />
     </>
   );
 }
 
-function HistoryPanel({ taxes }: { taxes: boolean }) {
+function HistoryPanel({ taxes, full }: { taxes: boolean; full: boolean }) {
   const period = usePeriod();
   const { data, error } = useLoad<History>(`/energy/history?${period.query}`, MINUTE);
   // Al cambiar de vista o fecha, los datos anteriores siguen un momento en pantalla.
   const kind = data && ("hours" in data ? "day" : "days" in data ? "month" : "year");
   if (!data || !kind) return <section className="panel">{error ?? "Cargando histórico…"}</section>;
 
-  const show = amounts(taxes);
+  const show = amounts(taxes, full);
   const bar = (key: string, label: string, t: Total): Bar => ({ key, label, value: t.kwh, extra: show.detail(t) });
   let bars: Bar[];
   if ("hours" in data) {
@@ -95,9 +113,10 @@ function HistoryPanel({ taxes }: { taxes: boolean }) {
       {bars.length > 0 ? (
         <>
           <p>
-            <strong>{fmt.eur(show.net(data.total))}</strong> · {fmt.kwh(data.total.kwh)} kWh ·{" "}
-            <span className="muted">{show.taxes(data.total)}</span>
+            <strong>{fmt.eur(show.net(data.total))}</strong> · {fmt.kwh(data.total.kwh)} kWh
+            {!(full && data.total.fixed > 0) && <span className="muted"> · {show.taxes(data.total)}</span>}
           </p>
+          {full && data.total.fixed > 0 && <FixedSplit energy={data.total.cost} fixed={data.total.fixed} />}
           <BarChart
             title={`Consumo por ${unit} (kWh)`}
             caption

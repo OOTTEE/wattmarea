@@ -1,0 +1,157 @@
+use std::time::Duration;
+
+use axum::{
+    Json,
+    extract::{Query, State},
+    http::StatusCode,
+};
+use chrono::{Days, NaiveDate, Utc};
+use rust_decimal::Decimal;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::User;
+use crate::{
+    AppState,
+    bill::{self, Contract, SAME_CUT},
+    energy,
+    error::{AppError, AppResult},
+    prices::FIRST_DAY,
+};
+
+const TEN_MINUTES: Duration = Duration::from_secs(600);
+/// Lo que se espera a la descarga de precios antes de responder con lo que haya.
+const PATIENCE: Duration = Duration::from_secs(25);
+
+#[derive(Deserialize)]
+pub struct BillQuery {
+    /// Cualquier día del periodo. Sin él, hoy.
+    date: Option<NaiveDate>,
+}
+
+pub async fn get(
+    user: User,
+    State(s): State<AppState>,
+    Query(q): Query<BillQuery>,
+) -> AppResult<Json<Value>> {
+    let zone = user.zone();
+    let now = Utc::now();
+    let today = zone.today(now);
+    let day = q.date.unwrap_or(today);
+    if day < FIRST_DAY || day > today {
+        return Err(AppError::bad("No hay factura de esa fecha."));
+    }
+    let contract = Contract::load(&s.db, user.id).await?;
+    let first = energy::first_hour(&s.db, user.id).await?;
+    let mut out = json!({
+        "today": today,
+        "first": first.map(|h| zone.today(h)),
+        "terms": contract.latest(),
+        "last_cut": contract.last_cut(),
+        "reference": bill::reference_rates(today),
+        "outdated": false,
+        "bill": null,
+    });
+    if contract.configured() {
+        let (from, to) = contract.period(day);
+        let needed: Vec<NaiveDate> =
+            bill::prices_from(from).max(FIRST_DAY).iter_days().take_while(|d| *d <= to.min(today)).collect();
+        load_prices(&s, &user, &needed).await?;
+        out["outdated"] = json!(contract.outdated(to));
+        out["bill"] = json!(bill::simulate(&s.db, user.id, zone, &contract, day, now).await?);
+    }
+    Ok(Json(out))
+}
+
+/// Descarga los días sin precio o sin peajes separados. Con los mismos límites que el explorador.
+async fn load_prices(s: &AppState, user: &User, days: &[NaiveDate]) -> AppResult<()> {
+    let wanted: Vec<NaiveDate> = s
+        .prices
+        .incomplete(user.zone(), days)
+        .await?
+        .into_iter()
+        .filter(|d| s.limiter.hit(format!("prices:{d}"), 3, TEN_MINUTES))
+        .collect();
+    if !wanted.is_empty()
+        && s.limiter.hit(format!("prices-user:{}", user.id), 40, TEN_MINUTES)
+        && tokio::time::timeout(PATIENCE, s.prices.ensure_days(&wanted)).await.is_err()
+    {
+        tracing::warn!("la descarga de precios para la factura tarda demasiado");
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+pub struct NewTerms {
+    valid_from: NaiveDate,
+    power_peak_kw: Decimal,
+    power_valley_kw: Decimal,
+    peak_kw_year: Option<Decimal>,
+    valley_kw_year: Option<Decimal>,
+    margin_kw_year: Option<Decimal>,
+    social_day: Option<Decimal>,
+    meter_day: Option<Decimal>,
+    /// Último día de la última factura. Sin él, meses naturales.
+    last_cut: Option<NaiveDate>,
+}
+
+pub async fn update(user: User, State(s): State<AppState>, Json(r): Json<NewTerms>) -> AppResult<StatusCode> {
+    let today = user.zone().today(Utc::now());
+    // El PVPC solo admite hasta 10 kW; algo de margen por si cambia.
+    let power = Decimal::new(1, 1)..=Decimal::from(15);
+    if !power.contains(&r.power_peak_kw) || !power.contains(&r.power_valley_kw) {
+        return Err(AppError::bad("La potencia debe estar entre 0,1 y 15 kW."));
+    }
+    let within =
+        |v: Option<Decimal>, max: i64| v.is_none_or(|v| (Decimal::ZERO..=Decimal::from(max)).contains(&v));
+    if ![r.peak_kw_year, r.valley_kw_year, r.margin_kw_year].iter().all(|v| within(*v, 1000))
+        || ![r.social_day, r.meter_day].iter().all(|v| within(*v, 10))
+    {
+        return Err(AppError::bad("Revisa los precios: alguno es negativo o demasiado alto."));
+    }
+    let dates = FIRST_DAY..=today;
+    if !dates.contains(&r.valid_from) || r.last_cut.is_some_and(|c| !dates.contains(&c)) {
+        return Err(AppError::bad("Las fechas no pueden ser futuras ni anteriores al 1 de junio de 2021."));
+    }
+    let mut tx = s.db.begin().await?;
+    // Lo que se guarda vale desde ese día en adelante.
+    sqlx::query("DELETE FROM bill_terms WHERE user_id = $1 AND valid_from >= $2")
+        .bind(user.id)
+        .bind(r.valid_from)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO bill_terms (user_id, valid_from, power_peak_kw, power_valley_kw, peak_kw_year,
+                                 valley_kw_year, margin_kw_year, social_day, meter_day)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         ON CONFLICT (user_id, valid_from) DO NOTHING",
+    )
+    .bind(user.id)
+    .bind(r.valid_from)
+    .bind(r.power_peak_kw)
+    .bind(r.power_valley_kw)
+    .bind(r.peak_kw_year)
+    .bind(r.valley_kw_year)
+    .bind(r.margin_kw_year)
+    .bind(r.social_day)
+    .bind(r.meter_day)
+    .execute(&mut *tx)
+    .await?;
+    // Un corte cercano a otro lo corrige; uno lejano es otra factura.
+    let near = Days::new(SAME_CUT.into());
+    sqlx::query("DELETE FROM bill_cuts WHERE user_id = $1 AND ($2::date IS NULL OR day BETWEEN $2 AND $3)")
+        .bind(user.id)
+        .bind(r.last_cut.map(|c| c - near))
+        .bind(r.last_cut.map(|c| c + near))
+        .execute(&mut *tx)
+        .await?;
+    if let Some(cut) = r.last_cut {
+        sqlx::query("INSERT INTO bill_cuts (user_id, day) VALUES ($1, $2) ON CONFLICT DO NOTHING")
+            .bind(user.id)
+            .bind(cut)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}

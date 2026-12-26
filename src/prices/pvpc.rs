@@ -29,6 +29,9 @@ struct EsiosRow {
     dia: String,
     pcb: String,
     cym: String,
+    /// Peajes y cargos, ya incluidos en el precio.
+    teupcb: Option<String>,
+    teucym: Option<String>,
 }
 
 fn spanish_decimal(s: &str) -> anyhow::Result<Decimal> {
@@ -55,6 +58,11 @@ pub fn parse_esios(date: NaiveDate, body: &Value) -> anyhow::Result<Option<Vec<P
     };
     let mut out = slots(date, "ES-PCB", "esios", &column(|r| &r.pcb)?)?;
     out.extend(slots(date, "ES-CYM", "esios", &column(|r| &r.cym)?)?);
+    // Los tramos van en el orden de las filas, primero una zona y luego la otra.
+    let tolls = rows.iter().map(|r| &r.teupcb).chain(rows.iter().map(|r| &r.teucym));
+    for (p, toll) in out.iter_mut().zip(tolls) {
+        p.toll_mwh = toll.as_deref().map(spanish_decimal).transpose()?;
+    }
     Ok(Some(out))
 }
 
@@ -143,6 +151,10 @@ mod tests {
         for (x, y) in pcb.iter().zip(&a) {
             assert_eq!((x.starts_at, x.price_mwh), (y.starts_at, y.price_mwh));
         }
+        let toll = |h: usize| pcb[h].toll_mwh;
+        let eur = |cents| Some(Decimal::new(cents, 2));
+        assert_eq!((toll(0), toll(8), toll(10)), (eur(329), eur(2927), eur(9755)));
+        assert_eq!(a[0].toll_mwh, None);
     }
 
     #[test]

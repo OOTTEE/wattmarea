@@ -73,6 +73,12 @@ La clave también permite controlar tus dispositivos; Wattmarea solo la usa para
 
 Puedes añadir hasta 10 medidores. Todos suman al total de la casa. Si uno mide una línea que otro ya cuenta, márcalo como **Excluida de la suma total**: aparecerá en «Por dispositivos» sin contarse dos veces.
 
+### Simular la factura
+
+En **Factura**, pon la potencia contratada y el último día de tu última factura. Verás cuánto llevas y cuánto pagarás al cierre, con las líneas de una factura del PVPC. Los precios regulados vienen puestos y puedes cambiarlos.
+
+En el Panel, **Coste completo** suma a tu consumo la potencia, el bono social y el contador.
+
 ### Enviar el precio a Shelly
 
 En la app de Shelly, abre los precios de la energía, activa la tarifa en vivo (API) y copia la dirección de «Pedido». Pégala en **Ajustes → Enviar el precio a Shelly**.
@@ -156,7 +162,7 @@ podman compose exec -T db pg_dump -U wattmarea wattmarea > copia.sql
 
 ## Límites
 
-Wattmarea calcula la energía con impuestos, sin potencia contratada ni alquiler del contador: no sustituye a la factura. Los precios vienen de [ESIOS](https://www.esios.ree.es/es/pvpc), de Red Eléctrica. No está afiliado a Shelly ni a Red Eléctrica.
+La factura es una simulación del PVPC: el medidor y el contador oficial no miden exactamente igual, y no calcula el descuento del bono social ni excedentes de placas. Los precios vienen de [ESIOS](https://www.esios.ree.es/es/pvpc), de Red Eléctrica. No está afiliado a Shelly ni a Red Eléctrica.
 
 ## Más información
 

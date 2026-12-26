@@ -3,10 +3,16 @@ import { type Price, type Prices, fmt } from "./api";
 import { bandName } from "./Chart";
 import { Consumption } from "./Consumption";
 import { PriceExplorer, hours } from "./PriceExplorer";
-import { useLoad } from "./ui";
+import { Tabs, useLoad } from "./ui";
 
 const MINUTE = 60_000;
 const TAX_KEY = "wattmarea-taxes";
+/** `no` y `yes` son los valores de cuando era un interruptor. */
+type Mode = "no" | "yes" | "full";
+const savedMode = (): Mode => {
+  const v = localStorage.getItem(TAX_KEY);
+  return v === "no" || v === "full" ? v : "yes";
+};
 const pct = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 2 });
 
 /** Desglose de una hora. El IVA se aplica también sobre el impuesto eléctrico. */
@@ -69,22 +75,27 @@ function PricePanel({ taxes }: { taxes: boolean }) {
 }
 
 export function Dashboard() {
-  const [taxes, setTaxes] = useState(() => localStorage.getItem(TAX_KEY) !== "no");
+  const [mode, setMode] = useState(savedMode);
+  const taxes = mode !== "no";
   return (
     <>
-      <label className="taxes-switch">
-        <input
-          type="checkbox"
-          checked={taxes}
-          onChange={(e) => {
-            localStorage.setItem(TAX_KEY, e.target.checked ? "yes" : "no");
-            setTaxes(e.target.checked);
+      <div className="taxes-switch">
+        <Tabs
+          label="Importes"
+          value={mode}
+          onChange={(m) => {
+            localStorage.setItem(TAX_KEY, m);
+            setMode(m);
           }}
+          options={[
+            ["no", "Sin impuestos"],
+            ["yes", "Con impuestos"],
+            ["full", "Coste completo"],
+          ]}
         />
-        Con impuestos
-      </label>
+      </div>
       <PricePanel taxes={taxes} />
-      <Consumption taxes={taxes} />
+      <Consumption taxes={taxes} full={mode === "full"} />
     </>
   );
 }

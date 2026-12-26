@@ -2,6 +2,7 @@ import { StrictMode, useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ApiError, type Me, api, message } from "./api";
 import { Auth, TokenPage, isPage } from "./Auth";
+import { Bill } from "./Bill";
 import { Dashboard } from "./Dashboard";
 import { Settings } from "./Settings";
 import "./styles.css";
@@ -45,6 +46,9 @@ function App() {
             <a href="#/" aria-current={page === "" ? "page" : undefined}>
               Panel
             </a>
+            <a href="#/factura" aria-current={page === "factura" ? "page" : undefined}>
+              Factura
+            </a>
             <a href="#/ajustes" aria-current={page === "ajustes" ? "page" : undefined}>
               Ajustes
             </a>
@@ -74,6 +78,8 @@ function App() {
           <Auth onLogin={() => void load()} />
         ) : page === "ajustes" ? (
           <Settings me={me} reloadMe={() => void load()} />
+        ) : page === "factura" ? (
+          <Bill />
         ) : (
           <Dashboard />
         )}

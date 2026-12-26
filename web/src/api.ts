@@ -78,6 +78,8 @@ export interface Total {
   kwh: number;
   cost: number;
   cost_base: number;
+  /** Potencia, bono social y contador, con impuestos. No está en `cost`. Cero en horas y dispositivos. */
+  fixed: number;
   estimated: boolean;
   kwh_without_price: number;
   hours: number;
@@ -86,6 +88,67 @@ export interface Energy {
   power: { at: string; watts: number } | null;
   today: Total;
   month: Total;
+  /** Están los datos del contrato: se conoce la parte fija. */
+  contract: boolean;
+}
+export interface BillLine {
+  kind: "peak" | "flat" | "valley" | "margin" | "market";
+  quantity: number | null;
+  price: number | null;
+  days: number | null;
+  amount: number;
+}
+interface BillTax {
+  pct: number;
+  base: number;
+  amount: number;
+}
+export interface BillTotals {
+  days: number;
+  kwh: number;
+  /** Parte de `kwh` que no se ha medido. */
+  estimated_kwh: number;
+  kwh_without_price: number;
+  kwh_without_toll: number;
+  power: number;
+  power_lines: BillLine[];
+  energy: number;
+  energy_lines: BillLine[];
+  social: number;
+  surplus: number;
+  electricity_tax: BillTax;
+  meter: number;
+  vat: BillTax;
+  total: number;
+}
+/** Precios regulados, sin impuestos. */
+interface BillPrices<T> {
+  peak_kw_year: T;
+  valley_kw_year: T;
+  margin_kw_year: T;
+  social_day: T;
+  meter_day: T;
+}
+export interface BillPage {
+  today: string;
+  /** Primer día con consumo. */
+  first: string | null;
+  /** Sin valor en un precio: se usa el de referencia. */
+  terms: (BillPrices<number | null> & { valid_from: string; power_peak_kw: number; power_valley_kw: number }) | null;
+  last_cut: string | null;
+  reference: BillPrices<number>;
+  /** Faltan los precios regulados del año. */
+  outdated: boolean;
+  bill: {
+    from: string;
+    to: string;
+    closed: boolean;
+    now: BillTotals;
+    forecast: BillTotals | null;
+    missing_hours: number;
+    /** Las horas sin lecturas se han estimado. */
+    filled: boolean;
+  } | null;
 }
 export type View = "day" | "month" | "year";
 interface HistoryBase {

@@ -258,6 +258,8 @@ pub struct Total {
     pub kwh: f64,
     pub cost: Decimal,
     pub cost_base: Decimal,
+    /// Potencia, bono social y contador, con impuestos. No está en `cost`; solo en totales de días.
+    pub fixed: Decimal,
     pub estimated: bool,
     /// Consumo sin precio conocido: no está incluido en `cost`.
     pub kwh_without_price: f64,
@@ -290,6 +292,7 @@ impl Total {
             kwh: a.kwh + b.kwh,
             cost: a.cost + b.cost,
             cost_base: a.cost_base + b.cost_base,
+            fixed: a.fixed + b.fixed,
             estimated: a.estimated || b.estimated,
             kwh_without_price: a.kwh_without_price + b.kwh_without_price,
             hours: a.hours + b.hours,
@@ -305,6 +308,7 @@ impl Total {
             kwh: (self.kwh - part.kwh).max(0.0),
             cost: left(self.cost, part.cost),
             cost_base: left(self.cost_base, part.cost_base),
+            fixed: Decimal::ZERO,
             kwh_without_price: (self.kwh_without_price - part.kwh_without_price).max(0.0),
             ..self.clone()
         }
@@ -336,7 +340,7 @@ pub async fn days(
     .fetch_all(db)
     .await?;
     for (day, kwh, cost, cost_base, estimated, hours) in closed {
-        out.insert(day, Total { kwh, cost, cost_base, estimated, hours, kwh_without_price: 0.0 });
+        out.insert(day, Total { kwh, cost, cost_base, estimated, hours, ..Total::default() });
     }
     Ok(out)
 }

@@ -36,6 +36,8 @@ pub struct PricePoint {
     pub starts_at: DateTime<Utc>,
     pub duration_secs: i32,
     pub price_mwh: Decimal,
+    /// Peajes y cargos incluidos en `price_mwh`. `None` si la fuente no los separa.
+    pub toll_mwh: Option<Decimal>,
     pub currency: String,
     pub source: String,
 }
@@ -188,7 +190,7 @@ impl PriceService {
     /// Descarga el día si falta en alguna zona. Devuelve si ha quedado completo.
     pub async fn ensure_day(&self, date: NaiveDate) -> anyhow::Result<bool> {
         for provider in &self.providers {
-            if self.all_complete(date).await? {
+            if self.all_complete(date).await? && !self.lacks_tolls(date).await? {
                 return Ok(true);
             }
             match provider.fetch_day(date).await {
@@ -233,14 +235,39 @@ impl PriceService {
         Ok(true)
     }
 
+    /// Se guardó de ESIOS antes de que existiera esa columna. La fuente de reserva nunca los separa.
+    async fn lacks_tolls(&self, date: NaiveDate) -> anyhow::Result<bool> {
+        let (from, to) = day_bounds(date, ZONES[0].tz);
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM prices WHERE starts_at >= $1 AND starts_at < $2
+                              AND source = 'esios' AND toll_mwh IS NULL)",
+        )
+        .bind(from)
+        .bind(to)
+        .fetch_one(&self.db)
+        .await?)
+    }
+
+    /// De estos días, los que hay que descargar para tener el precio con sus peajes separados.
+    pub async fn incomplete(&self, zone: &Zone, days: &[NaiveDate]) -> anyhow::Result<Vec<NaiveDate>> {
+        let mut out = Vec::new();
+        for d in days {
+            if !self.is_complete(zone, *d).await? || self.lacks_tolls(*d).await? {
+                out.push(*d);
+            }
+        }
+        Ok(out)
+    }
+
     pub async fn store(&self, points: &[PricePoint]) -> anyhow::Result<()> {
         let mut tx = self.db.begin().await?;
         for p in points {
             sqlx::query(
-                "INSERT INTO prices (zone, starts_at, duration_secs, price_mwh, currency, source)
-                 VALUES ($1, $2, $3, $4, $5, $6)
+                "INSERT INTO prices (zone, starts_at, duration_secs, price_mwh, currency, source, toll_mwh)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7)
                  ON CONFLICT (zone, starts_at) DO UPDATE SET duration_secs = excluded.duration_secs,
-                   price_mwh = excluded.price_mwh, currency = excluded.currency, source = excluded.source",
+                   price_mwh = excluded.price_mwh, currency = excluded.currency, source = excluded.source,
+                   toll_mwh = coalesce(excluded.toll_mwh, prices.toll_mwh)",
             )
             .bind(&p.zone)
             .bind(p.starts_at)
@@ -248,6 +275,7 @@ impl PriceService {
             .bind(p.price_mwh)
             .bind(&p.currency)
             .bind(&p.source)
+            .bind(p.toll_mwh)
             .execute(&mut *tx)
             .await?;
         }
@@ -282,6 +310,7 @@ fn slots(
             starts_at: from + TimeDelta::seconds(i as i64 * secs),
             duration_secs: secs as i32,
             price_mwh: *v,
+            toll_mwh: None,
             currency: "EUR".into(),
             source: source.into(),
         })
