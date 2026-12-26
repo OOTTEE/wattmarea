@@ -39,3 +39,8 @@ async-trait = "0.1.92"
 http-body-util = "0.1.5"
 tower = "0.5.3"
 wiremock = "0.6.5"
+
+# El hash de contraseñas sin optimizar frena las pruebas.
+[profile.dev.package]
+argon2.opt-level = 3
+blake2.opt-level = 3

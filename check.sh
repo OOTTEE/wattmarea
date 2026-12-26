@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Comprueba el proyecto. Solo enseña la salida de lo que falla.
+#   ./check.sh          todo, con pruebas de integración (necesita PostgreSQL)
+#   ./check.sh rapido   sin pruebas de integración ni base de datos
+set -uo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")" || exit 1
+
+mode=${1:-todo}
+[[ $mode == todo || $mode == rapido ]] || { echo "Uso: $0 [todo|rapido]" >&2; exit 2; }
+
+logs=$(mktemp -d)
+trap 'rm -rf "$logs"' EXIT
+failed=0
+
+step() {
+  local name=$1 start=$SECONDS
+  shift
+  if "$@" >"$logs/$name" 2>&1; then
+    echo "ok     $name ($((SECONDS - start)) s)"
+  else
+    echo "FALLA  $name"
+    # Las líneas útiles de cargo están al final; el resto suele ser compilación.
+    grep -vE '^ *(Compiling|Checking|Downloaded|Downloading|Running) |^test .* ok$' "$logs/$name" | tail -n 60
+    return 1
+  fi
+}
+
+scripts() {
+  local f
+  for f in ./*.sh; do bash -n "$f" || return 1; done
+}
+
+# Las migraciones publicadas ya están aplicadas: cambiarlas impide arrancar.
+migrations() {
+  local base changed
+  base=$(git merge-base HEAD origin/main) || { echo "No encuentro origin/main"; return 1; }
+  changed=$(git diff --name-only --no-renames --diff-filter=MD "$base" -- migrations) || return 1
+  [[ -z $changed ]] || { echo "Crea una migración nueva en vez de cambiar: $changed"; return 1; }
+}
+
+# Ningún secreto de .env en ficheros que puedan acabar en Git. No los imprime.
+secrets() {
+  [[ -f .env ]] || return 0
+  local key value found status=0
+  while IFS='=' read -r key value; do
+    value=${value#[\"\']}
+    value=${value%[\"\']}
+    # Una dirección de mail sin usuario, como la de Mailpit, no es un secreto.
+    [[ $key == SMTP_URL && $value != *@* ]] && continue
+    [[ ${#value} -ge 8 ]] || continue
+    found=$(git grep --untracked -lF -f <(printf '%s\n' "$value"))
+    case $? in
+      0) echo "$key de .env aparece en: $found"; status=1 ;;
+      1) ;;
+      *) echo "No he podido buscar $key"; status=1 ;;
+    esac
+  done < <(grep -E '^(APP_SECRET|TELEGRAM_BOT_TOKEN|SMTP_URL|POSTGRES_PASSWORD)=.' .env)
+  return $status
+}
+
+web() {
+  if [[ ! -d web/node_modules || web/package-lock.json -nt web/node_modules/.package-lock.json ]]; then
+    npm --prefix web ci || return 1
+  fi
+  # Solo tipos: no toca web/dist, que puede estar sirviendo ./start.sh.
+  (cd web && npx --no-install tsc --noEmit)
+}
+
+database() {
+  # Cada prueba crea su base temporal desde «postgres»; la de la aplicación no se toca.
+  export DATABASE_URL=${TEST_DATABASE_URL:-postgres://wattmarea:wattmarea@localhost:5433/postgres}
+  [[ -n ${TEST_DATABASE_URL:-} ]] && return 0
+  podman compose up -d db || return 1
+  local _
+  for _ in {1..30}; do
+    podman compose exec -T db pg_isready -q -h 127.0.0.1 -U wattmarea && return 0
+    sleep 1
+  done
+  return 1
+}
+
+step web web & web_pid=$!
+step scripts scripts || failed=1
+step migraciones migrations || failed=1
+step secretos secrets || failed=1
+step formato cargo fmt --check || failed=1
+# Uno detrás de otro: comparten target/ y se bloquearían.
+step clippy cargo clippy --all-targets -- -D warnings || failed=1
+if [[ $mode == rapido ]]; then
+  step pruebas cargo test --lib || failed=1
+elif step base-de-datos database && step compilar cargo test --no-run; then
+  step unitarias cargo test --lib & unit_pid=$!
+  step integracion cargo test --bins --test '*' || failed=1
+  wait "$unit_pid" || failed=1
+else
+  failed=1
+fi
+wait "$web_pid" || failed=1
+
+((failed)) && { echo "Hay fallos."; exit 1; }
+echo "Todo correcto ($mode)."
