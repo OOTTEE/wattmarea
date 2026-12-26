@@ -10,6 +10,49 @@ const LANE = 22;
 const AXIS = 22;
 /** Un uso corto también tiene que verse. */
 const MIN_WIDTH = 2;
+/** Con menos potencia media en uso, como una luz, se junta con los demás pequeños. */
+const SMALL_WATTS = 60;
+const OPEN_KEY = "wattmarea-small-open";
+const GROUP = "small";
+
+type Mark = UsageSegment & { who?: { name: string; secs: number }[] };
+type Lane = Omit<UsageTimeline["devices"][number], "segments"> & { segments: Mark[] };
+
+const add = (a: number | null, b: number | null) => (a === null || b === null ? null : a + b);
+
+/** Una sola fila con los usos de varios dispositivos. Los que coinciden o se tocan son una marca. */
+function together(list: Lane[]): Lane {
+  const segments: Mark[] = [];
+  const all = list
+    .flatMap((d) => d.segments.map((s) => ({ ...s, name: d.name || d.id })))
+    .sort((a, b) => Date.parse(a.from) - Date.parse(b.from));
+  for (const { name, ...s } of all) {
+    const last = segments.at(-1);
+    if (!last || last.band !== s.band || Date.parse(s.from) > Date.parse(last.to)) {
+      segments.push({ ...s, who: [{ name, secs: s.on_secs }] });
+      continue;
+    }
+    if (Date.parse(s.to) > Date.parse(last.to)) last.to = s.to;
+    last.kwh += s.kwh;
+    last.cost = add(last.cost, s.cost);
+    last.cost_base = add(last.cost_base, s.cost_base);
+    const same = last.who!.find((w) => w.name === name);
+    if (same) same.secs += s.on_secs;
+    else last.who!.push({ name, secs: s.on_secs });
+  }
+  const sum = (f: (d: Lane) => number) => list.reduce((n, d) => n + f(d), 0);
+  return {
+    id: GROUP,
+    name: `${list.length} de poca potencia`,
+    detected: false,
+    on_secs: 0,
+    kwh: sum((d) => d.kwh),
+    cost: sum((d) => d.cost),
+    cost_base: sum((d) => d.cost_base),
+    measured: list.flatMap((d) => d.measured),
+    segments,
+  };
+}
 
 const time = (iso: string, tz: string, options: Intl.DateTimeFormatOptions) =>
   new Date(iso).toLocaleString("es-ES", { ...options, timeZone: tz });
@@ -42,6 +85,7 @@ export function Timeline({ taxes }: { taxes: boolean }) {
     `/energy/usage?range=${range}${to ? `&to=${to}` : ""}`,
     range === "24h" ? 60_000 : 5 * 60_000,
   );
+  const [open, setOpen] = useState(() => localStorage.getItem(OPEN_KEY) === "yes");
   const box = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   const [active, setActive] = useState<[row: number, index: number]>();
@@ -58,7 +102,12 @@ export function Timeline({ taxes }: { taxes: boolean }) {
 
   const tz = data.timezone;
   // Las filas vacías solo alejan las que interesan: se nombran debajo.
-  const devices = data.devices.filter((d) => d.segments.length > 0);
+  const used = data.devices.filter((d) => d.segments.length > 0);
+  const low = used.filter((d) => !d.detected && d.on_secs > 0 && (d.kwh * 3.6e6) / d.on_secs < SMALL_WATTS);
+  // Agrupar uno solo no ahorra nada.
+  const small = low.length > 1 ? low : [];
+  const devices: Lane[] = used.filter((d) => !small.includes(d));
+  if (small.length) devices.push(together(small), ...(open ? small : []));
   const idle = data.devices.filter((d) => d.segments.length === 0);
   const names = (list: typeof idle) => list.map((d) => d.name || d.id).join(", ");
   const unused = names(idle.filter((d) => d.measured.length > 0));
@@ -173,11 +222,13 @@ export function Timeline({ taxes }: { taxes: boolean }) {
         className={`plot ${finer ? "zoom" : ""} ${data.range === range ? "" : "loading"}`}
         aria-busy={data.range !== range}
         tabIndex={0}
-        role="img"
+        role="group"
         aria-label={`Cuándo se usa cada dispositivo, ${RANGES[data.range]}. Los valores están en la tabla.`}
         onPointerLeave={() => setActive(undefined)}
         onBlur={() => setActive(undefined)}
         onKeyDown={(e) => {
+          // El botón de la fila agrupada tiene sus propias teclas.
+          if (e.target !== e.currentTarget) return;
           if (e.key === "ArrowRight") move(0, 1);
           else if (e.key === "ArrowLeft") move(0, -1);
           else if (e.key === "ArrowDown") move(1, 0);
@@ -190,6 +241,7 @@ export function Timeline({ taxes }: { taxes: boolean }) {
         {devices.map((d, row) => (
           <div
             key={d.id}
+            className={small.some((x) => x.id === d.id) ? "small-lane" : undefined}
             onPointerMove={(e) => find(row, e.clientX - e.currentTarget.getBoundingClientRect().left)}
             onClick={(e) => {
               // Con el dedo, tocar solo muestra el detalle.
@@ -198,10 +250,27 @@ export function Timeline({ taxes }: { taxes: boolean }) {
             }}
           >
             <div className="lane-name">
-              <strong>{d.name || d.id}</strong>
+              {d.id === GROUP ? (
+                <button
+                  type="button"
+                  className="fold"
+                  aria-expanded={open}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    localStorage.setItem(OPEN_KEY, open ? "no" : "yes");
+                    setActive(undefined);
+                    setOpen(!open);
+                  }}
+                >
+                  {d.name}
+                </button>
+              ) : (
+                <strong>{d.name || d.id}</strong>
+              )}
               <span className="muted small">
                 {d.detected && "Detectado · "}
-                {duration(d.on_secs)} · {fmt.kwh(d.kwh)} kWh · {fmt.eur(cost(d)!)}
+                {d.id !== GROUP && `${duration(d.on_secs)} · `}
+                {fmt.kwh(d.kwh)} kWh · {fmt.eur(cost(d)!)}
               </span>
             </div>
             {width > 0 && (
@@ -209,12 +278,12 @@ export function Timeline({ taxes }: { taxes: boolean }) {
                 {ticks.map((t) => (
                   <line key={t.t} x1={t.at} x2={t.at} y1={0} y2={LANE} className="grid" />
                 ))}
-                {d.measured.map(([a, b]) => (
-                  <rect key={a} x={x(a)} width={Math.max(1, x(b) - x(a))} y={LANE / 2 - 1} height={2} className="measured" />
+                {d.measured.map(([a, b], i) => (
+                  <rect key={i} x={x(a)} width={Math.max(1, x(b) - x(a))} y={LANE / 2 - 1} height={2} className="measured" />
                 ))}
                 {d.segments.map((s, i) => (
                   <rect
-                    key={s.from}
+                    key={i}
                     x={Math.min(x(s.from), width - MIN_WIDTH)}
                     width={Math.max(MIN_WIDTH, x(s.to) - x(s.from))}
                     y={4}
@@ -234,7 +303,15 @@ export function Timeline({ taxes }: { taxes: boolean }) {
               >
                 <strong>{d.name || d.id}</strong>
                 <span>{when(seg, data)}</span>
-                <span>En uso {duration(seg.on_secs)}</span>
+                {seg.who ? (
+                  seg.who.map((w) => (
+                    <span key={w.name}>
+                      {w.name}, {duration(w.secs)}
+                    </span>
+                  ))
+                ) : (
+                  <span>En uso {duration(seg.on_secs)}</span>
+                )}
                 <span>
                   {fmt.kwh(seg.kwh)} kWh · {eur(seg)}
                 </span>
@@ -261,6 +338,7 @@ export function Timeline({ taxes }: { taxes: boolean }) {
       {unread && <p className="muted small">Sin lecturas en este periodo: {unread}.</p>}
       <p className="muted small">
         En uso: más de {data.min_watts} W de media.{" "}
+        {small.length > 0 && `Poca potencia: menos de ${SMALL_WATTS} W de media en uso, como las luces. `}
         {data.step_hours
           ? `Cada marca es ${data.step_hours === 24 ? "un día" : data.step_hours === 1 ? "una hora" : `un tramo de ${data.step_hours} horas`} con algún uso, y su color, la franja en la que más se gastó. `
           : ""}
@@ -281,7 +359,7 @@ export function Timeline({ taxes }: { taxes: boolean }) {
             </tr>
           </thead>
           <tbody>
-            {devices.flatMap((d) =>
+            {used.flatMap((d) =>
               d.segments.map((s) => (
                 <tr key={`${d.id} ${s.from}`}>
                   <th scope="row">{when(s, data)}</th>

@@ -24,7 +24,7 @@ export function Activations() {
       {error && <p className="note bad">⚠ {error}</p>}
       {list.length === 0 ? (
         <p className="empty-state">
-          Todavía no hay usos de más de 300 W. Aparecen unos minutos después de encender un aparato.
+          Todavía no hay usos de aparatos. Aparecen unos minutos después de encender un aparato.
         </p>
       ) : (
         <>
@@ -67,6 +67,15 @@ function Use(props: { a: Activation; data: Data; busy: boolean; onAnswer: (kind:
   const others = a.label
     ? []
     : a.guesses.filter(([k, p]) => k !== "unknown" && p >= 0.1 && APPLIANCES[k] !== name);
+  // En la misma pinza y a la vez que otro que gastó más: es otro aparato, no un trozo de aquel.
+  const during = data.activations.find(
+    (b) =>
+      b.id !== a.id &&
+      b.meter === a.meter &&
+      b.wh > a.wh &&
+      Date.parse(b.started_at) < Date.parse(a.ended_at) &&
+      Date.parse(b.ended_at) > Date.parse(a.started_at),
+  );
   return (
     <li>
       <div>
@@ -81,6 +90,12 @@ function Use(props: { a: Activation; data: Data; busy: boolean; onAnswer: (kind:
             ` · También podría ser ${others.map(([k, p]) => `${APPLIANCES[k as Appliance].toLowerCase()} (${pct.format(p)})`).join(", ")}`}
           {a.cut && " · Faltan lecturas"}
         </p>
+        {during && (
+          <p className="small">
+            Otro aparato, a la vez que el de las {fmt.hour(during.started_at, data.timezone)} (
+            {verdict(during, data).name.toLowerCase()}).
+          </p>
+        )}
       </div>
       <label className="field">
         <span>¿Qué era?</span>
@@ -110,11 +125,19 @@ function verdict(a: Activation, data: Data) {
 }
 
 function shape(a: Activation) {
-  const secs = a.heats.reduce((n, h) => n + (Date.parse(h.to) - Date.parse(h.from)) / 1000, 0);
-  const min = Math.round(secs / 60);
-  const long = min < 1 ? "menos de 1 min" : min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${min % 60} min`;
-  const watts = fmt.watts(Math.round((a.wh * 3600) / Math.max(1, secs) / 50) * 50);
-  return a.heats.length === 1
-    ? `Gastó ${long} a unos ${watts}`
-    : `Gastó ${a.heats.length} veces, ${long} en total, a unos ${watts}`;
+  const secs = (h: Activation["heats"][number]) => (Date.parse(h.to) - Date.parse(h.from)) / 1000;
+  const minutes = (s: number) => {
+    const min = Math.round(s / 60);
+    return min < 1 ? "menos de 1 min" : min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${min % 60} min`;
+  };
+  const heats = a.heats.filter((h) => !h.motor);
+  const motor = a.heats.find((h) => h.motor);
+  const total = heats.reduce((n, h) => n + secs(h), 0);
+  const mean = heats.reduce((n, h) => n + h.watts * secs(h), 0) / Math.max(1, total);
+  const watts = fmt.watts(Math.round(mean / 50) * 50);
+  const text =
+    heats.length === 1
+      ? `Gastó ${minutes(total)} a unos ${watts}`
+      : `Gastó ${heats.length} veces, ${minutes(total)} en total, a unos ${watts}`;
+  return motor ? `${text}, y ${minutes(secs(motor))} más de motor` : text;
 }

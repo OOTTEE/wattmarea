@@ -668,3 +668,45 @@ td {
 .plot.pickable {
   cursor: pointer;
 }
+
+/* Dispositivos de poca potencia, juntos en la línea de tiempo */
+.lane-name .fold {
+  min-height: 28px;
+  padding: 0;
+  font-weight: 600;
+  color: inherit;
+  background: none;
+  border: 0;
+}
+.lane-name .fold::before {
+  display: inline-block;
+  width: 1em;
+  content: "▸";
+}
+.lane-name .fold[aria-expanded="true"]::before {
+  content: "▾";
+}
+.small-lane .lane-name {
+  margin-top: 2px;
+  font-size: 0.875rem;
+}
+.small-lane .lane-name strong {
+  padding-left: 1.15em;
+  font-weight: 400;
+}
+
+/* Consumo detrás de los precios */
+.plot .behind {
+  fill: var(--ink);
+  opacity: 0.1;
+}
+.plot .behind-line {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 1.25;
+  opacity: 0.75;
+}
+.swatch.behind {
+  background: color-mix(in srgb, var(--ink) 12%, transparent);
+  border-top: 2px solid var(--ink);
+}

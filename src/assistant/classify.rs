@@ -2,7 +2,7 @@
 
 use super::detect::Cycle;
 
-/// Vatios, minutos gastando, minutos de principio a fin, calentamientos y rastro posterior.
+/// Vatios, minutos gastando, minutos de principio a fin, calentamientos y oscilación posterior.
 /// En logaritmos: importa la proporción, no la diferencia.
 pub type Features = [f64; 5];
 
@@ -11,15 +11,18 @@ type Prior = [(f64, f64); 5];
 
 /// Aparatos que se intentan reconocer, con valores orientativos. Los ejemplos de la casa los sustituyen.
 const PRIORS: &[(&str, Prior)] = &[
-    ("washer", [(2050.0, 1.2), (15.0, 1.8), (20.0, 2.0), (1.5, 1.6), (250.0, 2.0)]),
-    ("dishwasher", [(2050.0, 1.2), (16.0, 1.8), (100.0, 2.0), (2.0, 1.5), (40.0, 2.0)]),
+    ("washer", [(2050.0, 1.2), (15.0, 1.8), (20.0, 2.0), (1.5, 1.6), (180.0, 1.7)]),
+    ("dishwasher", [(2050.0, 1.2), (16.0, 1.8), (100.0, 2.0), (2.0, 1.5), (25.0, 1.8)]),
     ("dryer", [(1500.0, 1.8), (60.0, 1.8), (75.0, 1.6), (3.0, 2.5), (60.0, 2.5)]),
     ("oven", [(2500.0, 1.3), (20.0, 1.8), (45.0, 1.8), (8.0, 2.0), (30.0, 2.0)]),
     ("hob", [(1700.0, 1.7), (12.0, 2.0), (18.0, 2.0), (6.0, 2.5), (30.0, 2.0)]),
     ("microwave", [(1200.0, 1.25), (2.5, 1.8), (3.0, 1.8), (1.2, 1.5), (30.0, 2.0)]),
+    ("hair_dryer", [(1200.0, 1.5), (4.0, 1.8), (5.0, 1.9), (1.4, 1.6), (30.0, 2.0)]),
     ("water_heater", [(1500.0, 1.4), (45.0, 2.0), (60.0, 2.0), (1.5, 1.6), (30.0, 2.0)]),
     ("air", [(1200.0, 1.8), (60.0, 2.5), (100.0, 2.5), (4.0, 3.0), (40.0, 2.0)]),
 ];
+/// Secadora con bomba de calor: mucha menos potencia y sin parar.
+const HEAT_PUMP: Prior = [(500.0, 1.5), (80.0, 1.7), (80.0, 1.7), (1.0, 1.5), (30.0, 2.5)];
 /// Compite siempre, para no forzar una respuesta.
 pub const UNKNOWN: &str = "unknown";
 const ANYTHING: Prior = [(1500.0, 2.2), (6.0, 3.5), (10.0, 4.0), (2.0, 2.5), (50.0, 3.0)];
@@ -40,15 +43,15 @@ pub fn kinds() -> impl Iterator<Item = &'static str> {
     PRIORS.iter().map(|p| p.0)
 }
 
-pub fn features(c: &Cycle, after_peak: f64) -> Features {
+pub fn features(c: &Cycle, motion: f64) -> Features {
     let minutes = |d: chrono::TimeDelta| (d.as_seconds_f64() / 60.0).max(0.2);
     [
         c.watts().max(1.0),
         minutes(c.on()),
-        minutes(c.end() - c.start()),
+        minutes(c.heat_end() - c.start()),
         c.heats.len() as f64,
-        // Por debajo de 20 W es la variación normal de la casa.
-        after_peak.max(20.0),
+        // Por debajo de 20 W por minuto es la variación normal de la casa.
+        motion.max(20.0),
     ]
     .map(f64::ln)
 }
@@ -91,7 +94,11 @@ pub fn classify(
         .filter(|p| candidates.contains(&p.0))
         .map(|(kind, prior)| {
             let ex = of(kind);
-            (*kind, log_density(prior, &ex, x), cap(ex.len()))
+            let mut score = log_density(prior, &ex, x);
+            if *kind == "dryer" {
+                score = score.max(log_density(&HEAT_PUMP, &ex, x));
+            }
+            (*kind, score, cap(ex.len()))
         })
         .collect();
     scores.push((UNKNOWN, log_density(&ANYTHING, &[], x), 1.0));
@@ -133,6 +140,8 @@ mod tests {
             ("washer", f(2000.0, 16.0, 16.0, 1.0, 300.0)),
             ("microwave", f(1200.0, 2.0, 2.0, 1.0, 20.0)),
             ("oven", f(2600.0, 22.0, 50.0, 9.0, 20.0)),
+            // Un solo calentamiento y mucho motor después.
+            ("washer", f(1915.0, 12.8, 12.8, 1.0, 216.0)),
         ] {
             let (got, p) = best(x, &[]);
             assert_eq!(got, kind);
@@ -140,6 +149,14 @@ mod tests {
         }
         // Muy lejos de todo lo conocido.
         assert_eq!(best(f(6000.0, 300.0, 300.0, 1.0, 900.0), &[]).0, UNKNOWN);
+    }
+
+    #[test]
+    fn both_kinds_of_dryer() {
+        for x in [f(1800.0, 60.0, 75.0, 3.0, 50.0), f(400.0, 70.0, 70.0, 1.0, 20.0)] {
+            let r = classify(&x, &["dryer", "oven", "microwave"], &[], false);
+            assert_eq!(r[0].0, "dryer", "{r:?}");
+        }
     }
 
     #[test]

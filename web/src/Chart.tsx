@@ -18,6 +18,8 @@ export interface Bar {
   extra?: string;
   current?: boolean;
   band?: Band;
+  /** Otra medida del mismo momento, con su propia escala. Falta si no hay datos. */
+  behind?: number;
   /** Raya vertical antes de la barra. */
   divider?: boolean;
 }
@@ -61,6 +63,8 @@ export function BarChart(props: {
   atLeast?: number;
   /** Línea de puntos a esta altura. */
   reference?: number;
+  /** Silueta detrás de las barras con los valores de `behind`. */
+  behind?: { name: string; unit: string; format: (n: number) => string };
   /** Nombre de la marca de la barra actual. */
   here?: string;
   /** Con `false`, la leyenda no lleva el intervalo de valores. */
@@ -102,6 +106,19 @@ export function BarChart(props: {
   };
   // Con el dedo, el primer toque enseña el detalle y el segundo abre.
   const tap = useRef({ touch: false, again: false });
+  // La silueta llena la gráfica con su propio máximo: se compara la forma, no la altura.
+  const most = props.behind ? Math.max(0, ...bars.map((b) => b.behind ?? 0)) : 0;
+  const yb = (v: number) => y(0) - (v / most) * (y(0) - TOP) * 0.95;
+  const outline = (close: boolean) =>
+    bars
+      .map((b, i) => {
+        if (b.behind === undefined) return "";
+        const [l, r] = [LEFT + band * i, LEFT + band * (i + 1)];
+        const joined = i > 0 && bars[i - 1]!.behind !== undefined;
+        return close ? `M${l},${y(0)}V${yb(b.behind)}H${r}V${y(0)}Z` : `${joined ? "L" : "M"}${l},${yb(b.behind)}H${r}`;
+      })
+      .join("");
+  const behindText = (b: Bar) => (b.behind === undefined ? "—" : `${props.behind!.format(b.behind)} ${props.behind!.unit}`);
   const move = (d: number) => setActive((a) => Math.min(bars.length - 1, Math.max(0, (a ?? (d > 0 ? -1 : bars.length)) + d)));
   const shown = active === undefined ? undefined : bars[active];
   const now = bars.findIndex((b) => b.current);
@@ -127,6 +144,14 @@ export function BarChart(props: {
               )}
             </li>
           ))}
+          {most > 0 && (
+            <li>
+              <i className="swatch behind" /> {props.behind!.name}{" "}
+              <span className="muted">
+                máx. {props.behind!.format(most)} {props.behind!.unit}
+              </span>
+            </li>
+          )}
         </ul>
       )}
       <div
@@ -165,6 +190,7 @@ export function BarChart(props: {
                 </text>
               </g>
             ))}
+            {most > 0 && <path d={outline(true)} className="behind" />}
             {bars.map((b, i) => (
               <g key={b.key}>
                 {b.divider && i > 0 && (
@@ -181,6 +207,7 @@ export function BarChart(props: {
                 )}
               </g>
             ))}
+            {most > 0 && <path d={outline(false)} className="behind-line" />}
             {props.reference !== undefined && (
               <line x1={LEFT} x2={width} y1={y(props.reference)} y2={y(props.reference)} className="reference" />
             )}
@@ -208,6 +235,12 @@ export function BarChart(props: {
             <span>{shown.key}</span>
             {shown.band && <span>Franja {bandName(shown.band).toLowerCase()}</span>}
             {shown.extra && <span>{shown.extra}</span>}
+            {most > 0 && shown.behind !== undefined && (
+              <span>
+                {props.behind!.name}: {behindText(shown)}
+                {shown.current && " hasta ahora"}
+              </span>
+            )}
             {props.onPick && <span>Pulsa para abrir el día</span>}
           </div>
         )}
@@ -222,6 +255,7 @@ export function BarChart(props: {
               <th scope="col">{unit}</th>
               {legend.length > 0 && <th scope="col">Franja</th>}
               {props.extraName && <th scope="col">{props.extraName}</th>}
+              {most > 0 && <th scope="col">{props.behind!.name}</th>}
             </tr>
           </thead>
           <tbody>
@@ -231,6 +265,7 @@ export function BarChart(props: {
                 <td>{format(b.value)}</td>
                 {legend.length > 0 && <td>{b.band && bandName(b.band)}</td>}
                 {props.extraName && <td>{b.extra}</td>}
+                {most > 0 && <td>{behindText(b)}</td>}
               </tr>
             ))}
           </tbody>

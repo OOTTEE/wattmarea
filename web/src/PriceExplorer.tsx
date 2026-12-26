@@ -6,6 +6,7 @@ import { Tabs, useLoad } from "./ui";
 
 /** Cada cuánto se mira si hay precios nuevos o días que faltaban. */
 const REFRESH = 5 * 60_000;
+const USAGE_KEY = "wattmarea-price-usage";
 const REF_KEY = "wattmarea-reference";
 /** €/kWh hasta los que llega siempre el eje: así un día barato se ve barato. */
 const SCALE = 0.5;
@@ -97,6 +98,7 @@ export function PriceExplorer({ taxes, today, current }: { taxes: boolean; today
   // Sin fecha es hoy, también después de medianoche.
   const [picked, setPicked] = useState<string>();
   const [reference, setReference] = useReference();
+  const [usage, setUsage] = useState(() => localStorage.getItem(USAGE_KEY) !== "no");
   const date = picked ?? today;
   const { data, error } = useLoad<PriceHistory>(`/prices/history?view=${zoom}&date=${date}`, REFRESH);
 
@@ -182,7 +184,7 @@ export function PriceExplorer({ taxes, today, current }: { taxes: boolean; today
         </p>
       ) : (
         <>
-          <Prices {...{ data: ready, taxes, today, current, open }} reference={reference.on ? reference.value : undefined}>
+          <Prices {...{ data: ready, taxes, today, current, open, usage }} reference={reference.on ? reference.value : undefined}>
             {`${text.chart}, ${title(date, zoom)} (€/kWh, ${label})`}
           </Prices>
           {text.note && <p className="muted small">{text.note}</p>}
@@ -197,7 +199,22 @@ export function PriceExplorer({ taxes, today, current }: { taxes: boolean; today
               pocos minutos.
             </p>
           )}
-          <Reference value={reference} onChange={setReference} />
+          <div className="reference-control">
+            <Reference value={reference} onChange={setReference} />
+            {ready.days.some((d) => d.kwh !== null || d.prices.some((p) => p.kwh !== null)) && (
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={usage}
+                  onChange={(e) => {
+                    localStorage.setItem(USAGE_KEY, e.target.checked ? "yes" : "no");
+                    setUsage(e.target.checked);
+                  }}
+                />
+                Consumo de la casa
+              </label>
+            )}
+          </div>
         </>
       )}
     </>
@@ -210,6 +227,8 @@ function Prices(props: {
   today: string;
   current?: string;
   reference?: number;
+  /** Enseña también lo que ha gastado la casa. */
+  usage: boolean;
   open: (date: string) => void;
   children: string;
 }) {
@@ -225,6 +244,7 @@ function Prices(props: {
           label: String(Number(d.date.slice(8))),
           value: value(d.mean),
           extra: `${fmt.price(value(d.min))} a ${fmt.price(value(d.max))}`,
+          behind: d.kwh ?? undefined,
           band: d.band,
           current: d.date === props.today,
         }))
@@ -243,6 +263,7 @@ function Prices(props: {
               label: day ? fmt.hour(p.starts_at, tz).slice(0, 2) : middle ? short(d.date, { weekday: "short", day: "numeric" }) : "",
               value: value(p),
               extra: `${fmt.price(p.price_kwh - p.base_kwh)} de impuestos`,
+              behind: p.kwh ?? undefined,
               band: p.band,
               current: p.starts_at === props.current,
               divider: !day && i === 0,
@@ -264,6 +285,7 @@ function Prices(props: {
         labelEvery={day ? 3 * perHour : view === "week" ? "given" : 1}
         atLeast={SCALE}
         reference={props.reference}
+        behind={props.usage ? { name: "Consumo", unit: "kWh", format: fmt.kwh } : undefined}
         here={view === "month" ? "Hoy" : "Ahora"}
         legendRange={view !== "week"}
         onPick={day ? undefined : (i) => props.open(bars[i]!.date)}

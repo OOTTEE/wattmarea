@@ -22,6 +22,25 @@ pub const HEAT_GAP: TimeDelta = TimeDelta::minutes(150);
 /// Duración a partir de la que un calentamiento puede tener otro mucho después.
 const LONG_HEAT: TimeDelta = TimeDelta::minutes(4);
 
+/// Cambios de potencia de un motor que arranca, para y cambia de sentido.
+const SWING: std::ops::RangeInclusive<f64> = 15.0..=300.0;
+/// El motor funciona si en este tiempo cambia de sentido al menos `TURNS` veces.
+const RHYTHM: TimeDelta = TimeDelta::minutes(5);
+const TURNS: usize = 4;
+/// Con el motor parado más tiempo, el lavado ha terminado.
+const PAUSE: TimeDelta = TimeDelta::minutes(5);
+const MAX_MOTOR: TimeDelta = TimeDelta::hours(2);
+/// Caída al acabar el centrifugado. Un giro normal del tambor no llega.
+const SPIN_DROP: f64 = 180.0;
+
+/// En una pinza de aparatos, gastando por encima de esto hay algo encendido.
+const QUIET_WATTS: f64 = 50.0;
+const QUIET_LONG: TimeDelta = TimeDelta::minutes(10);
+/// Parada más larga: ya es otro uso, como dos secadoras seguidas.
+const QUIET_GAP: TimeDelta = TimeDelta::minutes(3);
+/// Dos tramos así de largos no son golpes de un termostato.
+const WHOLE_USE: TimeDelta = TimeDelta::minutes(20);
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Sample {
     pub at: DateTime<Utc>,
@@ -50,13 +69,19 @@ impl Heat {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cycle {
     pub heats: Vec<Heat>,
+    /// Motor en marcha después de calentar.
+    pub motor: Option<Heat>,
 }
 
 impl Cycle {
     pub fn start(&self) -> DateTime<Utc> {
         self.heats[0].from
     }
+    /// Fin del uso, con el motor incluido.
     pub fn end(&self) -> DateTime<Utc> {
+        self.motor.as_ref().map_or(self.heat_end(), |m| m.to)
+    }
+    pub fn heat_end(&self) -> DateTime<Utc> {
         self.heats.iter().map(|h| h.to).max().expect("un ciclo tiene al menos un tramo")
     }
     pub fn on(&self) -> TimeDelta {
@@ -81,6 +106,8 @@ struct On {
     from: DateTime<Utc>,
     watts: f64,
     cut: bool,
+    /// Tramo anterior con más potencia, si ha bajado sin apagarse.
+    before: Option<(DateTime<Utc>, f64)>,
 }
 
 #[derive(Default)]
@@ -94,9 +121,30 @@ struct Tracker {
 impl Tracker {
     fn close(&mut self, i: usize, to: DateTime<Utc>) {
         let on = self.open.remove(i);
-        if to > on.from {
-            self.done.push(Heat { from: on.from, to, watts: on.watts, open: false, cut: on.cut });
+        self.finish(on, to, false);
+    }
+
+    fn finish(&mut self, on: On, to: DateTime<Utc>, open: bool) {
+        if to <= on.from {
+            return;
         }
+        let mut heat = Heat { from: on.from, to, watts: on.watts, open, cut: on.cut };
+        if let Some((from, extra)) = on.before {
+            let mut other = Heat { from, to: on.from, watts: on.watts + extra, open: false, cut: on.cut };
+            // Lo que queda dura mucho más y gasta casi lo mismo: no ha bajado de potencia, eran dos
+            // aparatos encendidos a la vez y uno se ha apagado.
+            if on.watts >= 0.6 * (on.watts + extra)
+                && heat.long() >= LONG_HEAT
+                && heat.long() >= other.long() * 2
+            {
+                other.watts = extra;
+                heat.from = from;
+                // Cada uso se guarda por su inicio, que no se puede repetir.
+                other.from += TimeDelta::seconds(1);
+            }
+            self.done.push(other);
+        }
+        self.done.push(heat);
     }
 
     fn close_all(&mut self, to: DateTime<Utc>) {
@@ -109,7 +157,7 @@ impl Tracker {
         if self.open.is_empty() {
             self.base = before;
         }
-        self.open.push(On { from: at, watts, cut: false });
+        self.open.push(On { from: at, watts, cut: false, before: None });
     }
 
     fn fall(&mut self, at: DateTime<Utc>, watts: f64) {
@@ -126,10 +174,16 @@ impl Tracker {
         // Baja sin apagarse, como una vitro a menos potencia: el tramo sigue con lo que queda.
         if let Some(i) = (0..self.open.len()).rev().find(|&i| self.open[i].watts > watts) {
             let rest = self.open[i].watts - watts;
-            self.close(i, at);
-            if rest >= MIN_WATTS / 2.0 {
-                self.open.push(On { from: at, watts: rest, cut: false });
+            if rest < MIN_WATTS / 2.0 || at <= self.open[i].from {
+                return self.close(i, at);
             }
+            let on = self.open.remove(i);
+            // Con varias bajadas seguidas, las primeras ya son de un aparato regulable.
+            if let Some((from, extra)) = on.before {
+                let watts = on.watts + extra;
+                self.done.push(Heat { from, to: on.from, watts, open: false, cut: on.cut });
+            }
+            self.open.push(On { from: at, watts: rest, cut: on.cut, before: Some((on.from, watts)) });
             return;
         }
         // Se han apagado varios a la vez.
@@ -184,8 +238,8 @@ pub fn heats(samples: &[Sample]) -> Vec<Heat> {
         i = last + 1;
     }
     if let Some(end) = samples.last() {
-        for o in t.open.drain(..).filter(|o| o.from < end.at) {
-            t.done.push(Heat { from: o.from, to: end.at, watts: o.watts, open: true, cut: o.cut });
+        for o in std::mem::take(&mut t.open) {
+            t.finish(o, end.at, true);
         }
     }
     t.done.sort_by_key(|h| h.from);
@@ -193,7 +247,7 @@ pub fn heats(samples: &[Sample]) -> Vec<Heat> {
 }
 
 /// Junta los tramos que parecen del mismo uso.
-pub fn cycles(heats: Vec<Heat>) -> Vec<Cycle> {
+pub fn cycles(heats: Vec<Heat>, samples: &[Sample]) -> Vec<Cycle> {
     let mut out: Vec<Cycle> = Vec::new();
     for h in heats {
         let same = |c: &Cycle| {
@@ -203,12 +257,17 @@ pub fn cycles(heats: Vec<Heat>) -> Vec<Cycle> {
                 return None;
             }
             let gap = h.from - end;
+            if gap > QUIET_GAP && c.on() >= WHOLE_USE && h.long() >= WHOLE_USE {
+                return None;
+            }
             let diff = (c.watts() - h.watts).abs() / c.watts().max(h.watts);
             let pulses = gap <= PULSE_GAP && diff <= 0.4;
             let far = gap <= HEAT_GAP
                 && diff <= 0.15
                 && h.long() >= LONG_HEAT
-                && c.heats.iter().any(|x| x.long() >= LONG_HEAT);
+                && c.heats.iter().any(|x| x.long() >= LONG_HEAT)
+                // Si el motor ya había parado, es otra lavadora.
+                && motor(samples, end).is_none_or(|m| h.from - m.to <= PAUSE);
             (pulses || far).then_some((gap, diff))
         };
         let best = out
@@ -218,24 +277,102 @@ pub fn cycles(heats: Vec<Heat>) -> Vec<Cycle> {
             .min_by(|(_, a), (_, b)| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
         match best {
             Some((i, _)) => out[i].heats.push(h),
-            None => out.push(Cycle { heats: vec![h] }),
+            None => out.push(Cycle { heats: vec![h], motor: None }),
         }
     }
     out
 }
 
-/// Vatios por encima de lo normal en los minutos siguientes al último calentamiento: el centrifugado
-/// de una lavadora se ve aquí y un lavavajillas apenas deja rastro.
-pub fn after_peak(samples: &[Sample], c: &Cycle) -> f64 {
-    let level = |from, to, q: f64| {
-        let mut v: Vec<f64> = samples.iter().filter(|s| s.at >= from && s.at < to).map(|s| s.watts).collect();
-        v.sort_by(f64::total_cmp);
-        (!v.is_empty()).then(|| v[((v.len() - 1) as f64 * q) as usize])
-    };
-    let (start, end) = (c.start(), c.end());
-    let before = level(start - TimeDelta::minutes(15), start, 0.5);
-    let after = level(end + TimeDelta::minutes(1), end + TimeDelta::minutes(35), 0.9);
-    before.zip(after).map_or(0.0, |(b, a)| (a - b).max(0.0))
+/// Vatios que oscila la potencia por minuto tras el último calentamiento. El tambor de una lavadora
+/// gira, para y cambia de sentido; un lavavajillas apenas se mueve.
+pub fn motion(samples: &[Sample], c: &Cycle) -> f64 {
+    // Tras un uso corto, lo que oscila es otro aparato.
+    if c.heats.iter().all(|h| h.long() < LONG_HEAT) {
+        return 0.0;
+    }
+    let from = c.heat_end() + TimeDelta::minutes(1);
+    let s = between(samples, from, from + TimeDelta::minutes(30));
+    let (Some(a), Some(b)) = (s.first(), s.last()) else { return 0.0 };
+    // Con muy pocos minutos no se puede medir un ritmo.
+    let minutes = ((b.at - a.at).as_seconds_f64() / 60.0).max(5.0);
+    swings(s).map(|(_, d)| d.abs()).sum::<f64>() / minutes
+}
+
+fn between(samples: &[Sample], from: DateTime<Utc>, to: DateTime<Utc>) -> &[Sample] {
+    let at = |t| samples.partition_point(|s| s.at < t);
+    &samples[at(from)..at(to).max(at(from))]
+}
+
+/// Cambios del tamaño de los de un motor, con su signo.
+fn swings(s: &[Sample]) -> impl Iterator<Item = (DateTime<Utc>, f64)> {
+    s.windows(2).map(|w| (w[1].at, w[1].watts - w[0].watts)).filter(|(_, d)| SWING.contains(&d.abs()))
+}
+
+/// Lo que sigue funcionando el motor después de calentar, hasta el final del centrifugado.
+/// Solo tiene sentido si el aparato parece una lavadora.
+pub fn motor(samples: &[Sample], from: DateTime<Utc>) -> Option<Heat> {
+    let s = between(samples, from + TimeDelta::seconds(30), from + MAX_MOTOR);
+    let moves: Vec<_> = swings(s).collect();
+    // Momentos en los que la potencia ha cambiado de sentido varias veces en los últimos minutos.
+    let mut last = None;
+    for (i, m) in moves.iter().enumerate() {
+        let recent = &moves[moves.partition_point(|x| x.0 <= m.0 - RHYTHM)..=i];
+        if recent.windows(2).filter(|w| w[0].1 * w[1].1 < 0.0).count() < TURNS {
+            continue;
+        }
+        if m.0 - last.unwrap_or(from + RHYTHM) > PAUSE {
+            break;
+        }
+        last = Some(m.0);
+    }
+    let last = last?;
+    // Termina con la caída del centrifugado, si se ve.
+    let to = moves
+        .iter()
+        .rev()
+        .find(|(at, d)| *at <= last + RHYTHM && *at > last - RHYTHM && *d <= -SPIN_DROP)
+        .map_or(last, |m| m.0);
+    let mut watts: Vec<f64> = between(samples, from, to).iter().map(|s| s.watts).collect();
+    watts.sort_by(f64::total_cmp);
+    // Lo que sobresale del nivel más bajo: el resto es de otros aparatos.
+    let low = *watts.get(watts.len() / 10)?;
+    let mean = watts.iter().sum::<f64>() / watts.len() as f64;
+    Some(Heat { from, to, watts: mean - low, open: false, cut: false })
+}
+
+/// Usos largos de poca potencia, como una secadora con bomba de calor. Solo para una pinza de
+/// aparatos: en el total de la casa se confundirían con cualquier cosa.
+pub fn quiet_runs(samples: &[Sample], heats: &[Heat]) -> Vec<Cycle> {
+    let on = |at: DateTime<Utc>| heats.iter().filter(move |h| h.from <= at && at < h.to);
+    let rest: Vec<f64> = samples.iter().map(|s| s.watts - on(s.at).map(|h| h.watts).sum::<f64>()).collect();
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for i in 0..rest.len() {
+        // La mediana quita los golpes sueltos del tambor al terminar.
+        let mut near = rest[i.saturating_sub(3)..(i + 4).min(rest.len())].to_vec();
+        near.sort_by(f64::total_cmp);
+        if near[near.len() / 2] < QUIET_WATTS {
+            continue;
+        }
+        match runs.last_mut() {
+            Some(r) if samples[i].at - samples[r.1].at <= QUIET_GAP => r.1 = i,
+            _ => runs.push((i, i)),
+        }
+    }
+    runs.into_iter()
+        .filter(|&(a, b)| samples[b].at - samples[a].at >= QUIET_LONG)
+        // Un aparato potente cuyo consumo cambia poco a poco deja un resto que no es otro aparato.
+        .filter(|&(a, b)| (a..=b).filter(|&i| on(samples[i].at).next().is_some()).count() * 2 < b - a)
+        .map(|(a, b)| Cycle {
+            heats: vec![Heat {
+                from: samples[a].at,
+                to: samples[b].at,
+                watts: rest[a..=b].iter().sum::<f64>() / (b - a + 1) as f64,
+                open: b + 4 >= samples.len(),
+                cut: samples[a..=b].windows(2).any(|w| w[1].at - w[0].at > HOLE),
+            }],
+            motor: None,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -258,6 +395,18 @@ pub mod tests {
             .collect()
     }
 
+    fn found(s: &[Sample]) -> Vec<Cycle> {
+        cycles(heats(s), s)
+    }
+
+    /// Una lavadora: calienta 13 minutos, mueve el tambor 24, centrifuga 6 y para.
+    fn wash(start: i64, base: f64) -> Vec<(i64, f64)> {
+        let mut v = vec![(start, base + 2000.0)];
+        v.extend((0..72).map(|i| (start + 780 + i * 20, base + if i % 2 == 0 { 40.0 } else { 170.0 })));
+        v.extend([(start + 2220, base + 180.0), (start + 2400, base + 290.0), (start + 2580, base)]);
+        v
+    }
+
     fn spans(h: &[Heat]) -> Vec<(i64, i64, f64)> {
         h.iter().map(|h| ((h.from - t(0)).num_seconds(), (h.to - t(0)).num_seconds(), h.watts)).collect()
     }
@@ -273,7 +422,7 @@ pub mod tests {
         // +2000, +1000, −2000, −1000.
         let s = trace(&[(0, 100.0), (600, 2100.0), (900, 3100.0), (1200, 1100.0), (1500, 100.0)], 2000);
         assert_eq!(spans(&heats(&s)), [(600, 1200, 2000.0), (900, 1500, 1000.0)]);
-        assert_eq!(cycles(heats(&s)).len(), 2);
+        assert_eq!(found(&s).len(), 2);
     }
 
     #[test]
@@ -286,7 +435,7 @@ pub mod tests {
     fn lowering_the_hob_splits_the_heat_but_not_the_cycle() {
         let s = trace(&[(0, 100.0), (600, 1900.0), (900, 1300.0), (1200, 100.0)], 2000);
         assert_eq!(spans(&heats(&s)), [(600, 900, 1800.0), (900, 1200, 1200.0)]);
-        assert_eq!(cycles(heats(&s)).len(), 1);
+        assert_eq!(found(&s).len(), 1);
     }
 
     #[test]
@@ -296,13 +445,13 @@ pub mod tests {
                 &[(0, 100.0), (600, 2100.0), (1200, 100.0), (second, 2110.0), (second + 400, 100.0)],
                 second + 2000,
             );
-            cycles(heats(&s)).len()
+            found(&s).len()
         };
         assert_eq!(two(1200 + 130 * 60), 1);
         assert_eq!(two(1200 + 200 * 60), 2);
         // Dos hervidores separados una hora no son un ciclo.
         let s = trace(&[(0, 100.0), (600, 2100.0), (750, 100.0), (4000, 2100.0), (4150, 100.0)], 5000);
-        assert_eq!(cycles(heats(&s)).len(), 2);
+        assert_eq!(found(&s).len(), 2);
     }
 
     #[test]
@@ -319,8 +468,95 @@ pub mod tests {
 
     #[test]
     fn a_running_device_stays_open() {
-        let c = cycles(heats(&trace(&[(0, 100.0), (600, 2100.0)], 1000)));
+        let c = found(&trace(&[(0, 100.0), (600, 2100.0)], 1000));
         assert!(c[0].open());
         assert_eq!((c[0].end(), c[0].on().num_seconds()), (t(990), 390));
+    }
+
+    #[test]
+    fn a_wash_ends_when_the_drum_stops() {
+        let mut levels = vec![(0, 260.0)];
+        levels.extend(wash(600, 260.0));
+        let s = trace(&levels, 6000);
+        let c = found(&s);
+        assert_eq!(c.len(), 1);
+        let m = motor(&s, c[0].heat_end()).unwrap();
+        assert_eq!((m.from, m.to), (t(1380), t(3180)), "hasta la caída del centrifugado");
+        assert!((60.0..200.0).contains(&m.watts), "{}", m.watts);
+        assert!(motion(&s, &c[0]) > 150.0);
+        // Un lavavajillas o un horno no dejan motor detrás.
+        let s = trace(&[(0, 260.0), (600, 2260.0), (1380, 280.0), (1500, 260.0)], 6000);
+        assert_eq!(motor(&s, t(1380)), None);
+        assert!(motion(&s, &found(&s)[0]) < 20.0);
+    }
+
+    #[test]
+    fn two_washes_in_a_row_are_two_cycles() {
+        let mut levels = vec![(0, 260.0)];
+        levels.extend(wash(600, 260.0));
+        levels.extend(wash(3900, 500.0));
+        assert_eq!(found(&trace(&levels, 8000)).len(), 2);
+    }
+
+    #[test]
+    fn a_hair_dryer_on_top_of_a_washer() {
+        // Se encienden en la misma lectura; el secador dura tres minutos.
+        let s = trace(&[(0, 500.0), (600, 3450.0), (760, 2590.0), (1400, 520.0)], 2000);
+        let h = heats(&s);
+        assert_eq!(spans(&h).iter().map(|h| (h.0, h.1)).collect::<Vec<_>>(), [(600, 1400), (601, 760)]);
+        assert!((h[0].watts - 2080.0).abs() < 30.0 && (h[1].watts - 860.0).abs() < 1.0);
+        assert_eq!(found(&s).len(), 2);
+    }
+
+    #[test]
+    fn a_heat_pump_dryer_next_to_a_microwave() {
+        let s = trace(
+            &[
+                (0, 0.0),
+                (600, 140.0),
+                (660, 340.0),
+                (1800, 420.0),
+                (2400, 1540.0),
+                (2520, 420.0),
+                (4200, 0.0),
+                // Giros sueltos para no arrugar la ropa.
+                (4300, 120.0),
+                (4310, 0.0),
+                (4400, 90.0),
+                (4410, 0.0),
+            ],
+            6000,
+        );
+        let h = heats(&s);
+        assert_eq!(spans(&h), [(2400, 2520, 1120.0)], "solo el microondas");
+        let runs = quiet_runs(&s, &h);
+        assert_eq!(runs.len(), 1);
+        let dryer = &runs[0].heats[0];
+        assert!(
+            (dryer.from - t(600)).num_seconds().abs() <= 30 && (dryer.to - t(4200)).num_seconds().abs() <= 30
+        );
+        assert!((350.0..420.0).contains(&dryer.watts) && !dryer.open, "{dryer:?}");
+        // Otra secadora cinco minutos después, con giros sueltos de por medio.
+        let s = trace(
+            &[
+                (0, 0.0),
+                (600, 200.0),
+                (660, 400.0),
+                (3000, 0.0),
+                (3060, 120.0),
+                (3070, 0.0),
+                (3300, 200.0),
+                (3360, 400.0),
+            ],
+            5000,
+        );
+        let ends: Vec<_> = quiet_runs(&s, &heats(&s)).iter().map(|c| c.open()).collect();
+        assert_eq!(ends, [false, true]);
+        // Igual si arranca de golpe.
+        let s = trace(&[(0, 0.0), (600, 1900.0), (3000, 0.0), (3300, 1900.0)], 5000);
+        assert_eq!((found(&s).len(), quiet_runs(&s, &heats(&s)).len()), (2, 0));
+        // Un horno que gasta algo más con el tiempo no es otro aparato.
+        let s = trace(&[(0, 0.0), (600, 2000.0), (1200, 2100.0), (3000, 0.0)], 4000);
+        assert!(quiet_runs(&s, &heats(&s)).is_empty());
     }
 }

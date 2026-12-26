@@ -1616,6 +1616,32 @@ async fn past_prices_are_downloaded_once_when_opened(db: PgPool) {
         (&json!(0.1), &json!(0.123))
     );
     assert_eq!(count(), 31);
+    // Junto al precio, lo que gastó esta casa en cada hora o día. Lo de otra cuenta no sale.
+    let me: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE email = 'a@example.com'")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    let other = user(&db, "b@example.com").await;
+    let morning: chrono::DateTime<Utc> = "2025-10-26T08:00:00Z".parse().unwrap();
+    for (who, wh) in [(me, 750.0), (other, 9000.0)] {
+        sqlx::query(
+            "INSERT INTO energy_hourly (user_id, hour, wh, zone, tax_factor, estimated)
+             VALUES ($1, $2, $3, 'ES-PCB', 1.2, false)",
+        )
+        .bind(who)
+        .bind(morning)
+        .bind(wh)
+        .execute(&db)
+        .await
+        .unwrap();
+    }
+    let r = get("view=day&date=2025-10-26").await.body;
+    let used: Vec<&Value> =
+        r["days"][0]["prices"].as_array().unwrap().iter().filter(|p| !p["kwh"].is_null()).collect();
+    assert_eq!(used.len(), 1);
+    assert_eq!((&used[0]["kwh"], &used[0]["starts_at"]), (&json!(0.75), &json!("2025-10-26T08:00:00Z")));
+    let r = get("view=week&date=2025-10-26").await.body;
+    assert_eq!(r["days"][6]["prices"][10]["kwh"], 0.75);
     // El que falla se reintenta, pero no sin fin.
     for _ in 0..5 {
         get("view=day&date=2025-10-10").await;
@@ -1631,4 +1657,67 @@ async fn past_prices_are_downloaded_once_when_opened(db: PgPool) {
     let tomorrow = ZONES[0].today(Utc::now()) + chrono::Days::new(1);
     let r = get(&format!("view=day&date={tomorrow}")).await.body;
     assert_eq!((&r["days"], &r["missing"], count()), (&json!([]), &json!(0), before));
+}
+
+/// Lavadora con secador de pelo encima, y secadora con bomba de calor en su pinza.
+#[sqlx::test]
+async fn a_wash_is_followed_until_the_drum_stops(db: PgPool) {
+    let (tg, s, _app, u, main, _) = assistant_home(&db).await;
+    sqlx::query("UPDATE users SET assistant_appliances = '{washer,dishwasher,hob,hair_dryer}' WHERE id = $1")
+        .bind(u)
+        .execute(&db)
+        .await
+        .unwrap();
+    let clamp: Uuid = sqlx::query_scalar(
+        "INSERT INTO devices (user_id, shelly_id, channel, name, role, appliances)
+         VALUES ($1, 'x', 1, 'Lavadero', 'sub', '{dryer,microwave,oven}') RETURNING id",
+    )
+    .bind(u)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let start = at(20, 9, 0, 0);
+    // Calienta de 10:10 a 10:23, mueve el tambor hasta 10:47, centrifuga y para a las 10:53.
+    let mut house = vec![(0, 260.0), (600, 3120.0), (770, 2260.0)];
+    house.extend((0..72).map(|i| (1380 + i * 20, if i % 2 == 0 { 300.0 } else { 430.0 })));
+    house.extend([(2820, 440.0), (3000, 550.0), (3180, 260.0)]);
+    // La pinza general también mide la secadora.
+    let dryer = |t: i64| if (1200..6000).contains(&t) { 400.0 } else { 0.0 };
+    let level = |t: i64| house.iter().rev().find(|l| l.0 <= t).unwrap().1;
+    let total: Vec<(i64, f64)> = (0..900).map(|i| (i * 10, level(i * 10) + dryer(i * 10))).collect();
+    let step = async |from: i64, to: i64| {
+        let cut = |l: &[(i64, f64)]| -> Vec<(i64, f64)> {
+            l.iter().filter(|x| (from..to).contains(&x.0)).map(|x| (x.0 - from, x.1)).collect()
+        };
+        let base = start + TimeDelta::seconds(from);
+        fine(&db, main, base, &cut(&total), to - from - 10).await;
+        let low: Vec<_> = (0..900).map(|i| (i * 10, dryer(i * 10))).collect();
+        fine(&db, clamp, base, &cut(&low), to - from - 10).await;
+        let now = start + TimeDelta::seconds(to);
+        assistant::detect(&s, now).await.unwrap();
+        assistant::ask(&s, now).await.unwrap();
+        assistant::recent(&db, u, start).await.unwrap()
+    };
+    let get = |rows: &[assistant::Activation], kind: &str| {
+        rows.iter().find(|a| a.best().is_some_and(|b| b.0 == kind)).cloned()
+    };
+
+    // 25 minutos después de calentar, con el tambor en marcha, no se pregunta.
+    let rows = step(0, 2900).await;
+    let washer = get(&rows, "washer").expect("lavadora");
+    assert!(washer.running, "{washer:?}");
+    assert!(sent(&tg).await.is_empty());
+
+    let rows = step(2900, 9000).await;
+    let washer = get(&rows, "washer").unwrap();
+    assert_eq!((washer.started_at, washer.ended_at), (at(20, 9, 10, 0), at(20, 9, 53, 0)));
+    assert!(!washer.running && washer.heats.iter().any(|h| h.motor));
+    let hair = get(&rows, "hair_dryer").expect("secador de pelo");
+    assert_eq!((hair.ended_at, hair.meter), (at(20, 9, 12, 50), None));
+    let dryer = get(&rows, "dryer").expect("secadora");
+    assert_eq!((dryer.meter.as_deref(), dryer.running), (Some("Lavadero"), false));
+    assert!((dryer.wh - 530.0).abs() < 20.0, "{}", dryer.wh);
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    let q = sent(&tg).await;
+    assert_eq!(q.len(), 1);
 }

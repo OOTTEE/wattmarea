@@ -17,7 +17,7 @@ use crate::{
     prices::{Zone, day_bounds},
 };
 use classify::{Features, LIKELY, SURE, UNKNOWN};
-use detect::{Cycle, Sample};
+use detect::{Cycle, Heat, Sample};
 
 /// Lecturas que se revisan en cada pasada.
 const WINDOW: TimeDelta = TimeDelta::hours(24);
@@ -27,6 +27,10 @@ const FIRST_WINDOW: TimeDelta = TimeDelta::days(14);
 const EDGE: TimeDelta = TimeDelta::hours(3);
 /// Tiempo sin gastar para dar un uso por terminado. Si vuelve a calentar, se añade al mismo.
 const QUIET: TimeDelta = TimeDelta::minutes(20);
+/// Con el final del centrifugado a la vista basta con menos.
+const QUIET_MOTOR: TimeDelta = TimeDelta::minutes(10);
+/// Desde aquí, un solo calentamiento puede ser la primera mitad de un lavavajillas.
+const HALF_DISHWASHER: f64 = 0.3;
 /// Menos que esto no merece una línea.
 const MIN_WH: f64 = 15.0;
 /// Una lectura que falta en una pinza se sustituye por la anterior durante este tiempo.
@@ -46,6 +50,9 @@ pub struct Span {
     pub from: DateTime<Utc>,
     pub to: DateTime<Utc>,
     pub watts: f64,
+    /// Motor después de calentar, no un calentamiento.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub motor: bool,
 }
 
 pub type Guesses = Vec<(String, f64)>;
@@ -81,6 +88,7 @@ pub fn name(kind: &str) -> &'static str {
         "oven" => "Horno",
         "hob" => "Vitro o inducción",
         "microwave" => "Microondas",
+        "hair_dryer" => "Secador de pelo",
         "water_heater" => "Termo",
         "air" => "Aire o calefacción",
         _ => "Otro",
@@ -200,6 +208,18 @@ pub async fn detect(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Tiempo sin gastar hasta dar un uso por terminado.
+fn patience(c: &Cycle, guesses: &Guesses) -> TimeDelta {
+    let half = c.heats.len() == 1 && guesses.iter().any(|g| g.0 == "dishwasher" && g.1 >= HALF_DISHWASHER);
+    if c.motor.is_some() {
+        QUIET_MOTOR
+    } else if half {
+        detect::HEAT_GAP
+    } else {
+        QUIET
+    }
+}
+
 async fn examples(db: &PgPool, user: Uuid) -> anyhow::Result<Vec<(String, Features)>> {
     // Los más recientes: un aparato nuevo sustituye al anterior.
     let rows: Vec<(String, Vec<f64>)> = sqlx::query_as(
@@ -224,16 +244,25 @@ async fn detect_user(db: &PgPool, user: Uuid, owned: &[String], now: DateTime<Ut
     let examples = examples(db, user).await?;
     for sig in signals(db, user, owned, from).await? {
         let Some(last) = sig.samples.last().map(|x| x.at) else { continue };
-        let found: Vec<Cycle> = detect::cycles(detect::heats(&sig.samples))
+        let heats = detect::heats(&sig.samples);
+        // En una pinza de aparatos, lo que gasta poco también es uno de ellos.
+        let quiet = if sig.device.is_some() { detect::quiet_runs(&sig.samples, &heats) } else { Vec::new() };
+        let mut found: Vec<Cycle> = detect::cycles(heats, &sig.samples)
             .into_iter()
+            .chain(quiet)
             .filter(|c| c.start() >= trusted && c.wh() >= MIN_WH)
             .collect();
         let mut tx = db.begin().await?;
-        for c in &found {
-            let x = classify::features(c, detect::after_peak(&sig.samples, c));
+        for c in &mut found {
+            let x = classify::features(c, detect::motion(&sig.samples, c));
             let guesses = classify::classify(&x, &sig.candidates, &examples, c.cut());
+            if guesses[0].0 == "washer" && !c.open() {
+                c.motor = detect::motor(&sig.samples, c.heat_end());
+            }
+            let span = |h: &Heat, motor| Span { from: h.from, to: h.to, watts: h.watts, motor };
             let heats: Vec<Span> =
-                c.heats.iter().map(|h| Span { from: h.from, to: h.to, watts: h.watts }).collect();
+                c.heats.iter().map(|h| span(h, false)).chain(c.motor.iter().map(|m| span(m, true))).collect();
+            let wh: f64 = heats.iter().map(|h| h.watts * (h.to - h.from).as_seconds_f64() / 3600.0).sum();
             sqlx::query(
                 "INSERT INTO activations
                      (user_id, device_id, started_at, ended_at, running, cut, wh, heats, features, guesses)
@@ -248,9 +277,9 @@ async fn detect_user(db: &PgPool, user: Uuid, owned: &[String], now: DateTime<Ut
             .bind(sig.device)
             .bind(c.start())
             .bind(c.end())
-            .bind(c.open() || last - c.end() < QUIET)
+            .bind(c.open() || last - c.end() < patience(c, &guesses))
             .bind(c.cut())
-            .bind(c.wh())
+            .bind(wh)
             .bind(Json(heats))
             .bind(x.to_vec())
             .bind(Json(guesses))
@@ -426,18 +455,25 @@ pub async fn ask(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
 
 /// «2 veces, 15 min en total, a unos 2.050 W»
 pub fn describe(a: &Activation) -> String {
-    let secs: i64 = a.heats.iter().map(|h| (h.to - h.from).num_seconds()).sum();
-    let watts = a.wh * 3600.0 / secs.max(1) as f64;
-    let long = match (secs + 30) / 60 {
+    let secs = |h: &Span| (h.to - h.from).num_seconds();
+    let heats: Vec<&Span> = a.heats.iter().filter(|h| !h.motor).collect();
+    let total: i64 = heats.iter().map(|h| secs(h)).sum();
+    let watts = heats.iter().map(|h| h.watts * secs(h) as f64).sum::<f64>() / total.max(1) as f64;
+    let minutes = |secs: i64| match (secs + 30) / 60 {
         0 => "menos de 1 min".to_owned(),
         m if m < 60 => format!("{m} min"),
         m => format!("{} h {} min", m / 60, m % 60),
     };
+    let long = minutes(total);
     // Redondeo a 50 W: más detalle no ayuda a recordar qué era.
     let watts = (watts / 50.0).round() * 50.0;
-    match a.heats.len() {
+    let text = match heats.len() {
         1 => format!("{long} a unos {watts:.0} W"),
         n => format!("{n} veces, {long} en total, a unos {watts:.0} W"),
+    };
+    match a.heats.iter().find(|h| h.motor) {
+        Some(m) => format!("{text}, y {} más de motor", minutes(secs(m))),
+        None => text,
     }
 }
 

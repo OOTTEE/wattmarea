@@ -155,8 +155,19 @@ pub async fn test_meter(
     Ok(Json(r.read(&s, user.id).await?.readings))
 }
 
-const APPLIANCES: &[&str] =
-    &["washer", "dryer", "dishwasher", "oven", "hob", "microwave", "fridge", "water_heater", "air", "other"];
+const APPLIANCES: &[&str] = &[
+    "washer",
+    "dryer",
+    "dishwasher",
+    "oven",
+    "hob",
+    "microwave",
+    "hair_dryer",
+    "fridge",
+    "water_heater",
+    "air",
+    "other",
+];
 
 #[derive(Deserialize)]
 pub struct MeterSettings {

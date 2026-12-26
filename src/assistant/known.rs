@@ -54,7 +54,7 @@ pub fn split_hours(spans: &[Span]) -> Vec<Span> {
         let mut from = s.from;
         while from < s.to {
             let to = (hour(from) + TimeDelta::hours(1)).min(s.to);
-            out.push(Span { from, to, watts: s.watts });
+            out.push(Span { from, to, watts: s.watts, motor: false });
             from = to;
         }
     }
@@ -69,7 +69,7 @@ fn flatten(spans: &[Span], from: DateTime<Utc>, to: DateTime<Utc>) -> Vec<Span> 
     cuts.windows(2)
         .filter_map(|w| {
             let watts: f64 = spans.iter().filter(|s| s.from < w[1] && s.to > w[0]).map(|s| s.watts).sum();
-            (watts > 0.0).then_some(Span { from: w[0], to: w[1], watts })
+            (watts > 0.0).then_some(Span { from: w[0], to: w[1], watts, motor: false })
         })
         .collect()
 }
@@ -147,7 +147,7 @@ mod tests {
     use super::*;
 
     fn span(from: i64, to: i64, watts: f64) -> Span {
-        Span { from: t(from), to: t(to), watts }
+        Span { from: t(from), to: t(to), watts, motor: false }
     }
 
     #[test]

@@ -4,14 +4,14 @@ use axum::{
     Json,
     extract::{Query, State},
 };
-use chrono::{Datelike, Days, Months, NaiveDate, Utc};
+use chrono::{Datelike, Days, DurationRound, Months, NaiveDate, TimeDelta, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::User;
 use crate::{
-    AppState,
+    AppState, energy,
     error::{AppError, AppResult},
     prices::{FIRST_DAY, PricePoint, bands, bands_of, day_bounds, final_kwh},
 };
@@ -134,9 +134,29 @@ pub async fn history(
         absent = missing(&days);
     }
 
+    // Lo que ha gastado la casa, para verlo junto al precio. De lo futuro no hay nada.
+    let (a, b) = (day_bounds(from, zone.tz).0, day_bounds(to, zone.tz).0);
+    let mut by_hour = BTreeMap::new();
+    let mut by_day = BTreeMap::new();
+    if q.view == Span::Month {
+        by_day
+            .extend(energy::days(&s.db, user.id, zone, from, to).await?.into_iter().map(|(d, t)| (d, t.kwh)));
+    } else {
+        by_hour
+            .extend(energy::hours(&s.db, user.id, a, b).await?.into_iter().map(|h| (h.hour, h.wh / 1000.0)));
+    }
+    let priced = |day: &[PricePoint], factor| {
+        let mut rows = list(day, factor);
+        for (row, p) in rows.iter_mut().zip(day) {
+            let hour = p.starts_at.duration_trunc(TimeDelta::hours(1)).unwrap_or(p.starts_at);
+            row["kwh"] = json!(by_hour.get(&hour));
+        }
+        rows
+    };
+
     let factor = user.factor();
     let means: Vec<Decimal> = days.values().map(|d| mean(d)).collect();
-    let list: Vec<Value> = days
+    let rows: Vec<Value> = days
         .iter()
         .zip(means.iter().zip(bands_of(&means)))
         .map(|((date, day), (mean, band))| {
@@ -149,7 +169,8 @@ pub async fn history(
                 "max": both(values().max().unwrap_or_default()),
                 // Comparado con los demás días del periodo.
                 "band": band,
-                "prices": if q.view == Span::Month { Vec::new() } else { list(day, factor) },
+                "kwh": by_day.get(date),
+                "prices": if q.view == Span::Month { Vec::new() } else { priced(day, factor) },
             })
         })
         .collect();
@@ -160,6 +181,6 @@ pub async fn history(
         "first": FIRST_DAY,
         "timezone": zone.tz.name(),
         "missing": absent.len(),
-        "days": list,
+        "days": rows,
     })))
 }

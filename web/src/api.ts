@@ -63,7 +63,16 @@ export interface PriceHistory {
   timezone: string;
   /** Días que no se han podido descargar. */
   missing: number;
-  days: { date: string; mean: Both; min: Both; max: Both; band: Band; prices: DayPrice[] }[];
+  /** `kwh`: lo que ha gastado la casa, en el día (solo en el mes) o en esa hora. */
+  days: {
+    date: string;
+    mean: Both;
+    min: Both;
+    max: Both;
+    band: Band;
+    kwh: number | null;
+    prices: (DayPrice & { kwh: number | null })[];
+  }[];
 }
 export interface Total {
   kwh: number;
@@ -176,6 +185,7 @@ export const APPLIANCES = {
   oven: "Horno",
   hob: "Vitro o inducción",
   microwave: "Microondas",
+  hair_dryer: "Secador de pelo",
   fridge: "Nevera",
   water_heater: "Termo",
   air: "Aire o calefacción",
@@ -217,7 +227,8 @@ export interface Activation {
   running: boolean;
   cut: boolean;
   wh: number;
-  heats: { from: string; to: string; watts: number }[];
+  /** `motor`: lo que siguió en marcha después de calentar. */
+  heats: { from: string; to: string; watts: number; motor?: boolean }[];
   /** De más a menos probable. Suman 1 con «unknown». */
   guesses: [Appliance | "unknown", number][];
   /** Lo que ha dicho una persona. */
