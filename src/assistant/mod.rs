@@ -1,0 +1,583 @@
+//! Reconoce aparatos por la forma de su consumo y aprende de las respuestas.
+
+pub mod classify;
+pub mod detect;
+pub mod known;
+
+use std::collections::BTreeMap;
+
+use anyhow::Context;
+use chrono::{DateTime, NaiveTime, TimeDelta, Utc};
+use serde::{Deserialize, Serialize};
+use sqlx::{PgPool, types::Json};
+use uuid::Uuid;
+
+use crate::{
+    AppState,
+    prices::{Zone, day_bounds},
+};
+use classify::{Features, LIKELY, SURE, UNKNOWN};
+use detect::{Cycle, Sample};
+
+/// Lecturas que se revisan en cada pasada.
+const WINDOW: TimeDelta = TimeDelta::hours(24);
+/// La primera vez, todas las que se conservan.
+const FIRST_WINDOW: TimeDelta = TimeDelta::days(14);
+/// Lo que empieza al borde de la ventana puede venir de antes: no se toca. Más que `detect::HEAT_GAP`.
+const EDGE: TimeDelta = TimeDelta::hours(3);
+/// Tiempo sin gastar para dar un uso por terminado. Si vuelve a calentar, se añade al mismo.
+const QUIET: TimeDelta = TimeDelta::minutes(20);
+/// Menos que esto no merece una línea.
+const MIN_WH: f64 = 15.0;
+/// Una lectura que falta en una pinza se sustituye por la anterior durante este tiempo.
+const HOLD: TimeDelta = TimeDelta::minutes(5);
+
+const MAX_QUESTIONS: i64 = 3;
+/// Consumo mínimo para molestar a alguien.
+const ASK_WH: f64 = 100.0;
+const ASK_FROM: NaiveTime = NaiveTime::from_hms_opt(9, 0, 0).unwrap();
+const ASK_UNTIL: NaiveTime = NaiveTime::from_hms_opt(22, 0, 0).unwrap();
+const EXPIRY: TimeDelta = TimeDelta::hours(24);
+/// Lo que se espera el ciclo anunciado con /perfilar.
+const PROFILE: TimeDelta = TimeDelta::hours(6);
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Span {
+    pub from: DateTime<Utc>,
+    pub to: DateTime<Utc>,
+    pub watts: f64,
+}
+
+pub type Guesses = Vec<(String, f64)>;
+
+#[derive(Debug, Clone, sqlx::FromRow, Serialize)]
+pub struct Activation {
+    pub id: Uuid,
+    /// Pinza en la que se ha visto, si no es la general.
+    pub meter: Option<String>,
+    pub started_at: DateTime<Utc>,
+    pub ended_at: DateTime<Utc>,
+    pub running: bool,
+    pub cut: bool,
+    pub wh: f64,
+    pub heats: Json<Vec<Span>>,
+    pub guesses: Json<Guesses>,
+    pub label: Option<String>,
+}
+
+impl Activation {
+    /// El más probable, sin contar «desconocido» si no llega a ser probable.
+    pub fn best(&self) -> Option<(&str, f64)> {
+        self.guesses.first().filter(|g| g.0 != UNKNOWN && g.1 >= LIKELY).map(|g| (g.0.as_str(), g.1))
+    }
+}
+
+/// Nombre en castellano de un aparato.
+pub fn name(kind: &str) -> &'static str {
+    match kind {
+        "washer" => "Lavadora",
+        "dryer" => "Secadora",
+        "dishwasher" => "Lavavajillas",
+        "oven" => "Horno",
+        "hob" => "Vitro o inducción",
+        "microwave" => "Microondas",
+        "water_heater" => "Termo",
+        "air" => "Aire o calefacción",
+        _ => "Otro",
+    }
+}
+
+/// Lo que se puede responder.
+pub fn is_label(kind: &str) -> bool {
+    kind == "other" || classify::kinds().any(|k| k == kind)
+}
+
+/// Potencia de un sitio donde hay varios aparatos por reconocer.
+struct Signal {
+    device: Option<Uuid>,
+    candidates: Vec<&'static str>,
+    samples: Vec<Sample>,
+}
+
+#[derive(sqlx::FromRow)]
+struct Meter {
+    id: Uuid,
+    main: bool,
+    appliances: Vec<String>,
+    created_at: DateTime<Utc>,
+    retired_at: Option<DateTime<Utc>>,
+}
+
+async fn signals(
+    db: &PgPool,
+    user: Uuid,
+    owned: &[String],
+    from: DateTime<Utc>,
+) -> anyhow::Result<Vec<Signal>> {
+    let meters: Vec<Meter> = sqlx::query_as(
+        "-- Los medidores antiguos tienen fecha de alta infinita, que no cabe en DateTime.
+         SELECT id, role = 'main' AS main, appliances, greatest(created_at, $2) AS created_at, retired_at FROM devices
+         WHERE user_id = $1 AND (retired_at IS NULL OR retired_at > $2)",
+    )
+    .bind(user)
+    .bind(from)
+    .fetch_all(db)
+    .await?;
+    let rows: Vec<(DateTime<Utc>, Uuid, f32)> = sqlx::query_as(
+        "SELECT taken_at, device_id, power_w FROM power_fine
+         WHERE device_id = ANY($1) AND taken_at >= $2 ORDER BY taken_at",
+    )
+    .bind(meters.iter().map(|m| m.id).collect::<Vec<_>>())
+    .bind(from)
+    .fetch_all(db)
+    .await?;
+    Ok(split(&meters, owned, &rows))
+}
+
+/// Separa la casa, sin lo que miden otras pinzas, de cada pinza con varios aparatos.
+fn split(meters: &[Meter], owned: &[String], rows: &[(DateTime<Utc>, Uuid, f32)]) -> Vec<Signal> {
+    let live = |m: &Meter, at| m.created_at <= at && m.retired_at.is_none_or(|r| r > at);
+    let now = |m: &&Meter| m.retired_at.is_none();
+    let elsewhere =
+        |kind: &str| meters.iter().filter(now).any(|m| !m.main && m.appliances.iter().any(|a| a == kind));
+    let mut house = Signal {
+        device: None,
+        candidates: classify::kinds()
+            .filter(|k| !elsewhere(k) && (owned.is_empty() || owned.iter().any(|o| o == k)))
+            .collect(),
+        samples: Vec::new(),
+    };
+    // Con un solo aparato no hay nada que adivinar: ya se ve por separado.
+    let mut groups: Vec<Signal> = meters
+        .iter()
+        .filter(|m| !m.main && m.appliances.len() > 1)
+        .map(|m| Signal {
+            device: Some(m.id),
+            candidates: classify::kinds().filter(|k| m.appliances.iter().any(|a| a == k)).collect(),
+            samples: Vec::new(),
+        })
+        .collect();
+
+    let mut last: BTreeMap<Uuid, (DateTime<Utc>, f64)> = BTreeMap::new();
+    for chunk in rows.chunk_by(|a, b| a.0 == b.0) {
+        let at = chunk[0].0;
+        for (_, id, w) in chunk {
+            // Negativa: una pinza al revés. No resta consumo a la casa.
+            last.insert(*id, (at, f64::from(*w).max(0.0)));
+            if let Some(g) = groups.iter_mut().find(|g| g.device == Some(*id)) {
+                g.samples.push(Sample { at, watts: f64::from(*w).max(0.0) });
+            }
+        }
+        // Todas las que suman deben haber respondido; si no, el total parecería bajar.
+        if meters.iter().any(|m| m.main && live(m, at) && last.get(&m.id).is_none_or(|l| l.0 != at)) {
+            continue;
+        }
+        let mut watts = 0.0;
+        for m in meters.iter().filter(|m| live(m, at)) {
+            if let Some((_, w)) = last.get(&m.id).filter(|l| at - l.0 <= HOLD) {
+                watts += if m.main { *w } else { -w };
+            }
+        }
+        if meters.iter().any(|m| m.main && live(m, at)) {
+            house.samples.push(Sample { at, watts: watts.max(0.0) });
+        }
+    }
+    groups.push(house);
+    groups
+}
+
+/// Busca usos nuevos y actualiza los recientes, en las cuentas con el asistente activado.
+pub async fn detect(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
+    let users: Vec<(Uuid, Vec<String>)> =
+        sqlx::query_as("SELECT id, assistant_appliances FROM users WHERE assistant_enabled")
+            .fetch_all(&s.db)
+            .await?;
+    for (user, owned) in users {
+        if let Err(e) = detect_user(&s.db, user, &owned, now).await {
+            tracing::error!(%user, error = format!("{e:#}"), "no se han podido buscar aparatos");
+        }
+    }
+    Ok(())
+}
+
+async fn examples(db: &PgPool, user: Uuid) -> anyhow::Result<Vec<(String, Features)>> {
+    // Los más recientes: un aparato nuevo sustituye al anterior.
+    let rows: Vec<(String, Vec<f64>)> = sqlx::query_as(
+        "SELECT label, features FROM (
+             SELECT label, features, row_number() OVER (PARTITION BY label ORDER BY started_at DESC) AS n
+             FROM activations WHERE user_id = $1 AND label IS NOT NULL AND label <> 'other' AND NOT cut
+         ) t WHERE n <= 20",
+    )
+    .bind(user)
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().filter_map(|(l, f)| Some((l, f.try_into().ok()?))).collect())
+}
+
+async fn detect_user(db: &PgPool, user: Uuid, owned: &[String], now: DateTime<Utc>) -> anyhow::Result<()> {
+    let known: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM activations WHERE user_id = $1)")
+        .bind(user)
+        .fetch_one(db)
+        .await?;
+    let from = now - if known { WINDOW } else { FIRST_WINDOW };
+    let trusted = if known { from + EDGE } else { from };
+    let examples = examples(db, user).await?;
+    for sig in signals(db, user, owned, from).await? {
+        let Some(last) = sig.samples.last().map(|x| x.at) else { continue };
+        let found: Vec<Cycle> = detect::cycles(detect::heats(&sig.samples))
+            .into_iter()
+            .filter(|c| c.start() >= trusted && c.wh() >= MIN_WH)
+            .collect();
+        let mut tx = db.begin().await?;
+        for c in &found {
+            let x = classify::features(c, detect::after_peak(&sig.samples, c));
+            let guesses = classify::classify(&x, &sig.candidates, &examples, c.cut());
+            let heats: Vec<Span> =
+                c.heats.iter().map(|h| Span { from: h.from, to: h.to, watts: h.watts }).collect();
+            sqlx::query(
+                "INSERT INTO activations
+                     (user_id, device_id, started_at, ended_at, running, cut, wh, heats, features, guesses)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                 ON CONFLICT (user_id, device_id, started_at) DO UPDATE SET
+                     ended_at = excluded.ended_at, running = excluded.running, cut = excluded.cut,
+                     wh = excluded.wh, heats = excluded.heats, features = excluded.features,
+                     guesses = CASE WHEN activations.label IS NULL THEN excluded.guesses
+                                    ELSE activations.guesses END",
+            )
+            .bind(user)
+            .bind(sig.device)
+            .bind(c.start())
+            .bind(c.end())
+            .bind(c.open() || last - c.end() < QUIET)
+            .bind(c.cut())
+            .bind(c.wh())
+            .bind(Json(heats))
+            .bind(x.to_vec())
+            .bind(Json(guesses))
+            .execute(&mut *tx)
+            .await?;
+        }
+        // Con más lecturas, un tramo suelto puede resultar parte de otro. Lo respondido no se borra.
+        sqlx::query(
+            "DELETE FROM activations a WHERE user_id = $1 AND device_id IS NOT DISTINCT FROM $2
+               AND started_at >= greatest($3, $4) AND label IS NULL AND started_at <> ALL($5)
+               AND NOT EXISTS (SELECT 1 FROM assistant_questions q WHERE q.activation_id = a.id)",
+        )
+        .bind(user)
+        .bind(sig.device)
+        .bind(trusted)
+        // Las lecturas pueden empezar después que la ventana.
+        .bind(sig.samples[0].at)
+        .bind(found.iter().map(Cycle::start).collect::<Vec<_>>())
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+    }
+    learn_announced(db, user, now).await
+}
+
+/// Aplica /perfilar al primer uso que termina después del aviso.
+async fn learn_announced(db: &PgPool, user: Uuid, now: DateTime<Utc>) -> anyhow::Result<()> {
+    let mut tx = db.begin().await?;
+    let announced: Option<(String, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT profile_kind, profile_at FROM users
+         WHERE id = $1 AND profile_kind IS NOT NULL AND profile_at IS NOT NULL FOR UPDATE",
+    )
+    .bind(user)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((kind, since)) = announced else { return Ok(()) };
+    let done = sqlx::query(
+        "UPDATE activations SET label = $2 WHERE id = (
+             SELECT a.id FROM activations a LEFT JOIN devices d ON d.id = a.device_id
+             WHERE a.user_id = $1 AND a.label IS NULL AND NOT a.running AND a.started_at >= $3
+               -- Solo donde está ese aparato: su pinza o, si ninguna lo tiene, el resto de la casa.
+               AND CASE WHEN EXISTS (SELECT 1 FROM devices m WHERE m.user_id = $1 AND m.role = 'sub'
+                                     AND m.retired_at IS NULL AND $2 = ANY(m.appliances))
+                        THEN $2 = ANY(d.appliances) ELSE a.device_id IS NULL END
+               -- Un hervidor de por medio no debe servir de ejemplo de lavadora.
+               AND ($2 = 'microwave' OR a.wh >= $4)
+             ORDER BY a.started_at LIMIT 1)",
+    )
+    .bind(user)
+    .bind(&kind)
+    .bind(since - TimeDelta::minutes(5))
+    .bind(ASK_WH)
+    .execute(&mut *tx)
+    .await?;
+    if done.rows_affected() > 0 || now - since > PROFILE {
+        sqlx::query("UPDATE users SET profile_kind = NULL, profile_at = NULL WHERE id = $1")
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Usos recientes, del último al primero.
+pub async fn recent(db: &PgPool, user: Uuid, from: DateTime<Utc>) -> sqlx::Result<Vec<Activation>> {
+    sqlx::query_as(
+        "SELECT a.id, d.name AS meter, started_at, ended_at, running, cut, wh, heats, guesses, label
+         FROM activations a LEFT JOIN devices d ON d.id = a.device_id
+         WHERE a.user_id = $1 AND started_at >= $2 ORDER BY started_at DESC LIMIT 200",
+    )
+    .bind(user)
+    .bind(from)
+    .fetch_all(db)
+    .await
+}
+
+/// Aciertos por aparato en lo que ya tiene respuesta: (aparato, acertados, respondidos).
+pub async fn hits(db: &PgPool, user: Uuid) -> sqlx::Result<Vec<(String, i64, i64)>> {
+    sqlx::query_as(
+        "SELECT label, count(*) FILTER (WHERE guesses->0->>0 = label), count(*)
+         FROM activations WHERE user_id = $1 AND label IS NOT NULL AND label <> 'other'
+         GROUP BY label ORDER BY count(*) DESC, label",
+    )
+    .bind(user)
+    .fetch_all(db)
+    .await
+}
+
+/// Guarda lo que dice una persona. `None` quita la respuesta anterior.
+pub async fn set_label(db: &PgPool, user: Uuid, id: Uuid, label: Option<&str>) -> sqlx::Result<bool> {
+    let r = sqlx::query("UPDATE activations SET label = $3 WHERE id = $1 AND user_id = $2")
+        .bind(id)
+        .bind(user)
+        .bind(label)
+        .execute(db)
+        .await?;
+    Ok(r.rows_affected() == 1)
+}
+
+#[derive(sqlx::FromRow)]
+struct Asked {
+    channel: Uuid,
+    address: String,
+    zone: String,
+    user_id: Uuid,
+}
+
+/// Pregunta por Telegram qué era lo que más ha gastado, con límite diario y sin molestar de noche.
+pub async fn ask(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
+    let Some(tg) = &s.notifiers.telegram else { return Ok(()) };
+    let people: Vec<Asked> = sqlx::query_as(
+        "SELECT c.id AS channel, c.address, u.zone, u.id AS user_id
+         FROM users u JOIN notification_channels c ON c.id = u.assistant_channel AND c.user_id = u.id
+         WHERE u.assistant_enabled AND c.kind = 'telegram' AND c.verified_at IS NOT NULL",
+    )
+    .fetch_all(&s.db)
+    .await?;
+    for p in people {
+        let zone = crate::jobs::zone_of(&p.zone);
+        let time = now.with_timezone(&zone.tz).time();
+        if time < ASK_FROM || time >= ASK_UNTIL {
+            continue;
+        }
+        let asked: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM assistant_questions WHERE channel_id = $1 AND asked_at >= $2",
+        )
+        .bind(p.channel)
+        .bind(day_bounds(zone.today(now), zone.tz).0)
+        .fetch_one(&s.db)
+        .await?;
+        if asked >= MAX_QUESTIONS {
+            continue;
+        }
+        let next: Option<Activation> = sqlx::query_as(
+            "SELECT a.id, d.name AS meter, started_at, ended_at, running, cut, wh, heats, guesses, label
+             FROM activations a LEFT JOIN devices d ON d.id = a.device_id
+             WHERE a.user_id = $1 AND a.label IS NULL AND NOT a.running AND a.wh >= $2
+               AND a.ended_at > $3 AND a.ended_at <= $4
+               AND NOT EXISTS (SELECT 1 FROM assistant_questions q WHERE q.activation_id = a.id)
+               -- De lo que ya se asigna solo, uno de cada diez: así también salen los errores seguros.
+               AND (guesses->0->>0 = $5 OR (guesses->0->>1)::float8 < $6 OR abs(hashtext(a.id::text)) % 10 = 0)
+             ORDER BY a.wh DESC LIMIT 1",
+        )
+        .bind(p.user_id)
+        .bind(ASK_WH)
+        .bind(now - EXPIRY)
+        .bind(now)
+        .bind(UNKNOWN)
+        .bind(SURE)
+        .fetch_optional(&s.db)
+        .await?;
+        let Some(a) = next else { continue };
+        // Se anota antes de enviar: un fallo a medias no debe repetir la pregunta sin fin.
+        let new = sqlx::query(
+            "INSERT INTO assistant_questions (activation_id, channel_id, asked_at)
+             VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+        )
+        .bind(a.id)
+        .bind(p.channel)
+        .bind(now)
+        .execute(&s.db)
+        .await?;
+        if new.rows_affected() == 0 {
+            continue;
+        }
+        if let Err(e) = tg.ask(&p.address, &question(&a, zone, now), &buttons(&a)).await {
+            tracing::warn!(error = format!("{e:#}"), "no se pudo preguntar por un aparato");
+        }
+    }
+    Ok(())
+}
+
+/// «2 veces, 15 min en total, a unos 2.050 W»
+pub fn describe(a: &Activation) -> String {
+    let secs: i64 = a.heats.iter().map(|h| (h.to - h.from).num_seconds()).sum();
+    let watts = a.wh * 3600.0 / secs.max(1) as f64;
+    let long = match (secs + 30) / 60 {
+        0 => "menos de 1 min".to_owned(),
+        m if m < 60 => format!("{m} min"),
+        m => format!("{} h {} min", m / 60, m % 60),
+    };
+    // Redondeo a 50 W: más detalle no ayuda a recordar qué era.
+    let watts = (watts / 50.0).round() * 50.0;
+    match a.heats.len() {
+        1 => format!("{long} a unos {watts:.0} W"),
+        n => format!("{n} veces, {long} en total, a unos {watts:.0} W"),
+    }
+}
+
+fn question(a: &Activation, zone: &Zone, now: DateTime<Utc>) -> String {
+    let start = a.started_at.with_timezone(&zone.tz);
+    let when = if start.date_naive() == zone.today(now) { "Hoy" } else { "Ayer" };
+    let place = a.meter.as_ref().map(|m| format!(" en «{m}»")).unwrap_or_default();
+    let guess = a.best().map(|(k, p)| format!("\n\nCreo que era: {} ({:.0} %).", name(k), p * 100.0));
+    format!(
+        "{when} a las {} se encendió algo{place}: {}.{}\n\n¿Qué era?",
+        start.format("%H:%M"),
+        describe(a),
+        guess.unwrap_or_default()
+    )
+}
+
+/// Los tres más probables y las salidas de siempre.
+fn buttons(a: &Activation) -> Vec<(String, String)> {
+    let data = |k: &str| format!("a:{}:{k}", a.id);
+    let mut out: Vec<_> = a
+        .guesses
+        .iter()
+        .filter(|g| g.0 != UNKNOWN)
+        .take(3)
+        .map(|g| (name(&g.0).to_owned(), data(&g.0)))
+        .collect();
+    out.push(("Otro".into(), data("other")));
+    out.push(("No lo sé".into(), data("skip")));
+    out
+}
+
+/// Atiende un botón. Devuelve el texto que sustituye a la pregunta, o `None` si no es para este chat.
+pub async fn press(
+    s: &AppState,
+    chat: &str,
+    data: &str,
+    now: DateTime<Utc>,
+) -> anyhow::Result<Option<String>> {
+    let mut parts = data.split(':');
+    let (what, arg, kind) = (parts.next(), parts.next(), parts.next());
+    match (what, arg, kind) {
+        (Some("a"), Some(id), Some(kind)) if kind == "skip" || is_label(kind) => {
+            let Ok(id) = id.parse::<Uuid>() else { return Ok(None) };
+            let mut tx = s.db.begin().await?;
+            // Solo vale la respuesta del chat al que se preguntó, y una vez.
+            let row: Option<(DateTime<Utc>, bool)> = sqlx::query_as(
+                "SELECT q.asked_at, q.answered_at IS NOT NULL FROM assistant_questions q
+                 JOIN notification_channels c ON c.id = q.channel_id
+                 WHERE q.activation_id = $1 AND c.kind = 'telegram' AND c.address = $2
+                   AND c.verified_at IS NOT NULL FOR UPDATE OF q",
+            )
+            .bind(id)
+            .bind(chat)
+            .fetch_optional(&mut *tx)
+            .await?;
+            let Some((asked, answered)) = row else { return Ok(None) };
+            if answered {
+                return Ok(Some("Ya estaba respondida. Puedes corregirla en la web.".into()));
+            }
+            if now - asked > EXPIRY {
+                return Ok(Some("Esta pregunta ha caducado. Puedes responderla en la web.".into()));
+            }
+            sqlx::query("UPDATE assistant_questions SET answered_at = $2 WHERE activation_id = $1")
+                .bind(id)
+                .bind(now)
+                .execute(&mut *tx)
+                .await?;
+            if kind != "skip" {
+                sqlx::query("UPDATE activations SET label = $2 WHERE id = $1")
+                    .bind(id)
+                    .bind(kind)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            let started: DateTime<Utc> =
+                sqlx::query_scalar("SELECT started_at FROM activations WHERE id = $1")
+                    .bind(id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            let zone: String = sqlx::query_scalar(
+                "SELECT u.zone FROM activations a JOIN users u ON u.id = a.user_id WHERE a.id = $1",
+            )
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            let hour = started.with_timezone(&crate::jobs::zone_of(&zone).tz).format("%H:%M");
+            Ok(Some(match kind {
+                "skip" => format!("Lo de las {hour} queda sin identificar."),
+                "other" => format!("Anotado: lo de las {hour} era otro aparato."),
+                k => format!(
+                    "Anotado: lo de las {hour} era {}. Lo usaré como ejemplo.",
+                    name(k).to_lowercase()
+                ),
+            }))
+        }
+        (Some("p"), Some(kind), None) if is_label(kind) && kind != "other" => {
+            let done = sqlx::query(
+                "UPDATE users u SET profile_kind = $2, profile_at = $3 FROM notification_channels c
+                 WHERE c.id = u.assistant_channel AND c.kind = 'telegram' AND c.address = $1
+                   AND c.verified_at IS NOT NULL AND u.assistant_enabled",
+            )
+            .bind(chat)
+            .bind(kind)
+            .bind(now)
+            .execute(&s.db)
+            .await?;
+            Ok((done.rows_affected() == 1).then(|| {
+                format!(
+                    "Enciende ahora: {}. Usaré el siguiente ciclo como ejemplo. Evita encender otra cosa potente \
+                     mientras tanto. Si no lo veo en 6 horas, lo olvido.",
+                    name(kind).to_lowercase()
+                )
+            }))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Aparatos que se pueden anunciar con /perfilar. `None` si el chat no es el elegido en Ajustes.
+pub async fn profile_menu(db: &PgPool, chat: &str) -> anyhow::Result<Option<Vec<(String, String)>>> {
+    let row: Option<(Uuid, Vec<String>)> = sqlx::query_as(
+        "SELECT u.id, u.assistant_appliances FROM users u JOIN notification_channels c ON c.id = u.assistant_channel
+         WHERE c.kind = 'telegram' AND c.address = $1 AND c.verified_at IS NOT NULL AND u.assistant_enabled",
+    )
+    .bind(chat)
+    .fetch_optional(db)
+    .await?;
+    let Some((user, owned)) = row else { return Ok(None) };
+    let grouped: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT unnest(appliances) FROM devices WHERE user_id = $1 AND retired_at IS NULL",
+    )
+    .bind(user)
+    .fetch_all(db)
+    .await?;
+    let has = |k: &str| owned.is_empty() || owned.iter().chain(&grouped).any(|o| o == k);
+    Ok(Some(classify::kinds().filter(|k| has(k)).map(|k| (name(k).into(), format!("p:{k}"))).collect()))
+}
+
+/// Ajustes que acepta la web.
+pub fn check_owned(list: &[String]) -> anyhow::Result<()> {
+    list.iter().all(|k| classify::kinds().any(|x| x == k)).then_some(()).context("Ese aparato no existe.")
+}

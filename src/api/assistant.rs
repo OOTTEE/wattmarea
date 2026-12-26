@@ -1,12 +1,20 @@
 //! Asistente de consumo por aparatos: activación y estado de las lecturas rápidas.
 
-use axum::{Json, extract::State, http::StatusCode};
-use chrono::{DateTime, Utc};
+use axum::{
+    Json,
+    extract::{Path, State},
+    http::StatusCode,
+};
+use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use super::User;
-use crate::{AppState, error::AppResult};
+use crate::{
+    AppState, assistant,
+    error::{AppError, AppResult},
+};
 
 /// Últimas 24 horas de los medidores generales.
 #[derive(Serialize, sqlx::FromRow)]
@@ -25,10 +33,21 @@ struct Readings {
 }
 
 pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Value>> {
-    let enabled: bool = sqlx::query_scalar("SELECT assistant_enabled FROM users WHERE id = $1")
-        .bind(user.id)
-        .fetch_one(&s.db)
-        .await?;
+    let (enabled, appliances, channel): (bool, Vec<String>, Option<Uuid>) = sqlx::query_as(
+        "SELECT assistant_enabled, assistant_appliances, assistant_channel FROM users WHERE id = $1",
+    )
+    .bind(user.id)
+    .fetch_one(&s.db)
+    .await?;
+    // Telegram ya vinculados: solo a ellos se les puede preguntar.
+    let people: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT id, name FROM notification_channels
+         WHERE user_id = $1 AND kind = 'telegram' AND verified_at IS NOT NULL ORDER BY name, id",
+    )
+    .bind(user.id)
+    .fetch_all(&s.db)
+    .await?;
+    let people: Vec<Value> = people.into_iter().map(|(id, name)| json!({ "id": id, "name": name })).collect();
     let readings: Readings = sqlx::query_as(
         "WITH f AS (
              SELECT f.*, (power_w, apparent_va, voltage) IS DISTINCT FROM
@@ -55,28 +74,100 @@ pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Value>
     .bind(user.id)
     .fetch_one(&s.db)
     .await?;
-    Ok(Json(json!({ "enabled": enabled, "readings": readings })))
+    Ok(Json(json!({
+        "enabled": enabled, "appliances": appliances, "channel": channel, "people": people,
+        "known": assistant::classify::kinds().collect::<Vec<_>>(), "readings": readings,
+    })))
 }
 
 #[derive(Deserialize)]
 pub struct Update {
     enabled: bool,
+    /// Aparatos que hay en casa. Sin valor no cambian; vacío, todos los conocidos.
+    appliances: Option<Vec<String>>,
+    /// Telegram al que se pregunta. Sin valor no cambia; vacío, a nadie.
+    channel: Option<String>,
 }
 
 pub async fn update(user: User, State(s): State<AppState>, Json(r): Json<Update>) -> AppResult<StatusCode> {
-    sqlx::query("UPDATE users SET assistant_enabled = $2 WHERE id = $1")
+    if let Some(list) = &r.appliances {
+        assistant::check_owned(list).map_err(|e| AppError::bad(e.to_string()))?;
+    }
+    let bad = || AppError::bad("Elige un Telegram ya vinculado.");
+    let channel: Option<Uuid> = match r.channel.as_deref() {
+        None | Some("") => None,
+        Some(id) => Some(id.parse().map_err(|_| bad())?),
+    };
+    let done = sqlx::query(
+        "UPDATE users SET assistant_enabled = $2, assistant_appliances = coalesce($3, assistant_appliances),
+           assistant_channel = CASE WHEN $4 THEN $5 ELSE assistant_channel END
+         WHERE id = $1 AND ($5::uuid IS NULL OR EXISTS (
+             SELECT 1 FROM notification_channels c WHERE c.id = $5 AND c.user_id = $1
+               AND c.kind = 'telegram' AND c.verified_at IS NOT NULL))",
+    )
+    .bind(user.id)
+    .bind(r.enabled)
+    .bind(r.appliances)
+    .bind(r.channel.is_some())
+    .bind(channel)
+    .execute(&s.db)
+    .await?;
+    if done.rows_affected() == 0 {
+        return Err(bad());
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Usos de aparatos de los últimos 14 días y aciertos.
+pub async fn activations(user: User, State(s): State<AppState>) -> AppResult<Json<Value>> {
+    let list = assistant::recent(&s.db, user.id, Utc::now() - TimeDelta::days(14)).await?;
+    let enabled: bool = sqlx::query_scalar("SELECT assistant_enabled FROM users WHERE id = $1")
         .bind(user.id)
-        .bind(r.enabled)
-        .execute(&s.db)
+        .fetch_one(&s.db)
         .await?;
+    let hits: Vec<Value> = assistant::hits(&s.db, user.id)
+        .await?
+        .into_iter()
+        .map(|(kind, right, total)| json!({ "kind": kind, "right": right, "total": total }))
+        .collect();
+    Ok(Json(json!({
+        "enabled": enabled, "known": assistant::classify::kinds().collect::<Vec<_>>(),
+        "timezone": user.zone().tz.name(), "sure": assistant::classify::SURE,
+        "likely": assistant::classify::LIKELY, "activations": list, "hits": hits,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct Label {
+    /// Sin valor, se quita la respuesta.
+    kind: Option<String>,
+}
+
+pub async fn label(
+    user: User,
+    State(s): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(r): Json<Label>,
+) -> AppResult<StatusCode> {
+    if r.kind.as_deref().is_some_and(|k| !assistant::is_label(k)) {
+        return Err(AppError::bad("Ese aparato no existe."));
+    }
+    if !assistant::set_label(&s.db, user.id, id, r.kind.as_deref()).await? {
+        return Err(AppError::User(StatusCode::NOT_FOUND, "Ese uso ya no existe.".into()));
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// Borra lo que ha guardado el asistente. El histórico de consumo no se toca.
 pub async fn clear(user: User, State(s): State<AppState>) -> AppResult<StatusCode> {
-    sqlx::query("DELETE FROM power_fine WHERE device_id IN (SELECT id FROM devices WHERE user_id = $1)")
-        .bind(user.id)
-        .execute(&s.db)
-        .await?;
+    let mut tx = s.db.begin().await?;
+    for sql in [
+        "DELETE FROM power_fine WHERE device_id IN (SELECT id FROM devices WHERE user_id = $1)",
+        "DELETE FROM activations WHERE user_id = $1",
+        "UPDATE users SET profile_kind = NULL, profile_at = NULL WHERE id = $1",
+    ] {
+        sqlx::query(sql).bind(user.id).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

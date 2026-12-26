@@ -1,0 +1,301 @@
+import { useEffect, useRef, useState } from "react";
+import { RANGES, type Range, type UsageSegment, type UsageTimeline, fmt } from "./api";
+import { BANDS, bandName } from "./Chart";
+import { Tabs, useLoad } from "./ui";
+
+const ORDER = Object.keys(RANGES) as Range[];
+const DAY = 86_400_000;
+const LENGTH: Record<Range, number> = { "24h": 1, "1w": 7, "1m": 30, "3m": 91, "6m": 182, "1y": 365 };
+const LANE = 22;
+const AXIS = 22;
+/** Un uso corto también tiene que verse. */
+const MIN_WIDTH = 2;
+
+const time = (iso: string, tz: string, options: Intl.DateTimeFormatOptions) =>
+  new Date(iso).toLocaleString("es-ES", { ...options, timeZone: tz });
+const date = (iso: string, tz: string) => time(iso, tz, { weekday: "short", day: "numeric", month: "short" });
+
+function duration(secs: number) {
+  const m = Math.round(secs / 60);
+  if (m < 60) return `${m} min`;
+  return m % 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m / 60} h`;
+}
+
+/** «jue, 24 dic, 14:05–15:20», o solo el día si la marca agrupa un día entero. */
+function when(s: UsageSegment, data: UsageTimeline) {
+  const tz = data.timezone;
+  if (data.step_hours === 24) return date(s.from, tz);
+  const [a, b] = [date(s.from, tz), date(s.to, tz)];
+  const end = fmt.hour(s.to, tz);
+  return `${a}, ${fmt.hour(s.from, tz)}–${a === b || end === "00:00" ? "" : `${b}, `}${end}`;
+}
+
+const bandText = (s: UsageSegment, data: UsageTimeline) =>
+  !s.band ? "Sin precio" : `${data.step_hours ? "Sobre todo, franja" : "Franja"} ${bandName(s.band).toLowerCase()}`;
+
+/** Una fila por dispositivo, pintada solo cuando se usa y con el color de la franja de precio. */
+export function Timeline({ taxes }: { taxes: boolean }) {
+  const [range, setRange] = useState<Range>("24h");
+  /** Final del periodo. Sin él, ahora. */
+  const [to, setTo] = useState<string>();
+  const { data, error } = useLoad<UsageTimeline>(
+    `/energy/usage?range=${range}${to ? `&to=${to}` : ""}`,
+    range === "24h" ? 60_000 : 5 * 60_000,
+  );
+  const box = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(0);
+  const [active, setActive] = useState<[row: number, index: number]>();
+  const some = !!data && data.devices.length > 0;
+  useEffect(() => {
+    const ro = new ResizeObserver(([e]) => e && setWidth(e.contentRect.width));
+    if (box.current) ro.observe(box.current);
+    return () => ro.disconnect();
+  }, [some]);
+  useEffect(() => setActive(undefined), [data]);
+
+  if (!data) return error ? <p className="note bad">⚠ {error}</p> : null;
+  if (!some) return null;
+
+  const tz = data.timezone;
+  // Las filas vacías solo alejan las que interesan: se nombran debajo.
+  const devices = data.devices.filter((d) => d.segments.length > 0);
+  const idle = data.devices.filter((d) => d.segments.length === 0);
+  const names = (list: typeof idle) => list.map((d) => d.name || d.id).join(", ");
+  const unused = names(idle.filter((d) => d.measured.length > 0));
+  const unread = names(idle.filter((d) => d.measured.length === 0));
+  const [t0, t1] = [+new Date(data.from), +new Date(data.to)];
+  const x = (iso: string) => ((+new Date(iso) - t0) / (t1 - t0)) * width;
+  const cost = (s: { cost: number | null; cost_base: number | null }) => (taxes ? s.cost : s.cost_base);
+  const eur = (s: UsageSegment) => (cost(s) === null ? "sin precio" : fmt.eur(cost(s)!));
+
+  /** Mueve o acerca el periodo. Al llegar al presente, vuelve a seguir el reloj. */
+  const show = (next: Range, end: number) => {
+    setRange(next);
+    setTo(end >= Date.now() - 60_000 ? undefined : new Date(end).toISOString());
+  };
+  const finer = ORDER[ORDER.indexOf(data.range) - 1];
+  const zoom = (at: number) => finer && show(finer, at + (LENGTH[finer] * DAY) / 2);
+
+  const seg = active && devices[active[0]]?.segments[active[1]];
+  /** Marca bajo el puntero, o la más cercana si está a menos de 6 píxeles. */
+  const find = (row: number, px: number) => {
+    let best: number | undefined;
+    let near = 6;
+    devices[row]!.segments.forEach((s, i) => {
+      const [a, b] = [x(s.from), Math.max(x(s.to), x(s.from) + MIN_WIDTH)];
+      const d = px < a ? a - px : px > b ? px - b : 0;
+      if (d < near) [near, best] = [d, i];
+    });
+    setActive(best === undefined ? undefined : [row, best]);
+  };
+  const move = (rows: number, marks: number) => {
+    let [row, i] = active ?? [0, marks < 0 ? Infinity : -1];
+    if (rows) {
+      const next = devices.findIndex((d, n) => (rows > 0 ? n > row : n >= row + rows) && d.segments.length > 0);
+      if (next < 0 || next === row) return;
+      row = next;
+      i = 0;
+    }
+    const last = devices[row]!.segments.length - 1;
+    if (last >= 0) setActive([row, Math.max(0, Math.min(last, i + marks))]);
+  };
+
+  const label = (iso: string) => {
+    if (data.range === "24h") return fmt.hour(iso, tz).slice(0, 2);
+    if (data.range === "1w") return time(iso, tz, { weekday: "short", day: "numeric" });
+    if (data.range === "6m" || data.range === "1y") return time(iso, tz, { month: "short" });
+    return time(iso, tz, { day: "numeric", month: "short" });
+  };
+  let free = -Infinity;
+  const ticks = data.ticks.map((t) => {
+    const at = x(t);
+    const half = data.range === "24h" ? 10 : 24;
+    // Se omite la etiqueta que pisaría a la anterior o se saldría.
+    const text = at - half > free && at - half >= 0 && at + half <= width ? label(t) : undefined;
+    if (text) free = at + half;
+    return { t, at, text };
+  });
+  const short = (iso: string) =>
+    data.step_hours
+      ? time(iso, tz, { day: "numeric", month: "short", year: "numeric" })
+      : time(iso, tz, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  const anyWithout = devices.some((d) => d.segments.some((s) => !s.band));
+
+  return (
+    <div className="timeline">
+      <div className="now">
+        <h3>Cuándo se usan</h3>
+        <Tabs
+          label="Periodo de la línea de tiempo"
+          value={range}
+          onChange={setRange}
+          options={ORDER.map((r) => [r, RANGES[r]])}
+        />
+      </div>
+      <div className="pager">
+        <button
+          type="button"
+          className="quiet"
+          aria-label="Periodo anterior"
+          disabled={!data.first || t0 <= +new Date(data.first)}
+          onClick={() => show(range, t1 - LENGTH[range] * DAY)}
+        >
+          ‹
+        </button>
+        <strong aria-live="polite">
+          {short(data.from)} – {to ? short(data.to) : "ahora"}
+        </strong>
+        <button
+          type="button"
+          className="quiet"
+          aria-label="Periodo siguiente"
+          disabled={!to}
+          onClick={() => show(range, t1 + LENGTH[range] * DAY)}
+        >
+          ›
+        </button>
+      </div>
+      {error && <p className="note bad">⚠ {error}</p>}
+      <ul className="legend">
+        {BANDS.map(([band, name]) => (
+          <li key={band}>
+            <i className={`swatch ${band}`} /> {name}
+          </li>
+        ))}
+        {anyWithout && (
+          <li>
+            <i className="swatch none" /> Sin precio
+          </li>
+        )}
+      </ul>
+      <div
+        ref={box}
+        className={`plot ${finer ? "zoom" : ""} ${data.range === range ? "" : "loading"}`}
+        aria-busy={data.range !== range}
+        tabIndex={0}
+        role="img"
+        aria-label={`Cuándo se usa cada dispositivo, ${RANGES[data.range]}. Los valores están en la tabla.`}
+        onPointerLeave={() => setActive(undefined)}
+        onBlur={() => setActive(undefined)}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowRight") move(0, 1);
+          else if (e.key === "ArrowLeft") move(0, -1);
+          else if (e.key === "ArrowDown") move(1, 0);
+          else if (e.key === "ArrowUp") move(-1, 0);
+          else if (e.key === "Enter" && seg) zoom((+new Date(seg.from) + +new Date(seg.to)) / 2);
+          else return;
+          e.preventDefault();
+        }}
+      >
+        {devices.map((d, row) => (
+          <div
+            key={d.id}
+            onPointerMove={(e) => find(row, e.clientX - e.currentTarget.getBoundingClientRect().left)}
+            onClick={(e) => {
+              // Con el dedo, tocar solo muestra el detalle.
+              if ((e.nativeEvent as PointerEvent).pointerType === "touch" || !e.detail) return;
+              zoom(t0 + ((e.clientX - e.currentTarget.getBoundingClientRect().left) / width) * (t1 - t0));
+            }}
+          >
+            <div className="lane-name">
+              <strong>{d.name || d.id}</strong>
+              <span className="muted small">
+                {d.detected && "Detectado · "}
+                {duration(d.on_secs)} · {fmt.kwh(d.kwh)} kWh · {fmt.eur(cost(d)!)}
+              </span>
+            </div>
+            {width > 0 && (
+              <svg className="lane" width={width} height={LANE} aria-hidden="true">
+                {ticks.map((t) => (
+                  <line key={t.t} x1={t.at} x2={t.at} y1={0} y2={LANE} className="grid" />
+                ))}
+                {d.measured.map(([a, b]) => (
+                  <rect key={a} x={x(a)} width={Math.max(1, x(b) - x(a))} y={LANE / 2 - 1} height={2} className="measured" />
+                ))}
+                {d.segments.map((s, i) => (
+                  <rect
+                    key={s.from}
+                    x={Math.min(x(s.from), width - MIN_WIDTH)}
+                    width={Math.max(MIN_WIDTH, x(s.to) - x(s.from))}
+                    y={4}
+                    height={LANE - 8}
+                    className={`bar ${s.band ?? "none"} ${seg && !(active[0] === row && active[1] === i) ? "dim" : ""}`}
+                  />
+                ))}
+              </svg>
+            )}
+            {seg && active[0] === row && (
+              <div
+                className="tip"
+                style={{
+                  left: Math.min(Math.max((x(seg.from) + x(seg.to)) / 2, 100), Math.max(100, width - 100)),
+                  top: (box.current?.children[row] as HTMLElement).offsetTop + 28,
+                }}
+              >
+                <strong>{d.name || d.id}</strong>
+                <span>{when(seg, data)}</span>
+                <span>En uso {duration(seg.on_secs)}</span>
+                <span>
+                  {fmt.kwh(seg.kwh)} kWh · {eur(seg)}
+                </span>
+                <span>{bandText(seg, data)}</span>
+              </div>
+            )}
+          </div>
+        ))}
+        {devices.length === 0 && <p className="empty-state">Ningún dispositivo se ha usado en este periodo.</p>}
+        {width > 0 && devices.length > 0 && (
+          <svg className="lane" width={width} height={AXIS} aria-hidden="true">
+            {ticks.map(
+              (t) =>
+                t.text && (
+                  <text key={t.t} x={t.at} y={15} textAnchor="middle">
+                    {t.text}
+                  </text>
+                ),
+            )}
+          </svg>
+        )}
+      </div>
+      {devices.length > 0 && unused && <p className="muted small">Sin uso en este periodo: {unused}.</p>}
+      {unread && <p className="muted small">Sin lecturas en este periodo: {unread}.</p>}
+      <p className="muted small">
+        En uso: más de {data.min_watts} W de media.{" "}
+        {data.step_hours
+          ? `Cada marca es ${data.step_hours === 24 ? "un día" : data.step_hours === 1 ? "una hora" : `un tramo de ${data.step_hours} horas`} con algún uso, y su color, la franja en la que más se gastó. `
+          : ""}
+        Donde falta la línea gris no hay lecturas{devices.some((d) => d.detected) && "; los detectados no la llevan"}.
+      </p>
+      <details>
+        <summary>Ver tabla</summary>
+        <table>
+          <caption>Uso de cada dispositivo</caption>
+          <thead>
+            <tr>
+              <th scope="col">Cuándo</th>
+              <th scope="col">Dispositivo</th>
+              <th scope="col">En uso</th>
+              <th scope="col">kWh</th>
+              <th scope="col">Coste</th>
+              <th scope="col">Franja</th>
+            </tr>
+          </thead>
+          <tbody>
+            {devices.flatMap((d) =>
+              d.segments.map((s) => (
+                <tr key={`${d.id} ${s.from}`}>
+                  <th scope="row">{when(s, data)}</th>
+                  <td>{d.name || d.id}</td>
+                  <td>{duration(s.on_secs)}</td>
+                  <td>{fmt.kwh(s.kwh)}</td>
+                  <td>{eur(s)}</td>
+                  <td>{s.band ? bandName(s.band) : "—"}</td>
+                </tr>
+              )),
+            )}
+          </tbody>
+        </table>
+      </details>
+    </div>
+  );
+}

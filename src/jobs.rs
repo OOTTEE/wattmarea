@@ -12,7 +12,7 @@ use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use crate::{
-    AppState, bot, energy,
+    AppState, assistant, bot, energy,
     notify::{self, messages},
     prices::{ZONES, Zone, day_bounds, final_kwh, tax_factor},
     shelly::{self, Reading},
@@ -59,6 +59,8 @@ pub fn spawn_all(state: &AppState) {
     every("tarifa", 10, state.clone(), |s| async move { push_tariffs(&s, Utc::now()).await });
     every("consumo", 300, state.clone(), |s| async move { poll_meters(&s).await });
     every("lectura rápida", 10, state.clone(), |s| async move { poll_fine(&s, Utc::now()).await });
+    every("aparatos", 300, state.clone(), |s| async move { assistant::detect(&s, Utc::now()).await });
+    every("preguntas", 300, state.clone(), |s| async move { assistant::ask(&s, Utc::now()).await });
     every("cierre", 600, state.clone(), |s| async move { close_days(&s, Utc::now()).await });
     every("limpieza", 3600, state.clone(), |s| async move { cleanup(&s).await });
 

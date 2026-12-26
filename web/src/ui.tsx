@@ -5,11 +5,17 @@ import { ApiError, api, message } from "./api";
 export function useLoad<T>(path: string, everyMs?: number) {
   const [data, setData] = useState<T>();
   const [error, setError] = useState<string>();
+  const current = useRef(path);
+  current.current = path;
   const reload = useCallback(async () => {
     try {
-      setData(await api<T>("GET", path));
+      const next = await api<T>("GET", path);
+      // Al cambiar rápido de vista, una respuesta tardía no sustituye a la actual.
+      if (current.current !== path) return;
+      setData(next);
       setError(undefined);
     } catch (e) {
+      if (current.current !== path) return;
       if (e instanceof ApiError && e.status === 401) location.reload();
       else setError(message(e));
     }

@@ -7,14 +7,20 @@ use axum::{
 use chrono::{DateTime, Datelike, Days, Months, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use super::User;
 use crate::{
     AppState,
-    energy::{self, Total},
+    assistant::{
+        self,
+        known::{self, Hours, Known},
+    },
+    energy::{self, HourCost, Total},
     error::{AppError, AppResult},
     prices::{Zone, day_bounds},
     standby,
+    usage::{self, Range},
 };
 
 pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Value>> {
@@ -144,7 +150,63 @@ pub async fn history(
     Ok(Json(out))
 }
 
-/// Consumo de cada pinza excluida del total y lo que queda en el resto de la casa.
+/// Aparatos reconocidos por el asistente con su consumo de cada hora.
+/// `measured` es lo que mide cada pinza excluida; se usa para no contar de más.
+async fn estimates(
+    s: &AppState,
+    user: Uuid,
+    (from, to): (DateTime<Utc>, DateTime<Utc>),
+    measured: &[energy::DeviceHour],
+) -> AppResult<Vec<(Known, Vec<HourCost>)>> {
+    let list = known::known(&s.db, user, from, to).await?;
+    if list.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut list: Vec<(Known, Hours)> = list
+        .into_iter()
+        .map(|k| {
+            let h = k.hours();
+            (k, h)
+        })
+        .collect();
+    // Lo que queda por repartir: la casa sin sus pinzas, y cada pinza por separado.
+    let mut available: BTreeMap<Option<String>, Hours> = BTreeMap::new();
+    let house = available.entry(None).or_default();
+    for h in energy::hours(&s.db, user, from, to).await? {
+        house.insert(h.hour, h.wh);
+    }
+    for h in measured {
+        if let Some(wh) = available.get_mut(&None).and_then(|a| a.get_mut(&h.hour.hour)) {
+            *wh -= h.hour.wh;
+        }
+        let meter = Some(format!("{}:{}", h.shelly_id, h.channel));
+        *available.entry(meter).or_default().entry(h.hour.hour).or_default() += h.hour.wh;
+    }
+    let nothing = Hours::new();
+    let places: BTreeSet<Option<String>> =
+        list.iter().map(|(k, _)| k.meter.as_ref().map(|m| m.0.clone())).collect();
+    for place in places {
+        let mut parts: Vec<&mut Hours> = list
+            .iter_mut()
+            .filter(|(k, _)| k.meter.as_ref().map(|m| &m.0) == place.as_ref())
+            .map(|(_, h)| h)
+            .collect();
+        known::cap(&mut parts, available.get(&place).unwrap_or(&nothing));
+    }
+    let prices = usage::hour_prices(&s.db, user, from, to).await?;
+    Ok(list
+        .into_iter()
+        .map(|(k, hours)| {
+            let costs = hours.into_iter().map(|(hour, wh)| {
+                let (cost, cost_base) = usage::price_wh(wh, prices.get(&hour));
+                HourCost { hour, wh, estimated: true, cost, cost_base }
+            });
+            (k, costs.collect())
+        })
+        .collect())
+}
+
+/// Consumo de cada pinza excluida del total, de cada aparato reconocido y del resto de la casa.
 pub async fn devices(
     user: User,
     State(s): State<AppState>,
@@ -166,8 +228,20 @@ pub async fn devices(
         }
     };
     let hours = energy::device_hours(&s.db, user.id, from, to).await?;
+    let estimates = estimates(&s, user.id, (from, to), &hours).await?;
     let mut measured = Total::default();
     let mut list = Vec::new();
+    for (k, hours) in estimates.iter().filter(|(k, h)| k.meter.is_none() && !h.is_empty()) {
+        let total = Total::of(hours);
+        let mut series: BTreeMap<String, Total> = BTreeMap::new();
+        hours.iter().for_each(|h| series.entry(p.bucket(h.hour, zone)).or_default().add(h));
+        measured = Total::sum([&measured, &total]);
+        let value = json!({
+            "id": k.id(), "name": assistant::name(&k.kind), "appliances": [], "active": true,
+            "since": null, "power": null, "uses": k.uses, "parts": [], "total": total, "series": series,
+        });
+        list.push((total.kwh, value));
+    }
     for d in energy::devices(&s.db, user.id).await? {
         let mut of_device = Total::default();
         let mut series: BTreeMap<String, Total> = BTreeMap::new();
@@ -180,8 +254,18 @@ pub async fn devices(
             continue;
         }
         measured = Total::sum([&measured, &of_device]);
+        let id = format!("{}:{}", d.shelly_id, d.channel);
+        // Ya están dentro de esta pinza: se enseñan, pero no se suman.
+        let parts: Vec<Value> = estimates
+            .iter()
+            .filter(|(k, h)| !h.is_empty() && k.meter.as_ref().is_some_and(|m| m.0 == id))
+            .map(|(k, h)| json!({ "kind": k.kind, "uses": k.uses, "total": Total::of(h) }))
+            .collect();
         let value = json!({
-            "id": format!("{}:{}", d.shelly_id, d.channel),
+            "id": id,
+            // Solo en los reconocidos por el asistente.
+            "uses": null,
+            "parts": parts,
             "name": d.name,
             "appliances": d.appliances,
             "active": d.active,
@@ -219,4 +303,44 @@ pub async fn standby(user: User, State(s): State<AppState>) -> AppResult<Json<Va
     out["year"] = json!(year);
     out["days_needed"] = json!(standby::TYPICAL_DAYS);
     Ok(Json(out))
+}
+
+#[derive(Deserialize)]
+pub struct UsageQuery {
+    range: Range,
+    /// Final del periodo. Sin él, ahora.
+    to: Option<DateTime<Utc>>,
+}
+
+/// Cuándo se ha usado cada pinza excluida, para la línea de tiempo.
+pub async fn usage(
+    user: User,
+    State(s): State<AppState>,
+    Query(q): Query<UsageQuery>,
+) -> AppResult<Json<Value>> {
+    let zone = user.zone();
+    let now = Utc::now();
+    let to = q.to.unwrap_or(now).min(now);
+    if to.year() < 2000 {
+        return Err(AppError::bad("Esa fecha no está en el histórico."));
+    }
+    let mut from = to - q.range.length();
+    if q.range.step_hours().is_some() {
+        // Marcas completas también en el borde izquierdo.
+        from = day_bounds(zone.today(from), zone.tz).0;
+    }
+    // La franja de una hora depende de los precios de todo su día.
+    let days = (day_bounds(zone.today(from), zone.tz).0, day_bounds(zone.today(to), zone.tz).1);
+    let prices = s.prices.between(zone, days.0, days.1).await?;
+    Ok(Json(json!({
+        "range": q.range,
+        "from": from,
+        "to": to,
+        "first": energy::first_hour(&s.db, user.id).await?,
+        "timezone": zone.tz.name(),
+        "step_hours": q.range.step_hours(),
+        "min_watts": usage::MIN_WATTS,
+        "ticks": q.range.ticks(from, to, zone),
+        "devices": usage::of(&s.db, &prices, user.id, zone, q.range, from, to).await?,
+    })))
 }

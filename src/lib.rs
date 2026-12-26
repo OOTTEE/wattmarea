@@ -1,4 +1,5 @@
 pub mod api;
+pub mod assistant;
 pub mod bot;
 pub mod config;
 pub mod crypto;
@@ -10,6 +11,7 @@ pub mod prices;
 pub mod ratelimit;
 pub mod shelly;
 pub mod standby;
+pub mod usage;
 
 use std::sync::Arc;
 

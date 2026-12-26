@@ -1,11 +1,14 @@
-import { type DeviceUsage, type DevicesUsage, type Total, applianceNames, fmt } from "./api";
+import { APPLIANCES, type DeviceUsage, type DevicesUsage, type Total, applianceNames, fmt } from "./api";
 import { type Bar, BarChart } from "./Chart";
 import { amounts } from "./Consumption";
 import { PeriodHeader, title, usePeriod } from "./Period";
+import { Timeline } from "./Timeline";
 import { useLoad } from "./ui";
 
 const MINUTE = 60_000;
 const EMPTY: Total = { kwh: 0, cost: 0, cost_base: 0, estimated: false, kwh_without_price: 0, hours: 0 };
+/** Por debajo de esta parte del total, o de 10 Wh, se junta con los demás que apenas gastan. */
+const LITTLE = 0.01;
 const pct = new Intl.NumberFormat("es-ES", { style: "percent", maximumFractionDigits: 0 });
 
 export function Devices({ taxes }: { taxes: boolean }) {
@@ -13,6 +16,10 @@ export function Devices({ taxes }: { taxes: boolean }) {
   const { data, error } = useLoad<DevicesUsage>(`/energy/devices?${period.query}`, MINUTE);
   if (!data) return <section className="panel">{error ?? "Cargando dispositivos…"}</section>;
   const show = amounts(taxes);
+  const little = data.devices.filter((d) => d.total.kwh < Math.max(0.01, data.total.kwh * LITTLE));
+  // Agrupar uno solo no ahorra nada.
+  const grouped = little.length > 1 ? little : [];
+  const row = (d: DeviceUsage) => <Row key={d.id} d={d} data={data} show={show} />;
   return (
     <section className="panel">
       <PeriodHeader heading="Por dispositivos" period={period} today={data.today} first={data.first} />
@@ -24,24 +31,23 @@ export function Devices({ taxes }: { taxes: boolean }) {
         </p>
       ) : (
         <ul className="devices">
-          {data.devices.map((d) => (
-            <li key={d.id}>
+          {data.devices.filter((d) => !grouped.includes(d)).map(row)}
+          {grouped.length > 0 && (
+            <li>
               <details>
                 <summary>
-                  <Usage name={d.name || d.id} t={d.total} house={data.total} show={show} />
-                  <Notes d={d} />
+                  <Usage
+                    name={`${grouped.length} con poco o ningún consumo`}
+                    t={sum(grouped.map((d) => d.total))}
+                    house={data.total}
+                    show={show}
+                  />
+                  <span className="muted small">{grouped.map((d) => d.name || d.id).join(", ")}</span>
                 </summary>
-                <BarChart
-                  title={`${d.name || d.id}: consumo por ${{ day: "horas", month: "días", year: "meses" }[data.view]} (kWh)`}
-                  caption
-                  bars={bars(d, data, show)}
-                  format={fmt.kwh}
-                  unit="kWh"
-                  extraName="Coste"
-                />
+                <ul className="devices">{grouped.map(row)}</ul>
               </details>
             </li>
-          ))}
+          )}
           <li className="rest">
             <Usage name="Resto de la casa" t={data.rest} house={data.total} show={show} />
           </li>
@@ -50,7 +56,48 @@ export function Devices({ taxes }: { taxes: boolean }) {
       {data.devices.length > 0 && data.total.kwh_without_price > 0 && (
         <p className="muted small">Faltan precios para parte de este consumo.</p>
       )}
+      {data.devices.some((d) => d.uses !== null) && (
+        <p className="muted small">
+          Los detectados cuentan solo lo que confirmas o se reconoce con seguridad, y sus momentos de más de 300 W: su
+          gasto real es algo mayor. Lo demás queda en «Resto de la casa».
+        </p>
+      )}
+      <Timeline taxes={taxes} />
     </section>
+  );
+}
+
+const sum = (list: Total[]) =>
+  list.reduce(
+    (a, t) => ({
+      kwh: a.kwh + t.kwh,
+      cost: a.cost + t.cost,
+      cost_base: a.cost_base + t.cost_base,
+      estimated: a.estimated || t.estimated,
+      kwh_without_price: a.kwh_without_price + t.kwh_without_price,
+      hours: Math.max(a.hours, t.hours),
+    }),
+    EMPTY,
+  );
+
+function Row({ d, data, show }: { d: DeviceUsage; data: DevicesUsage; show: ReturnType<typeof amounts> }) {
+  return (
+    <li>
+      <details>
+        <summary>
+          <Usage name={d.name || d.id} t={d.total} house={data.total} show={show} />
+          <Notes d={d} show={show} />
+        </summary>
+        <BarChart
+          title={`${d.name || d.id}: consumo por ${{ day: "horas", month: "días", year: "meses" }[data.view]} (kWh)`}
+          caption
+          bars={bars(d, data, show)}
+          format={fmt.kwh}
+          unit="kWh"
+          extraName="Coste"
+        />
+      </details>
+    </li>
   );
 }
 
@@ -72,14 +119,27 @@ function Usage(props: { name: string; t: Total; house: Total; show: ReturnType<t
   );
 }
 
-function Notes({ d }: { d: DeviceUsage }) {
+const times = (n: number) => (n === 1 ? "1 uso" : `${n} usos`);
+
+function Notes({ d, show }: { d: DeviceUsage; show: ReturnType<typeof amounts> }) {
   const list = [
+    d.uses !== null && `Detectado, consumo estimado · ${times(d.uses)}`,
     d.power && `Ahora: ${fmt.watts(d.power.watts)}`,
     applianceNames(d.appliances),
     d.since && `Medido desde el ${fmt.when(d.since)}`,
     !d.active && "Ya no se mide por separado",
   ].filter(Boolean);
-  return <span className="muted small">{list.join(" · ")}</span>;
+  return (
+    <>
+      <span className="muted small">{list.join(" · ")}</span>
+      {d.parts.map((p) => (
+        <span key={p.kind} className="muted small">
+          Dentro, estimado: {APPLIANCES[p.kind]}, {fmt.kwh(p.total.kwh)} kWh, {fmt.eur(show.net(p.total))} ·{" "}
+          {times(p.uses)}
+        </span>
+      ))}
+    </>
+  );
 }
 
 function bars(d: DeviceUsage, data: DevicesUsage, show: ReturnType<typeof amounts>): Bar[] {

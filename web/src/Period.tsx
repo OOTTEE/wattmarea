@@ -1,11 +1,11 @@
 import { useState } from "react";
-import type { View } from "./api";
+import type { View, Zoom } from "./api";
 import { Tabs } from "./ui";
 
 /** Suma periodos a una fecha AAAA-MM-DD. En mes y año devuelve el día 1. */
-function shift(date: string, view: View, n: number) {
+export function shift(date: string, view: View | Zoom, n: number) {
   const d = new Date(`${date}T12:00:00Z`);
-  if (view === "day") d.setUTCDate(d.getUTCDate() + n);
+  if (view === "day" || view === "week") d.setUTCDate(d.getUTCDate() + n * (view === "week" ? 7 : 1));
   else {
     d.setUTCDate(1);
     if (view === "month") d.setUTCMonth(d.getUTCMonth() + n);
@@ -16,7 +16,17 @@ function shift(date: string, view: View, n: number) {
 const LENGTH = { day: 10, month: 7, year: 4 };
 const period = (date: string, view: View) => date.slice(0, LENGTH[view]);
 
-export function title(date: string, view: View) {
+/** Lunes de la semana de una fecha. */
+export const monday = (date: string) => shift(date, "day", -((new Date(`${date}T12:00:00Z`).getUTCDay() + 6) % 7));
+
+export function title(date: string, view: View | Zoom) {
+  if (view === "week") {
+    const from = monday(date);
+    return new Intl.DateTimeFormat("es-ES", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }).formatRange(
+      new Date(`${from}T12:00:00Z`),
+      new Date(`${shift(from, "day", 6)}T12:00:00Z`),
+    );
+  }
   const options: Record<View, Intl.DateTimeFormatOptions> = {
     day: { weekday: "long", day: "numeric", month: "long", year: "numeric" },
     month: { month: "long", year: "numeric" },

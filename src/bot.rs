@@ -8,6 +8,7 @@ use uuid::Uuid;
 use crate::{
     AppState,
     api::User,
+    assistant,
     crypto::hash_token,
     energy::{self, Total},
     notify::{Message, Notifier, messages},
@@ -18,11 +19,15 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("hoy", "Precios de hoy, con gráfica"),
     ("manana", "Precios de mañana, con gráfica"),
     ("gasto", "Potencia y gasto de hoy, ayer y este mes"),
+    ("perfilar", "Enseñar al asistente cómo gasta un aparato"),
     ("ayuda", "Lista de consultas"),
 ];
 
 const NOT_LINKED: &str =
     "Este chat no está vinculado. Pide una invitación: en Wattmarea, Ajustes, Avisos, Añadir persona.";
+
+const NOT_ASKED: &str =
+    "El asistente solo habla con la persona elegida en Wattmarea, en Ajustes, Asistente de aparatos.";
 
 /// Espera mensajes y los atiende. Un fallo de base de datos se devuelve para repetirlos.
 pub async fn poll(s: &AppState, offset: &mut i64) -> anyhow::Result<()> {
@@ -31,9 +36,24 @@ pub async fn poll(s: &AppState, offset: &mut i64) -> anyhow::Result<()> {
         if let Some((chat, text)) = &u.private_text
             && s.limiter.hit(format!("bot:{chat}"), 20, Duration::from_secs(60))
         {
-            let reply = answer(s, chat, text, Utc::now()).await?;
-            if let Err(e) = tg.send(chat, &reply).await {
+            let sent = if is_command(text, "perfilar") {
+                match assistant::profile_menu(&s.db, chat).await? {
+                    Some(menu) => tg.ask(chat, "¿Qué aparato vas a encender?", &menu).await,
+                    None => tg.send(chat, &Message::text("", NOT_ASKED)).await,
+                }
+            } else {
+                tg.send(chat, &answer(s, chat, text, Utc::now()).await?).await
+            };
+            if let Err(e) = sent {
                 tracing::warn!(error = format!("{e:#}"), "no se pudo responder en Telegram");
+            }
+        }
+        if let Some(p) = &u.press
+            && s.limiter.hit(format!("bot:{}", p.chat), 20, Duration::from_secs(60))
+        {
+            let text = assistant::press(s, &p.chat, &p.data, Utc::now()).await?;
+            if let Err(e) = tg.answer_press(p, text.as_deref()).await {
+                tracing::warn!(error = format!("{e:#}"), "no se pudo responder a un botón de Telegram");
             }
         }
         *offset = u.id + 1;
@@ -41,11 +61,18 @@ pub async fn poll(s: &AppState, offset: &mut i64) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// En algunos clientes llega como /ahora@nombre_del_bot.
+fn command(word: &str) -> String {
+    word.to_lowercase().trim_start_matches('/').split('@').next().unwrap_or_default().to_owned()
+}
+
+fn is_command(text: &str, name: &str) -> bool {
+    text.split_whitespace().next().is_some_and(|w| command(w) == name)
+}
+
 pub async fn answer(s: &AppState, chat: &str, text: &str, now: DateTime<Utc>) -> anyhow::Result<Message> {
     let mut words = text.split_whitespace();
-    let first = words.next().unwrap_or_default().to_lowercase();
-    // En algunos clientes llega como /ahora@nombre_del_bot.
-    let command = first.trim_start_matches('/').split('@').next().unwrap_or_default();
+    let command = command(words.next().unwrap_or_default());
     if command == "start"
         && let Some(code) = words.next()
     {
@@ -65,7 +92,7 @@ pub async fn answer(s: &AppState, chat: &str, text: &str, now: DateTime<Utc>) ->
     };
     let zone = user.zone();
     let today = zone.today(now);
-    Ok(match command {
+    Ok(match command.as_str() {
         "ahora" => match s.prices.at(zone.id, now).await? {
             Some(p) => messages::now(zone, &p, &s.prices.day(zone, today).await?, user.factor()),
             None => Message::text("", "Todavía no tengo el precio de esta hora."),

@@ -1,4 +1,5 @@
 import { type Energy, type History, type Shelly, type Total, fmt } from "./api";
+import { Activations } from "./Activations";
 import { type Bar, BarChart } from "./Chart";
 import { Devices } from "./Devices";
 import { PeriodHeader, title, usePeriod } from "./Period";
@@ -55,6 +56,7 @@ export function Consumption({ taxes }: { taxes: boolean }) {
         </p>
       </section>
       <Devices taxes={taxes} />
+      <Activations />
       {mains.length > 0 && <Standby taxes={taxes} />}
       <HistoryPanel taxes={taxes} />
     </>

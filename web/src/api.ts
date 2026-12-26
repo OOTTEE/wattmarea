@@ -51,7 +51,19 @@ export interface Prices {
   vat_pct: number;
   current: Price | null;
   today: { date: string; prices: DayPrice[] };
-  tomorrow: { date: string; prices: DayPrice[] };
+}
+export type Zoom = "day" | "week" | "month";
+type Both = { price_kwh: number; base_kwh: number };
+/** Precios de un día, una semana o un mes. En el mes, `prices` viene vacío. */
+export interface PriceHistory {
+  view: Zoom;
+  from: string;
+  to: string;
+  first: string;
+  timezone: string;
+  /** Días que no se han podido descargar. */
+  missing: number;
+  days: { date: string; mean: Both; min: Both; max: Both; band: Band; prices: DayPrice[] }[];
 }
 export interface Total {
   kwh: number;
@@ -89,6 +101,10 @@ export interface DeviceUsage {
   active: boolean;
   /** Solo si empezó a medirse con el periodo ya empezado. */
   since: string | null;
+  /** Veces que se ha usado. Solo en los reconocidos por el asistente: su consumo es una estimación. */
+  uses: number | null;
+  /** Aparatos reconocidos dentro de esta pinza. Ya están en su total. */
+  parts: { kind: Appliance; uses: number; total: Total }[];
   power: { at: string; watts: number } | null;
   total: Total;
   /** Consumo de cada barra. Faltan las que no tienen. */
@@ -96,6 +112,50 @@ export interface DeviceUsage {
 }
 export type DevicesUsage = HistoryBase & { devices: DeviceUsage[]; rest: Total; slots: string[] };
 
+export const RANGES = {
+  "24h": "24 h",
+  "1w": "1 sem",
+  "1m": "1 mes",
+  "3m": "3 mes",
+  "6m": "6 mes",
+  "1y": "1 año",
+} as const;
+export type Range = keyof typeof RANGES;
+export interface UsageSegment {
+  from: string;
+  to: string;
+  /** Menor que la duración si la marca agrupa varias horas. */
+  on_secs: number;
+  kwh: number;
+  /** Falta si no hay precio. */
+  cost: number | null;
+  cost_base: number | null;
+  band: Band | null;
+}
+export interface UsageTimeline {
+  range: Range;
+  from: string;
+  to: string;
+  first: string | null;
+  timezone: string;
+  /** Horas que agrupa cada marca. Sin valor, los tramos son exactos. */
+  step_hours: number | null;
+  min_watts: number;
+  ticks: string[];
+  devices: {
+    id: string;
+    name: string;
+    /** Reconocido por el asistente, no medido por una pinza propia. */
+    detected: boolean;
+    on_secs: number;
+    kwh: number;
+    cost: number;
+    cost_base: number;
+    /** Periodos con lecturas. */
+    measured: [string, string][];
+    segments: UsageSegment[];
+  }[];
+}
 export interface Standby {
   /** Días terminados con lecturas suficientes. */
   days: { date: string; watts: number }[];
@@ -148,8 +208,40 @@ export interface Meter {
   last_poll_at: string | null;
   last_poll_error: string | null;
 }
+export interface Activation {
+  id: string;
+  /** Pinza en la que se ha visto, si no es la general. */
+  meter: string | null;
+  started_at: string;
+  ended_at: string;
+  running: boolean;
+  cut: boolean;
+  wh: number;
+  heats: { from: string; to: string; watts: number }[];
+  /** De más a menos probable. Suman 1 con «unknown». */
+  guesses: [Appliance | "unknown", number][];
+  /** Lo que ha dicho una persona. */
+  label: Appliance | null;
+}
+export interface Activations {
+  enabled: boolean;
+  known: Appliance[];
+  timezone: string;
+  /** Desde aquí se asigna solo. */
+  sure: number;
+  likely: number;
+  activations: Activation[];
+  /** Aciertos en lo que ya tiene respuesta. */
+  hits: { kind: Appliance; right: number; total: number }[];
+}
 export interface AssistantStatus {
   enabled: boolean;
+  /** Aparatos que hay en casa. Vacío: todos los conocidos. */
+  appliances: Appliance[];
+  known: Appliance[];
+  /** A quién se pregunta por Telegram. */
+  channel: string | null;
+  people: { id: string; name: string }[];
   /** Últimas 24 horas. */
   readings: {
     count: number;

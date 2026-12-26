@@ -68,7 +68,7 @@ impl Telegram {
         let res = self
             .call(
                 "getUpdates",
-                json!({ "offset": offset, "timeout": LONG_POLL_SECS, "allowed_updates": ["message"] }),
+                json!({ "offset": offset, "timeout": LONG_POLL_SECS, "allowed_updates": ["message", "callback_query"] }),
             )
             .await?;
         res.as_array()
@@ -77,6 +77,7 @@ impl Telegram {
             .map(|u| {
                 let msg = &u["message"];
                 let private = msg["chat"]["type"] == "private";
+                let press = &u["callback_query"];
                 Ok(Update {
                     id: u["update_id"].as_i64().context("update_id")?,
                     private_text: msg["chat"]["id"]
@@ -84,16 +85,58 @@ impl Telegram {
                         .zip(msg["text"].as_str())
                         .filter(|_| private)
                         .map(|(chat, text)| (chat.to_string(), text.to_owned())),
+                    press: press["id"].as_str().zip(press["data"].as_str()).and_then(|(id, data)| {
+                        let msg = &press["message"];
+                        Some(Press {
+                            id: id.to_owned(),
+                            chat: msg["chat"]["id"].as_i64()?.to_string(),
+                            message: msg["message_id"].as_i64()?,
+                            data: data.to_owned(),
+                        })
+                    }),
                 })
             })
             .collect()
     }
+
+    /// Mensaje con botones. Cada uno lleva su texto y lo que devuelve al pulsarlo (64 bytes como mucho).
+    pub async fn ask(&self, chat: &str, text: &str, buttons: &[(String, String)]) -> anyhow::Result<()> {
+        let payload = json!({ "chat_id": chat, "text": text, "reply_markup": keyboard(buttons) });
+        self.call("sendMessage", payload).await.map(drop)
+    }
+
+    /// Cierra el botón pulsado y sustituye la pregunta, que se queda sin botones.
+    pub async fn answer_press(&self, p: &Press, text: Option<&str>) -> anyhow::Result<()> {
+        let note = if text.is_some() { "" } else { "Este botón ya no sirve." };
+        self.call("answerCallbackQuery", json!({ "callback_query_id": p.id, "text": note })).await?;
+        if let Some(text) = text {
+            let payload = json!({ "chat_id": p.chat, "message_id": p.message, "text": text });
+            self.call("editMessageText", payload).await?;
+        }
+        Ok(())
+    }
+}
+
+/// Dos botones por fila.
+fn keyboard(buttons: &[(String, String)]) -> Value {
+    let button = |(text, data): &(String, String)| json!({ "text": text, "callback_data": data });
+    let rows: Vec<Vec<_>> = buttons.chunks(2).map(|row| row.iter().map(button).collect()).collect();
+    json!({ "inline_keyboard": rows })
+}
+
+/// Un botón pulsado.
+pub struct Press {
+    pub id: String,
+    pub chat: String,
+    pub message: i64,
+    pub data: String,
 }
 
 pub struct Update {
     pub id: i64,
     /// Chat y texto, solo en conversaciones privadas.
     pub private_text: Option<(String, String)>,
+    pub press: Option<Press>,
 }
 
 #[async_trait]

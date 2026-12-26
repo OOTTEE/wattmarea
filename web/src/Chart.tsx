@@ -6,16 +6,20 @@ export const BANDS: [Band, string][] = [
   ["mid", "Media"],
   ["high", "Cara"],
 ];
-const bandName = (b: Band) => BANDS.find(([k]) => k === b)![1];
+export const bandName = (b: Band) => BANDS.find(([k]) => k === b)![1];
 
 export interface Bar {
   key: string;
   label: string;
+  /** Etiqueta para pantallas estrechas. */
+  narrow?: string;
   value: number;
   /** Segunda línea del detalle y columna extra de la tabla. */
   extra?: string;
   current?: boolean;
   band?: Band;
+  /** Raya vertical antes de la barra. */
+  divider?: boolean;
 }
 
 const H = 220;
@@ -30,11 +34,14 @@ function step(range: number) {
   return ([1, 2, 2.5, 5, 10].find((m) => m * pow >= raw) ?? 10) * pow;
 }
 
-/** Escala que incluye el cero. `unit` es el máximo si todos los valores son cero. */
-export function ticksFor(values: number[], unit = 1) {
-  const max = Math.max(0, ...values);
+/**
+ * Escala que incluye el cero. `unit` es el máximo si todos los valores son cero.
+ * Con `atLeast` el eje llega siempre hasta ahí, para poder comparar unos días con otros.
+ */
+export function ticksFor(values: number[], unit = 1, atLeast = 0) {
+  const max = Math.max(atLeast, ...values);
   const min = Math.min(0, ...values);
-  const st = step(max - min || unit);
+  const st = atLeast > 0 && max === atLeast ? atLeast / 5 : step(max - min || unit);
   const lo = Math.floor(min / st + 1e-9) * st;
   const hi = Math.max(Math.ceil(max / st - 1e-9) * st, lo + st);
   return { lo, hi, ticks: Array.from({ length: Math.round((hi - lo) / st) + 1 }, (_, i) => lo + i * st) };
@@ -46,9 +53,20 @@ export function BarChart(props: {
   format: (n: number) => string;
   unit: string;
   extraName?: string;
-  labelEvery?: number;
+  /** Una etiqueta cada tantas barras, o `given` para poner las que no estén vacías. */
+  labelEvery?: number | "given";
   /** Muestra el título encima. */
   caption?: boolean;
+  /** Alto mínimo del eje vertical. */
+  atLeast?: number;
+  /** Línea de puntos a esta altura. */
+  reference?: number;
+  /** Nombre de la marca de la barra actual. */
+  here?: string;
+  /** Con `false`, la leyenda no lleva el intervalo de valores. */
+  legendRange?: boolean;
+  /** Abre el día de una barra: clic, Intro o segundo toque. */
+  onPick?: (i: number) => void;
 }) {
   const { bars, format, unit } = props;
   const box = useRef<HTMLDivElement>(null);
@@ -61,12 +79,13 @@ export function BarChart(props: {
   }, []);
   useEffect(() => setActive(undefined), [bars.length]);
 
-  const { ticks, lo, hi } = ticksFor(bars.map((b) => b.value));
+  const { ticks, lo, hi } = ticksFor([...bars.map((b) => b.value), props.reference ?? 0], 1, props.atLeast);
   const y = (v: number) => TOP + ((hi - v) / (hi - lo)) * (H - TOP - BOTTOM);
   const band = Math.max(0, width - LEFT) / Math.max(1, bars.length);
   const bw = Math.max(1, Math.min(24, band - 2));
   const x = (i: number) => LEFT + band * i + (band - bw) / 2;
-  const every = (props.labelEvery ?? 1) * (band * (props.labelEvery ?? 1) < 34 ? 2 : 1);
+  const asked = props.labelEvery === "given" ? 1 : (props.labelEvery ?? 1);
+  const every = props.labelEvery === "given" ? 1 : asked * (band * asked < 34 ? 2 : 1);
   const tick = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 3 });
 
   const path = (i: number, v: number) => {
@@ -76,6 +95,13 @@ export function BarChart(props: {
     const l = x(i);
     return `M${l},${y0}V${y1 + s * r}Q${l},${y1} ${l + r},${y1}H${l + bw - r}Q${l + bw},${y1} ${l + bw},${y1 + s * r}V${y0}Z`;
   };
+  /** Barra bajo el puntero. */
+  const at = (e: React.MouseEvent<HTMLElement>) => {
+    const i = Math.floor((e.clientX - e.currentTarget.getBoundingClientRect().left - LEFT) / band);
+    return i >= 0 && i < bars.length ? i : undefined;
+  };
+  // Con el dedo, el primer toque enseña el detalle y el segundo abre.
+  const tap = useRef({ touch: false, again: false });
   const move = (d: number) => setActive((a) => Math.min(bars.length - 1, Math.max(0, (a ?? (d > 0 ? -1 : bars.length)) + d)));
   const shown = active === undefined ? undefined : bars[active];
   const now = bars.findIndex((b) => b.current);
@@ -94,29 +120,37 @@ export function BarChart(props: {
           {legend.map((l) => (
             <li key={l.band}>
               <i className={`swatch ${l.band}`} /> {l.name}{" "}
-              <span className="muted">
-                {format(Math.min(...l.values))}–{format(Math.max(...l.values))}
-              </span>
+              {props.legendRange !== false && (
+                <span className="muted">
+                  {format(Math.min(...l.values))}–{format(Math.max(...l.values))}
+                </span>
+              )}
             </li>
           ))}
         </ul>
       )}
       <div
         ref={box}
-        className="plot"
+        className={`plot ${props.onPick ? "pickable" : ""}`}
         tabIndex={0}
         role="img"
-        aria-label={`${props.title}. Los valores están en la tabla.`}
-        onPointerMove={(e) => {
-          const px = e.clientX - e.currentTarget.getBoundingClientRect().left - LEFT;
-          const i = Math.floor(px / band);
-          setActive(i >= 0 && i < bars.length ? i : undefined);
+        aria-label={`${props.title}. Los valores están en la tabla.${props.onPick ? " Flechas para recorrer e Intro para abrir el día." : ""}`}
+        onPointerDown={(e) => {
+          const i = at(e);
+          tap.current = { touch: e.pointerType === "touch", again: i !== undefined && i === active };
+          setActive(i);
         }}
-        onPointerLeave={() => setActive(undefined)}
+        onPointerMove={(e) => setActive(at(e))}
+        onPointerLeave={(e) => e.pointerType !== "touch" && setActive(undefined)}
+        onClick={(e) => {
+          const i = at(e);
+          if (i !== undefined && (!tap.current.touch || tap.current.again)) props.onPick?.(i);
+        }}
         onBlur={() => setActive(undefined)}
         onKeyDown={(e) => {
           if (e.key === "ArrowRight") move(1);
           else if (e.key === "ArrowLeft") move(-1);
+          else if (e.key === "Enter" && props.onPick && active !== undefined) props.onPick(active);
           else return;
           e.preventDefault();
         }}
@@ -133,22 +167,28 @@ export function BarChart(props: {
             ))}
             {bars.map((b, i) => (
               <g key={b.key}>
+                {b.divider && i > 0 && (
+                  <line x1={LEFT + band * i} x2={LEFT + band * i} y1={TOP} y2={H - BOTTOM} className="grid" />
+                )}
                 <path
                   d={path(i, b.value)}
                   className={`bar ${b.band ?? ""} ${active !== undefined && i !== active ? "dim" : ""}`}
                 />
-                {i % every === 0 && (
+                {i % every === 0 && b.label && (
                   <text x={x(i) + bw / 2} y={H - 6} textAnchor="middle">
-                    {b.label}
+                    {width < 420 ? (b.narrow || b.label) : b.label}
                   </text>
                 )}
               </g>
             ))}
+            {props.reference !== undefined && (
+              <line x1={LEFT} x2={width} y1={y(props.reference)} y2={y(props.reference)} className="reference" />
+            )}
             {now >= 0 && (
               <g className="here">
                 <line x1={x(now) + bw / 2} x2={x(now) + bw / 2} y1={TOP - 4} y2={y(Math.max(0, bars[now]!.value)) - 3} />
                 <text x={Math.min(width - 22, Math.max(LEFT + 22, x(now) + bw / 2))} y={TOP - 9} textAnchor="middle">
-                  Ahora
+                  {props.here ?? "Ahora"}
                 </text>
               </g>
             )}
@@ -168,6 +208,7 @@ export function BarChart(props: {
             <span>{shown.key}</span>
             {shown.band && <span>Franja {bandName(shown.band).toLowerCase()}</span>}
             {shown.extra && <span>{shown.extra}</span>}
+            {props.onPick && <span>Pulsa para abrir el día</span>}
           </div>
         )}
       </div>

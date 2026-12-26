@@ -14,6 +14,8 @@ const LEFT: f64 = 70.0;
 const RIGHT: f64 = 24.0;
 const TOP: f64 = 128.0;
 const BOTTOM: f64 = 52.0;
+/// €/kWh hasta los que llega siempre el eje, como en la web: así un día barato se ve barato.
+const SCALE: f64 = 0.5;
 
 // Pasan la comprobación para daltonismo; además se rotulan el mínimo y el máximo.
 const fn color(band: Band) -> &'static str {
@@ -54,10 +56,10 @@ fn number(v: f64, decimals: usize) -> String {
 }
 
 fn svg(date: NaiveDate, bars: &[Bar]) -> String {
-    let max = bars.iter().map(|b| b.value).fold(0.0, f64::max);
+    let max = bars.iter().map(|b| b.value).fold(SCALE, f64::max);
     let min = bars.iter().map(|b| b.value).fold(0.0, f64::min);
-    let st = step(if max > min { max - min } else { 1.0 });
-    let hi = ((max / st - 1e-9).ceil() * st).max(if min < 0.0 { 0.0 } else { st });
+    let st = if max > SCALE { step(max - min) } else { SCALE / 5.0 };
+    let hi = (max / st - 1e-9).ceil() * st;
     let lo = (min / st + 1e-9).floor() * st;
     let y = |v: f64| TOP + (hi - v) / (hi - lo) * (H - TOP - BOTTOM);
     let band = (W - LEFT - RIGHT) / bars.len() as f64;
@@ -171,6 +173,19 @@ mod tests {
             assert!(render(date, &b).unwrap().starts_with(b"\x89PNG"));
         }
         assert!(render(date, &[]).is_err());
+    }
+
+    #[test]
+    fn cheap_days_look_cheap() {
+        let date = NaiveDate::from_ymd_opt(2026, 12, 25).unwrap();
+        // El eje llega a 0,5 aunque el día sea barato, y crece si hace falta.
+        let top = |v: f64| {
+            let text = svg(date, &bars(24, |_| v));
+            ["0,5", "0,6", "0,8"].map(|t| text.contains(&format!(">{t}</text>")))
+        };
+        assert_eq!(top(0.05), [true, false, false]);
+        assert_eq!(top(0.5), [true, false, false]);
+        assert_eq!(top(0.7), [false, true, true]);
     }
 
     #[test]

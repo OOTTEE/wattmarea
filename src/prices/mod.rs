@@ -71,7 +71,7 @@ pub fn final_kwh(price_mwh: Decimal, factor: Decimal) -> Decimal {
 }
 
 /// Franja de un precio dentro de su día.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Band {
     Low,
@@ -92,7 +92,11 @@ impl Band {
 /// Divide en tres partes iguales la distancia entre el mínimo y el máximo.
 /// Los impuestos son proporcionales, así que no cambian la franja.
 pub fn bands(prices: &[PricePoint]) -> Vec<Band> {
-    let values = || prices.iter().map(|p| p.price_mwh);
+    bands_of(&prices.iter().map(|p| p.price_mwh).collect::<Vec<_>>())
+}
+
+pub fn bands_of(prices: &[Decimal]) -> Vec<Band> {
+    let values = || prices.iter().copied();
     let (Some(min), Some(max)) = (values().min(), values().max()) else { return Vec::new() };
     let third = (max - min) / Decimal::from(3);
     values()
@@ -110,7 +114,14 @@ pub fn bands(prices: &[PricePoint]) -> Vec<Band> {
         .collect()
 }
 
+/// Primer día del PVPC con el formato actual. Antes había otra tarifa.
+pub const FIRST_DAY: NaiveDate = NaiveDate::from_ymd_opt(2021, 6, 1).unwrap();
+/// Días que se descargan a la vez.
+const PARALLEL_DAYS: usize = 4;
+
 pub struct PriceService {
+    /// Una descarga de días pasados a la vez: quien espera se encuentra el trabajo hecho.
+    past: tokio::sync::Mutex<()>,
     db: PgPool,
     /// En orden de preferencia.
     providers: Vec<Box<dyn PriceProvider>>,
@@ -118,7 +129,7 @@ pub struct PriceService {
 
 impl PriceService {
     pub fn new(db: PgPool, providers: Vec<Box<dyn PriceProvider>>) -> Self {
-        Self { db, providers }
+        Self { past: Default::default(), db, providers }
     }
 
     pub fn pvpc(db: PgPool) -> anyhow::Result<Self> {
@@ -137,6 +148,15 @@ impl PriceService {
 
     pub async fn day(&self, zone: &Zone, date: NaiveDate) -> anyhow::Result<Vec<PricePoint>> {
         let (from, to) = day_bounds(date, zone.tz);
+        self.between(zone, from, to).await
+    }
+
+    pub async fn between(
+        &self,
+        zone: &Zone,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+    ) -> anyhow::Result<Vec<PricePoint>> {
         Ok(sqlx::query_as(
             "SELECT * FROM prices WHERE zone = $1 AND starts_at >= $2 AND starts_at < $3 ORDER BY starts_at",
         )
@@ -183,6 +203,25 @@ impl PriceService {
             }
         }
         self.all_complete(date).await
+    }
+
+    /// Descarga varios días. Se puede interrumpir: lo ya guardado queda.
+    pub async fn ensure_days(&self, dates: &[NaiveDate]) {
+        let _turn = self.past.lock().await;
+        for chunk in dates.chunks(PARALLEL_DAYS) {
+            let mut days = [None; PARALLEL_DAYS];
+            for (slot, d) in days.iter_mut().zip(chunk) {
+                *slot = Some(*d);
+            }
+            let get = async |d: Option<NaiveDate>| {
+                if let Some(d) = d
+                    && let Err(e) = self.ensure_day(d).await
+                {
+                    tracing::warn!(date = %d, error = format!("{e:#}"), "no se han podido guardar los precios");
+                }
+            };
+            tokio::join!(get(days[0]), get(days[1]), get(days[2]), get(days[3]));
+        }
     }
 
     async fn all_complete(&self, date: NaiveDate) -> anyhow::Result<bool> {

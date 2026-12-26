@@ -14,7 +14,7 @@ use sqlx::PgPool;
 use tower::ServiceExt;
 use uuid::Uuid;
 use wattmarea::{
-    AppState, api, bot,
+    AppState, api, assistant, bot,
     config::Config,
     crypto, energy, jobs, notify,
     prices::{PricePoint, PriceProvider, PriceService, ZONES, day_bounds, pvpc::Esios},
@@ -191,7 +191,15 @@ async fn login_is_rate_limited_and_logout_ends_the_session(db: PgPool) {
 #[sqlx::test]
 async fn private_routes_need_login(db: PgPool) {
     let app = api::router(state(db, None, None));
-    for uri in ["/api/me", "/api/prices", "/api/energy", "/api/shelly", "/api/channels", "/api/assistant"] {
+    for uri in [
+        "/api/me",
+        "/api/prices",
+        "/api/prices/history?view=day",
+        "/api/energy",
+        "/api/shelly",
+        "/api/channels",
+        "/api/assistant",
+    ] {
         assert_eq!(call(&app, Method::GET, uri, "", Value::Null).await.status, 401, "{uri}");
     }
 }
@@ -1155,4 +1163,472 @@ async fn standby_ignores_partial_days_and_warns_once(db: PgPool) {
         .unwrap();
     let r = get(&a).await;
     assert_eq!((&r["exports"], &r["watts"]), (&json!(true), &Value::Null));
+}
+
+#[sqlx::test]
+async fn usage_shows_when_each_device_was_on(db: PgPool) {
+    let s = state(db.clone(), None, None);
+    let app = api::router(s.clone());
+    let u = user(&db, "a@example.com").await;
+    user(&db, "b@example.com").await;
+    let cookie = login(&app, "a@example.com").await;
+    let date = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+    seed_prices(&s, date).await; // Suben cada hora: 8 baratas, 8 medias y 8 caras.
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "INSERT INTO devices (user_id, shelly_id, channel, role, name, created_at)
+         VALUES ($1, 'Horno', 0, 'sub', 'Horno', '-infinity'), ($1, 'casa', 0, 'main', 'Casa', '-infinity')
+         RETURNING id",
+    )
+    .bind(u)
+    .fetch_all(&db)
+    .await
+    .unwrap();
+    // De 6:00 a 12:00 hora de Madrid, 5 W en reposo y 1200 W de 7:30 a 8:30, a caballo de dos franjas.
+    // Las lecturas de 10:00 a 11:00 faltan.
+    let start = day_bounds(date, ZONES[0].tz).0;
+    let mut wh = 0.0;
+    for i in 0..=72 {
+        let minute = 360 + i * 5;
+        wh += if (455..=510).contains(&minute) { 100.0 } else { 5.0 / 12.0 };
+        if (605..660).contains(&minute) {
+            continue;
+        }
+        for id in &ids {
+            let r = Reading { power_w: 0.0, total_wh: wh, ..Default::default() };
+            energy::record(&db, u, *id, start + TimeDelta::minutes(minute), &r).await.unwrap();
+        }
+    }
+    let get = async |query: &str, cookie: &str| {
+        call(&app, Method::GET, &format!("/api/energy/usage?{query}"), cookie, Value::Null).await
+    };
+    let time = |h: i64, m: i64| start + TimeDelta::minutes(h * 60 + m);
+    let parse = |v: &Value| v.as_str().unwrap().parse::<DateTime<Utc>>().unwrap();
+
+    let r = get("range=24h&to=2026-12-01T23:00:00Z", &cookie).await.body;
+    let devices = r["devices"].as_array().unwrap();
+    assert_eq!(devices.len(), 1, "solo las excluidas");
+    let d = &devices[0];
+    let segments = d["segments"].as_array().unwrap();
+    let seen: Vec<_> =
+        segments.iter().map(|x| (parse(&x["from"]), parse(&x["to"]), x["band"].as_str().unwrap())).collect();
+    assert_eq!(seen, [(time(7, 30), time(8, 0), "low"), (time(8, 0), time(8, 30), "mid")]);
+    assert_eq!(d["on_secs"], 3600);
+    assert!((d["kwh"].as_f64().unwrap() - 1.2).abs() < 1e-6);
+    // 0,6 kWh a 107 €/MWh y 0,6 a 108, sin impuestos.
+    assert!((d["cost_base"].as_f64().unwrap() - 0.129).abs() < 1e-5, "{d}");
+    let measured: Vec<_> =
+        d["measured"].as_array().unwrap().iter().map(|m| (parse(&m[0]), parse(&m[1]))).collect();
+    assert_eq!(measured, [(time(6, 0), time(10, 0)), (time(11, 0), time(12, 0))]);
+
+    // Al alejar, una marca por hora, por 6 horas o por día, con el mismo total.
+    for (range, marks) in [("1w", 2), ("1m", 2), ("3m", 1), ("6m", 1), ("1y", 1)] {
+        let r = get(&format!("range={range}&to=2026-12-02T10:00:00Z"), &cookie).await.body;
+        let d = &r["devices"][0];
+        assert_eq!(d["segments"].as_array().unwrap().len(), marks, "{range}");
+        assert_eq!(d["on_secs"], 3600, "{range}");
+    }
+    // La ventana recorta el uso que ya estaba en marcha.
+    let r = get("range=24h&to=2026-12-02T07:00:00Z", &cookie).await.body;
+    assert_eq!(r["devices"][0]["on_secs"], 1800);
+
+    let other = login(&app, "b@example.com").await;
+    assert_eq!(get("range=1m", &other).await.body["devices"], json!([]));
+    assert_eq!(get("range=2h", &cookie).await.status, 400);
+    assert_eq!(get("range=24h&to=1990-01-01T00:00:00Z", &cookie).await.status, 400);
+}
+
+/// Lecturas cada 10 s: cada (segundo, vatios) dura hasta el siguiente.
+async fn fine(db: &PgPool, device: Uuid, from: DateTime<Utc>, levels: &[(i64, f64)], until: i64) {
+    let secs: Vec<i64> = levels.iter().map(|l| l.0).collect();
+    let watts: Vec<f64> = levels.iter().map(|l| l.1).collect();
+    sqlx::query(
+        "INSERT INTO power_fine (device_id, taken_at, power_w)
+         SELECT $1, $2 + s * interval '1 second',
+                (SELECT w FROM unnest($3::bigint[], $4::float8[]) l(f, w) WHERE f <= s ORDER BY f DESC LIMIT 1)
+         FROM generate_series(0, $5, 10) s",
+    )
+    .bind(device)
+    .bind(from)
+    .bind(secs)
+    .bind(watts)
+    .bind(until)
+    .execute(db)
+    .await
+    .unwrap();
+}
+
+/// Casa con el asistente activado y Telegram simulado, vinculado al chat 42.
+async fn assistant_home(db: &PgPool) -> (MockServer, AppState, Router, Uuid, Uuid, String) {
+    let tg = MockServer::start().await;
+    let ok = ResponseTemplate::new(200).set_body_json(json!({"ok": true, "result": {}}));
+    Mock::given(method("POST")).respond_with(ok).mount(&tg).await;
+    let s = state(db.clone(), None, Some(&tg.uri()));
+    let app = api::router(s.clone());
+    let u = user(db, "a@example.com").await;
+    let cookie = login(&app, "a@example.com").await;
+    let main: Uuid = sqlx::query_scalar(
+        "INSERT INTO devices (user_id, shelly_id, channel, name) VALUES ($1, 'x', 0, 'General') RETURNING id",
+    )
+    .bind(u)
+    .fetch_one(db)
+    .await
+    .unwrap();
+    let channel: Uuid = sqlx::query_scalar(
+        "INSERT INTO notification_channels (user_id, kind, name, address, verified_at)
+         VALUES ($1, 'telegram', 'Ana', '42', now()) RETURNING id",
+    )
+    .bind(u)
+    .fetch_one(db)
+    .await
+    .unwrap();
+    let body = json!({"enabled": true, "channel": channel, "appliances": ["washer", "dishwasher", "hob"]});
+    assert_eq!(call(&app, Method::PUT, "/api/assistant", &cookie, body).await.status, 204);
+    (tg, s, app, u, main, cookie)
+}
+
+/// Dos calentamientos separados dos horas: 02:10 y 04:20, hora de Madrid.
+const DISHWASHER: &[(i64, f64)] = &[(0, 120.0), (600, 2150.0), (1140, 125.0), (8400, 2170.0), (8800, 120.0)];
+
+async fn sent(tg: &MockServer) -> Vec<Value> {
+    let r = tg.received_requests().await.unwrap();
+    r.iter().map(|r| serde_json::from_slice(&r.body).unwrap()).collect()
+}
+
+#[sqlx::test]
+async fn assistant_asks_once_by_day_and_learns_from_the_answer(db: PgPool) {
+    let (tg, s, _app, u, main, _) = assistant_home(&db).await;
+    fine(&db, main, at(20, 1, 0, 0), DISHWASHER, 14_400).await;
+    let now = at(20, 5, 0, 0);
+    assistant::detect(&s, now).await.unwrap();
+    assistant::detect(&s, now + TimeDelta::minutes(5)).await.unwrap();
+    let rows: Vec<assistant::Activation> = assistant::recent(&db, u, at(19, 0, 0, 0)).await.unwrap();
+    assert_eq!(rows.len(), 1, "repetir no duplica: {rows:?}");
+    let a = &rows[0];
+    assert_eq!((a.started_at, a.ended_at, a.heats.len()), (at(20, 1, 10, 0), at(20, 3, 26, 40), 2));
+    assert!((a.wh - 530.0).abs() < 15.0, "{}", a.wh);
+    assert_eq!(a.best().unwrap().0, "dishwasher");
+
+    // De madrugada no se pregunta. Después, una sola vez.
+    assistant::ask(&s, now).await.unwrap();
+    assert!(sent(&tg).await.is_empty());
+    let morning = at(20, 8, 5, 0);
+    assistant::ask(&s, morning).await.unwrap();
+    assistant::ask(&s, morning + TimeDelta::minutes(5)).await.unwrap();
+    let q = sent(&tg).await;
+    assert_eq!(q.len(), 1);
+    assert_eq!(q[0]["chat_id"], "42");
+    let text = q[0]["text"].as_str().unwrap();
+    assert!(text.starts_with("Hoy a las 02:10") && text.contains("2 veces, 16 min en total"), "{text}");
+    let button = &q[0]["reply_markup"]["inline_keyboard"][0][0];
+    assert_eq!(button["text"], "Lavavajillas");
+    let data = button["callback_data"].as_str().unwrap();
+    assert!(data.len() <= 64, "límite de Telegram");
+
+    // Otro chat no puede responder, ni inventarse un aparato.
+    let press = async |chat: &str, data: &str, at| assistant::press(&s, chat, data, at).await.unwrap();
+    assert_eq!(press("43", data, morning).await, None);
+    assert_eq!(press("42", &format!("a:{}:cohete", a.id), morning).await, None);
+    assert!(press("42", data, morning + TimeDelta::hours(25)).await.unwrap().contains("caducado"));
+    assert!(press("42", data, morning).await.unwrap().contains("lavavajillas"));
+    assert!(press("42", &format!("a:{}:hob", a.id), morning).await.unwrap().contains("respondida"));
+    assert_eq!(assistant::hits(&db, u).await.unwrap(), [("dishwasher".to_owned(), 1, 1)]);
+
+    // Al día siguiente, más seguro gracias al ejemplo.
+    fine(&db, main, at(21, 1, 0, 0), DISHWASHER, 14_400).await;
+    assistant::detect(&s, at(21, 5, 0, 0)).await.unwrap();
+    let rows = assistant::recent(&db, u, at(19, 0, 0, 0)).await.unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows[0].best().unwrap().1 > a.best().unwrap().1);
+    assert_eq!(rows[1].label.as_deref(), Some("dishwasher"), "la respuesta no se pierde");
+}
+
+#[sqlx::test]
+async fn announced_cycle_becomes_an_example(db: PgPool) {
+    let (_tg, s, _app, u, main, _) = assistant_home(&db).await;
+    let start = at(20, 1, 0, 0);
+    assert_eq!(assistant::press(&s, "43", "p:washer", start).await.unwrap(), None);
+    assert!(assistant::press(&s, "42", "p:washer", start).await.unwrap().unwrap().contains("lavadora"));
+    // Un hervidor de dos minutos antes de la lavadora no cuenta.
+    let levels = [(0, 100.0), (300, 2100.0), (420, 100.0), (1200, 2100.0), (2100, 400.0), (3000, 100.0)];
+    fine(&db, main, start, &levels, 7200).await;
+    assistant::detect(&s, at(20, 3, 0, 0)).await.unwrap();
+    let rows = assistant::recent(&db, u, start).await.unwrap();
+    let labels: Vec<_> = rows.iter().map(|a| (a.started_at, a.label.as_deref())).collect();
+    assert_eq!(labels, [(at(20, 1, 20, 0), Some("washer")), (at(20, 1, 5, 0), None)]);
+    let pending: Option<String> = sqlx::query_scalar("SELECT profile_kind FROM users WHERE id = $1")
+        .bind(u)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(pending, None, "solo vale para un ciclo");
+}
+
+#[sqlx::test]
+async fn grouped_appliances_are_not_looked_for_in_the_house(db: PgPool) {
+    let (_tg, s, _app, u, main, _) = assistant_home(&db).await;
+    let group: Uuid = sqlx::query_scalar(
+        "INSERT INTO devices (user_id, shelly_id, channel, name, role, appliances)
+         VALUES ($1, 'x', 1, 'Cocina', 'sub', '{oven,microwave}') RETURNING id",
+    )
+    .bind(u)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let start = at(20, 1, 0, 0);
+    fine(&db, main, start, &[(0, 100.0), (600, 1300.0), (760, 100.0)], 3600).await;
+    fine(&db, group, start, &[(0, 2.0), (600, 1202.0), (760, 2.0)], 3600).await;
+    assistant::detect(&s, at(20, 2, 0, 0)).await.unwrap();
+    let rows = assistant::recent(&db, u, start).await.unwrap();
+    assert_eq!(rows.len(), 1, "una vez, no también en la casa: {rows:?}");
+    assert_eq!(rows[0].meter.as_deref(), Some("Cocina"));
+    assert_eq!(rows[0].best().unwrap().0, "microwave");
+    assert!(rows[0].guesses.iter().all(|g| ["oven", "microwave", "unknown"].contains(&g.0.as_str())));
+}
+
+#[sqlx::test]
+async fn assistant_answers_are_private(db: PgPool) {
+    let (tg, s, app, u, main, cookie) = assistant_home(&db).await;
+    // Fechas reales: la web solo enseña los últimos 14 días.
+    let start = Utc::now() - TimeDelta::hours(5);
+    fine(&db, main, start, DISHWASHER, 14_400).await;
+    assistant::detect(&s, Utc::now()).await.unwrap();
+    let get =
+        async |c: &str| call(&app, Method::GET, "/api/assistant/activations", c, Value::Null).await.body;
+    let r = get(&cookie).await;
+    let uri = format!("/api/assistant/activations/{}", r["activations"][0]["id"].as_str().unwrap());
+    user(&db, "b@example.com").await;
+    let other = login(&app, "b@example.com").await;
+    assert_eq!(get(&other).await["activations"], json!([]));
+    let put =
+        async |c: &str, kind: Value| call(&app, Method::PUT, &uri, c, json!({"kind": kind})).await.status;
+    assert_eq!(put(&other, json!("hob")).await, 404);
+    assert_eq!(put(&cookie, json!("cohete")).await, 400);
+    assert_eq!(put(&cookie, json!("hob")).await, 204);
+    let r = get(&cookie).await;
+    assert_eq!(r["activations"][0]["label"], "hob");
+    assert_eq!(r["hits"], json!([{"kind": "hob", "right": 0, "total": 1}]), "se había equivocado");
+    assert_eq!(put(&cookie, Value::Null).await, 204);
+    assert_eq!(get(&cookie).await["hits"], json!([]));
+
+    // Solo se puede elegir un Telegram propio, y desactivado no pregunta.
+    let mine: Uuid = sqlx::query_scalar("SELECT id FROM notification_channels WHERE address = '42'")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    let set = async |c: &str, body: Value| call(&app, Method::PUT, "/api/assistant", c, body).await.status;
+    assert_eq!(set(&other, json!({"enabled": true, "channel": mine})).await, 400);
+    assert_eq!(set(&cookie, json!({"enabled": true, "appliances": ["cohete"]})).await, 400);
+    assert_eq!(set(&cookie, json!({"enabled": false})).await, 204);
+    assistant::ask(&s, Utc::now()).await.unwrap();
+    assert!(sent(&tg).await.is_empty());
+    let r = call(&app, Method::GET, "/api/assistant", &cookie, Value::Null).await.body;
+    assert_eq!((&r["channel"], r["appliances"].as_array().unwrap().len()), (&json!(mine), 3), "se conservan");
+
+    call(&app, Method::DELETE, "/api/assistant", &cookie, Value::Null).await;
+    assert!(assistant::recent(&db, u, start - TimeDelta::days(1)).await.unwrap().is_empty());
+}
+
+#[sqlx::test]
+async fn bot_handles_the_profile_menu_and_buttons(db: PgPool) {
+    let (tg, s, _app, u, _main, _) = assistant_home(&db).await;
+    tg.reset().await;
+    let updates = json!({"ok": true, "result": [
+        {"update_id": 1, "message": {"chat": {"id": 42, "type": "private"}, "text": "/perfilar"}},
+        {"update_id": 2, "message": {"chat": {"id": 7, "type": "private"}, "text": "/perfilar"}},
+        {"update_id": 3, "callback_query": {"id": "q", "data": "p:hob",
+            "message": {"message_id": 9, "chat": {"id": 42, "type": "private"}}}},
+    ]});
+    Mock::given(path("/botTOKEN/getUpdates"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(updates))
+        .mount(&tg)
+        .await;
+    let ok = ResponseTemplate::new(200).set_body_json(json!({"ok": true, "result": true}));
+    Mock::given(method("POST")).respond_with(ok).mount(&tg).await;
+    let mut offset = 0;
+    bot::poll(&s, &mut offset).await.unwrap();
+    assert_eq!(offset, 4);
+    let r = sent(&tg).await;
+    let menu = r[1]["reply_markup"]["inline_keyboard"].to_string();
+    assert!(menu.contains("p:washer") && menu.contains("p:hob") && !menu.contains("p:oven"), "{menu}");
+    assert!(r[2]["text"].as_str().unwrap().contains("persona elegida"));
+    assert_eq!((&r[3]["callback_query_id"], &r[4]["message_id"]), (&json!("q"), &json!(9)));
+    let kind: String = sqlx::query_scalar("SELECT profile_kind FROM users WHERE id = $1")
+        .bind(u)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(kind, "hob");
+}
+
+#[sqlx::test]
+async fn detected_appliances_come_out_of_the_rest_of_the_house(db: PgPool) {
+    let (_tg, s, app, u, main, cookie) = assistant_home(&db).await;
+    let group: Uuid = sqlx::query_scalar(
+        "INSERT INTO devices (user_id, shelly_id, channel, name, role, appliances)
+         VALUES ($1, 'X', 1, 'Cocina', 'sub', '{oven,microwave}') RETURNING id",
+    )
+    .bind(u)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    seed_prices(&s, day(20)).await;
+    // De 2:00 a 6:00 en Madrid: lavavajillas en la casa y horno en la pinza de la cocina.
+    let start = at(20, 1, 0, 0);
+    let oven = [(0, 0.0), (3600, 2000.0), (5400, 0.0)];
+    let house = [
+        (0, 120.0),
+        (600, 2150.0),
+        (1140, 125.0),
+        (3600, 2125.0),
+        (5400, 125.0),
+        (8400, 2170.0),
+        (8800, 120.0),
+    ];
+    fine(&db, main, start, &house, 14_400).await;
+    fine(&db, group, start, &oven, 14_400).await;
+    sqlx::query(
+        "INSERT INTO energy_hourly (user_id, hour, wh, zone, tax_factor, estimated)
+         SELECT $1, $2 + i * interval '1 hour', w, 'ES-PCB', 1.21, false
+         FROM unnest(ARRAY[420, 1120, 350, 120]) WITH ORDINALITY t(w, n), LATERAL (SELECT n - 1 AS i) x",
+    )
+    .bind(u)
+    .bind(start)
+    .execute(&db)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO device_hourly VALUES ($1, $2, 1000)")
+        .bind(group)
+        .bind(at(20, 2, 0, 0))
+        .execute(&db)
+        .await
+        .unwrap();
+    assistant::detect(&s, at(20, 5, 0, 0)).await.unwrap();
+    let get = async |uri: &str| call(&app, Method::GET, uri, &cookie, Value::Null).await.body;
+    let day_view = "/api/energy/devices?view=day&date=2026-12-20";
+    let line = "/api/energy/usage?range=24h&to=2026-12-20T12:00:00Z";
+    let kwh = |v: &Value| v["kwh"].as_f64().unwrap();
+
+    // Sin confirmar no cuenta.
+    let before = get(day_view).await;
+    assert_eq!(before["devices"].as_array().unwrap().len(), 1);
+    assert_eq!(get(line).await["devices"].as_array().unwrap().len(), 1);
+
+    for a in assistant::recent(&db, u, start).await.unwrap() {
+        let kind = if a.meter.is_some() { "oven" } else { "dishwasher" };
+        assert!(assistant::set_label(&db, u, a.id, Some(kind)).await.unwrap());
+    }
+    let r = get(day_view).await;
+    let list = r["devices"].as_array().unwrap();
+    let find = |name: &str| list.iter().find(|d| d["name"] == name).unwrap();
+    let dish = find("Lavavajillas");
+    // 540 s a 2027 W y 400 s a 2047 W.
+    assert!((kwh(&dish["total"]) - 0.532).abs() < 0.005, "{dish}");
+    assert_eq!((&dish["uses"], &dish["total"]["estimated"]), (&json!(1), &json!(true)));
+    let kitchen = find("Cocina");
+    assert_eq!((kwh(&kitchen["total"]), &kitchen["uses"]), (1.0, &Value::Null));
+    assert_eq!(kitchen["parts"][0]["kind"], "oven");
+    assert!((kwh(&kitchen["parts"][0]["total"]) - 1.0).abs() < 0.01);
+    assert_eq!(list.len(), 2, "el horno no se suma otra vez");
+    for f in ["kwh", "cost", "cost_base"] {
+        let v = |t: &Value| t[f].as_f64().unwrap();
+        let sum = v(&dish["total"]) + v(&kitchen["total"]) + v(&r["rest"]);
+        assert!((sum - v(&r["total"])).abs() < 1e-5, "{f}");
+        assert_eq!(v(&r["total"]), v(&before["total"]), "el total de la casa no cambia");
+    }
+    let slots = r["slots"].as_array().unwrap();
+    assert!(dish["series"].as_object().unwrap().keys().all(|k| slots.contains(&json!(k))));
+
+    let r = get(line).await;
+    let rows: Vec<_> = r["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| {
+            (d["name"].as_str().unwrap(), d["detected"].as_bool().unwrap(), d["on_secs"].as_i64().unwrap())
+        })
+        .collect();
+    assert_eq!(rows, [("Cocina", false, 0), ("Horno (en Cocina)", true, 1800), ("Lavavajillas", true, 940)]);
+
+    // Con menos consumo medido en esa hora, lo estimado se recorta.
+    sqlx::query("UPDATE energy_hourly SET wh = 100 WHERE hour = $1").bind(start).execute(&db).await.unwrap();
+    let r = get(day_view).await;
+    let dish = r["devices"].as_array().unwrap().iter().find(|d| d["name"] == "Lavavajillas").unwrap().clone();
+    assert!((kwh(&dish["total"]) - (0.1 + 0.2275)).abs() < 0.005, "{dish}");
+}
+
+/// Tiene todos los días menos el 10, y cuenta las peticiones.
+struct Archive(std::sync::Arc<std::sync::Mutex<Vec<NaiveDate>>>);
+#[async_trait::async_trait]
+impl PriceProvider for Archive {
+    fn name(&self) -> &'static str {
+        "archive"
+    }
+    async fn fetch_day(&self, date: NaiveDate) -> anyhow::Result<Option<Vec<PricePoint>>> {
+        self.0.lock().unwrap().push(date);
+        if date.format("%d").to_string() == "10" {
+            anyhow::bail!("caído");
+        }
+        let mut out = Vec::new();
+        for zone in ZONES {
+            let (from, to) = day_bounds(date, zone.tz);
+            out.extend((0..(to - from).num_hours()).map(|h| PricePoint {
+                zone: zone.id.into(),
+                starts_at: from + TimeDelta::hours(h),
+                duration_secs: 3600,
+                price_mwh: Decimal::from(100 + h),
+                currency: "EUR".into(),
+                source: "archive".into(),
+            }));
+        }
+        Ok(Some(out))
+    }
+}
+
+#[sqlx::test]
+async fn past_prices_are_downloaded_once_when_opened(db: PgPool) {
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut s = state(db.clone(), None, None);
+    s.prices = std::sync::Arc::new(PriceService::new(db.clone(), vec![Box::new(Archive(asked.clone()))]));
+    let app = api::router(s);
+    user(&db, "a@example.com").await;
+    let cookie = login(&app, "a@example.com").await;
+    let get = async |query: &str| {
+        call(&app, Method::GET, &format!("/api/prices/history?{query}"), &cookie, Value::Null).await
+    };
+    let count = || asked.lock().unwrap().len();
+
+    // Un domingo de cambio de hora, su semana de lunes a domingo y su mes.
+    let r = get("view=day&date=2025-10-26").await.body;
+    assert_eq!((r["days"][0]["prices"].as_array().unwrap().len(), &r["missing"]), (25, &json!(0)));
+    assert_eq!(r["days"][0]["prices"][0]["band"], "low");
+    assert_eq!(count(), 1);
+    let r = get("view=week&date=2025-10-26").await.body;
+    assert_eq!((&r["from"], &r["to"]), (&json!("2025-10-20"), &json!("2025-10-26")));
+    assert_eq!(r["days"].as_array().unwrap().len(), 7);
+    assert_eq!(count(), 7, "solo los que faltaban");
+    let r = get("view=month&date=2025-10-26").await.body;
+    assert_eq!((r["days"].as_array().unwrap().len(), &r["missing"]), (30, &json!(1)), "el 10 falla");
+    assert_eq!(r["days"][0]["prices"], json!([]));
+    // Media de 100 a 123 €/MWh.
+    assert_eq!(r["days"][0]["mean"]["base_kwh"], 0.1115);
+    assert_eq!(
+        (&r["days"][0]["min"]["base_kwh"], &r["days"][0]["max"]["base_kwh"]),
+        (&json!(0.1), &json!(0.123))
+    );
+    assert_eq!(count(), 31);
+    // El que falla se reintenta, pero no sin fin.
+    for _ in 0..5 {
+        get("view=day&date=2025-10-10").await;
+    }
+    assert_eq!(count(), 33);
+
+    assert_eq!(get("view=day&date=2021-05-31").await.status, 400, "otra tarifa");
+    assert_eq!(get("view=day&date=2999-01-01").await.status, 400);
+    assert_eq!(get("view=year").await.status, 400);
+    assert_eq!(get("view=month&date=2021-06-15").await.body["from"], "2021-06-01");
+    // Mañana no se pide desde aquí.
+    let before = count();
+    let tomorrow = ZONES[0].today(Utc::now()) + chrono::Days::new(1);
+    let r = get(&format!("view=day&date={tomorrow}")).await.body;
+    assert_eq!((&r["days"], &r["missing"], count()), (&json!([]), &json!(0), before));
 }

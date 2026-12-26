@@ -301,6 +301,21 @@ nav .link {
 .people li.editing {
   display: block;
 }
+.uses {
+  padding: 0;
+  list-style: none;
+}
+.uses li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 200px;
+  gap: 8px 24px;
+  align-items: center;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.uses p {
+  margin: 2px 0 0;
+}
 .check {
   display: flex;
   gap: 8px;
@@ -352,6 +367,10 @@ fieldset {
   gap: 6px;
   color: var(--ink);
   cursor: pointer;
+}
+.devices .devices {
+  padding-left: 16px;
+  margin: 12px 0 0;
 }
 .devices li > details > .chart {
   margin-top: 12px;
@@ -433,8 +452,9 @@ h3 {
   border-radius: 3px;
 }
 @media (max-width: 620px) {
-  .people li {
-    grid-template-columns: 1fr;
+  .people li,
+  .uses li {
+    grid-template-columns: minmax(0, 1fr);
   }
   .usage {
     grid-template-columns: repeat(3, auto);
@@ -481,6 +501,12 @@ h3 {
 }
 .swatch.high {
   background: var(--high);
+}
+.bar.none {
+  fill: var(--muted);
+}
+.swatch.none {
+  background: var(--muted);
 }
 .bar.dim {
   opacity: 0.45;
@@ -545,4 +571,100 @@ td {
   text-align: left;
   font-weight: 400;
   border-bottom: 1px solid var(--line);
+}
+.timeline {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding-top: 16px;
+  margin-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.timeline h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+.timeline .now {
+  align-items: center;
+}
+.timeline .tabs button {
+  padding: 0 12px;
+  font-size: 0.875rem;
+}
+.timeline .plot {
+  min-height: 0;
+}
+.timeline .plot.loading {
+  opacity: 0.45;
+}
+.timeline .plot.zoom {
+  cursor: zoom-in;
+}
+.lane-name {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  justify-content: space-between;
+  margin-top: 10px;
+}
+.lane-name strong {
+  overflow-wrap: anywhere;
+}
+.plot svg.lane {
+  display: block;
+}
+.measured {
+  fill: var(--line);
+}
+@media (max-width: 620px) {
+  .timeline .tabs {
+    width: 100%;
+  }
+  .timeline .tabs button {
+    flex: 1;
+    padding: 0 2px;
+    font-size: 0.8125rem;
+  }
+}
+.plot .reference {
+  stroke: var(--ink);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-dasharray: 0 5;
+  opacity: 0.6;
+}
+.reference-control {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  align-items: center;
+  min-height: 36px;
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+.reference-control input[type="number"] {
+  width: 84px;
+  min-height: 32px;
+  padding: 2px 8px;
+}
+
+/* Explorador de precios */
+.explorer,
+.explorer .jump {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+.explorer {
+  justify-content: space-between;
+}
+.explorer input[type="date"] {
+  width: auto;
+}
+.chart-wait {
+  min-height: 220px;
+}
+.plot.pickable {
+  cursor: pointer;
 }
