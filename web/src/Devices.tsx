@@ -1,8 +1,7 @@
 import { APPLIANCES, type DeviceUsage, type DevicesUsage, type Total, applianceNames, fmt } from "./api";
 import { type Bar, BarChart } from "./Chart";
 import { amounts } from "./Consumption";
-import { PeriodHeader, title, usePeriod } from "./Period";
-import { Timeline } from "./Timeline";
+import { title, type usePeriod } from "./Period";
 import { useLoad } from "./ui";
 
 const MINUTE = 60_000;
@@ -11,8 +10,8 @@ const EMPTY: Total = { kwh: 0, cost: 0, cost_base: 0, fixed: 0, estimated: false
 const LITTLE = 0.01;
 const pct = new Intl.NumberFormat("es-ES", { style: "percent", maximumFractionDigits: 0 });
 
-export function Devices({ taxes }: { taxes: boolean }) {
-  const period = usePeriod();
+/** En qué se va el consumo del periodo elegido arriba. */
+export function Devices({ taxes, period }: { taxes: boolean; period: ReturnType<typeof usePeriod> }) {
   const { data, error } = useLoad<DevicesUsage>(`/energy/devices?${period.query}`, MINUTE);
   if (!data) return <section className="panel">{error ?? "Cargando dispositivos…"}</section>;
   const show = amounts(taxes);
@@ -22,7 +21,7 @@ export function Devices({ taxes }: { taxes: boolean }) {
   const row = (d: DeviceUsage) => <Row key={d.id} d={d} data={data} show={show} />;
   return (
     <section className="panel">
-      <PeriodHeader heading="Por dispositivos" period={period} today={data.today} first={data.first} />
+      <h2>En qué se va</h2>
       {error && <p className="note bad">⚠ {error}</p>}
       {data.devices.length === 0 ? (
         <p className="empty-state">
@@ -62,7 +61,6 @@ export function Devices({ taxes }: { taxes: boolean }) {
           gasto real es algo mayor. Lo demás queda en «Resto de la casa».
         </p>
       )}
-      <Timeline taxes={taxes} />
     </section>
   );
 }
@@ -133,12 +131,14 @@ function Notes({ d, show }: { d: DeviceUsage; show: ReturnType<typeof amounts> }
   return (
     <>
       <span className="muted small">{list.join(" · ")}</span>
-      {d.parts.map((p) => (
-        <span key={p.kind} className="muted small">
-          Dentro, estimado: {APPLIANCES[p.kind]}, {fmt.kwh(p.total.kwh)} kWh, {fmt.eur(show.net(p.total))} ·{" "}
-          {times(p.uses)}
+      {d.parts.length > 0 && (
+        <span className="muted small">
+          Dentro, estimado:{" "}
+          {d.parts
+            .map((p) => `${APPLIANCES[p.kind].toLowerCase()} ${fmt.kwh(p.total.kwh)} kWh, ${fmt.eur(show.net(p.total))} (${times(p.uses)})`)
+            .join(" · ")}
         </span>
-      ))}
+      )}
     </>
   );
 }

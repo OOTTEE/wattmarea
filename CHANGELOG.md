@@ -4,6 +4,24 @@ Formato de [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y [versio
 
 ## [Sin publicar]
 
+### Añadido
+
+- La página de entrada dice si es buen momento para gastar y a qué hora baja el precio.
+- El último uso sin nombre se confirma con un toque desde la entrada.
+
+### Cambiado
+
+- El panel se reparte en tres páginas: Hoy, Consumo y Aparatos. «Salir» está en Ajustes.
+- Consumo: un solo selector de periodo para el gasto y los dispositivos, y se abre en el mes.
+- Aparatos: cada pinza lleva dentro lo que se reconoce en ella, y lo que gasta poco va junto.
+- El consumo de la casa sale debajo de los precios, con las mismas horas, y tiene un color propio en toda la web.
+- El desglose de impuestos se abre con «Ver impuestos».
+- Ajustes: cada medidor ocupa una línea; el identificador, la última lectura y «Quitar» están al editarlo.
+
+### Corregido
+
+- Accesibilidad: las gráficas se leen con el teclado y un lector de pantalla, la franja de cada uso se distingue sin el color, las zonas de pulsación son mayores y cada página tiene su título.
+
 ## [0.2.0] - 2026-12-27
 
 ### Añadido

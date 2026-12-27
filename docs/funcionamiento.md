@@ -36,15 +36,19 @@ Detalle de los cálculos, los datos que se guardan y cómo ampliarlo. Para insta
 - El precio se envía en €/kWh al cambiar la hora. Shelly admite como máximo una actualización por minuto; el último intento se guarda en la base de datos para respetarlo también tras un reinicio.
 - Las pinzas se leen cada 5 minutos de la nube de Shelly. Toda pinza suma al total, salvo las excluidas, cuyo consumo se resta del «Resto de la casa». Cambiarlo cuenta desde ese momento y no altera el histórico.
 
+## El consejo de Hoy
+
+Busca las próximas horas de franja barata que cuesten al menos un 10 % menos que ahora. Si hoy no quedan, mira mañana en cuanto hay precios.
+
 ## Cuándo se usan los dispositivos
 
-La línea de tiempo de «Por dispositivos» tiene una fila por pinza excluida y va de 24 horas a 1 año.
+La línea de tiempo de «Aparatos» tiene una fila por pinza excluida y va de 24 horas a 1 año.
 
 - «En uso» es una media de más de 10 W entre dos lecturas, cada 5 minutos. Un uso muy corto ocupa el tramo entero.
-- El color es la franja del precio de cada hora: barata, media o cara.
+- El color y la altura son la franja del precio de cada hora: barata, media o cara.
 - Hasta 1 semana, los tramos son los medidos. En 1 mes cada marca agrupa 1 hora; en 3 meses, 6 horas; y en 6 meses y 1 año, un día. Toma el color de la franja en la que más se gastó.
 - Los huecos de más de 15 minutos sin lecturas quedan en blanco.
-- Los dispositivos con menos de 60 W de media en uso, como las luces, comparten una fila que se puede desplegar.
+- Los dispositivos con menos de 60 W de media en uso o de 0,1 kWh cada vez, como las luces, comparten una fila que se puede desplegar.
 
 ## Consumo fantasma
 
@@ -59,7 +63,7 @@ Desactivado de serie y en pruebas hasta que acierta lo suficiente en cada casa. 
 
 - Lee la potencia cada 10 segundos (`power_fine`) y la guarda 14 días, unos 15 MB por medidor. Si Shelly falla o limita, espera cada vez más, hasta 10 minutos.
 - En el total de la casa no ve lo que gasta menos de 300 W, como la nevera. En una pinza de aparatos, desde 50 W durante 10 minutos.
-- Lo confirmado, o reconocido con un 85 % o más, aparece como estimado en «Por dispositivos» y «Cuándo se usan».
+- Lo confirmado, o reconocido con un 85 % o más, aparece como estimado en «En qué se va» y «Cuándo se usan».
 
 ## Histórico
 

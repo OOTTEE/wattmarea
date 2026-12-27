@@ -1,11 +1,21 @@
-import { StrictMode, useCallback, useEffect, useState } from "react";
+import { StrictMode, useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ApiError, type Me, api, message } from "./api";
 import { Auth, TokenPage, isPage } from "./Auth";
 import { Bill } from "./Bill";
-import { Dashboard } from "./Dashboard";
+import { Appliances } from "./Appliances";
+import { Consumption } from "./Consumption";
 import { Settings } from "./Settings";
+import { Today } from "./Today";
 import "./styles.css";
+
+const PAGES: [string, string][] = [
+  ["", "Hoy"],
+  ["consumo", "Consumo"],
+  ["aparatos", "Aparatos"],
+  ["factura", "Factura"],
+  ["ajustes", "Ajustes"],
+];
 
 function useHash() {
   const [hash, setHash] = useState(location.hash);
@@ -34,6 +44,18 @@ function App() {
   }, []);
   useEffect(() => void load(), [load]);
 
+  const main = useRef<HTMLElement>(null);
+  const shownPage = useRef(page);
+  useEffect(() => {
+    const name = me ? (PAGES.find(([id]) => id === page)?.[1] ?? "Hoy") : undefined;
+    document.title = name ? `${name} · Wattmarea` : "Wattmarea";
+    if (shownPage.current === page) return;
+    // Sin recarga, el navegador no avisa de que la página es otra ni vuelve arriba.
+    shownPage.current = page;
+    main.current?.focus({ preventScroll: true });
+    scrollTo(0, 0);
+  }, [page, me]);
+
   const tokenPage = isPage(page) && token ? page : undefined;
   return (
     <>
@@ -43,32 +65,15 @@ function App() {
         </a>
         {me && (
           <nav>
-            <a href="#/" aria-current={page === "" ? "page" : undefined}>
-              Panel
-            </a>
-            <a href="#/factura" aria-current={page === "factura" ? "page" : undefined}>
-              Factura
-            </a>
-            <a href="#/ajustes" aria-current={page === "ajustes" ? "page" : undefined}>
-              Ajustes
-            </a>
-            <button
-              className="link"
-              onClick={async () => {
-                try {
-                  await api("POST", "/auth/logout");
-                  setMe(null);
-                } catch (e) {
-                  setError(message(e));
-                }
-              }}
-            >
-              Salir
-            </button>
+            {PAGES.map(([id, name]) => (
+              <a key={id} href={`#/${id}`} aria-current={page === id ? "page" : undefined}>
+                {name}
+              </a>
+            ))}
           </nav>
         )}
       </header>
-      <main>
+      <main ref={main} tabIndex={-1}>
         {error && <p className="note bad">⚠ {error}</p>}
         {tokenPage && token ? (
           <TokenPage key={token} page={tokenPage} token={token} />
@@ -77,11 +82,22 @@ function App() {
         ) : me === null ? (
           <Auth onLogin={() => void load()} />
         ) : page === "ajustes" ? (
-          <Settings me={me} reloadMe={() => void load()} />
+          <Settings
+            me={me}
+            reloadMe={() => void load()}
+            logout={async () => {
+              await api("POST", "/auth/logout");
+              setMe(null);
+            }}
+          />
+        ) : page === "consumo" ? (
+          <Consumption />
+        ) : page === "aparatos" ? (
+          <Appliances />
         ) : page === "factura" ? (
           <Bill />
         ) : (
-          <Dashboard />
+          <Today />
         )}
       </main>
       {me && (

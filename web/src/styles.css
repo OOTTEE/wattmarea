@@ -5,9 +5,12 @@
   --ink: #191919;
   --muted: #5f6368;
   --line: #e4e6ea;
-  --series: #257de0;
+  /* Consumo. No es ninguno de los tres colores del precio. */
+  --series: #6b3fa0;
   --low: #257de0;
   --mid: #f2a600;
+  /* El amarillo casi no destaca sobre blanco: lleva borde. */
+  --mid-edge: #a36b00;
   --high: #ec4647;
   --action: #1b64be;
   --good: #006c10;
@@ -21,9 +24,10 @@
     --ink: #efefef;
     --muted: #a3a3a3;
     --line: #333333;
-    --series: #519ced;
+    --series: #b79cf0;
     --low: #338ced;
     --mid: #d28e05;
+    --mid-edge: #d28e05;
     --high: #e24d4d;
     --action: #2370cd;
     --good: #5ccf6d;
@@ -88,7 +92,8 @@ a,
 }
 nav {
   display: flex;
-  gap: 20px;
+  flex-wrap: wrap;
+  gap: 4px 20px;
 }
 nav a {
   text-decoration: none;
@@ -130,16 +135,6 @@ main > * {
   align-items: start;
   justify-content: space-between;
 }
-.hero {
-  font-size: 3rem;
-  font-weight: 600;
-  line-height: 1.15;
-}
-.hero small {
-  font-size: 1rem;
-  font-weight: 400;
-  color: var(--muted);
-}
 .muted {
   color: var(--muted);
 }
@@ -147,11 +142,14 @@ main > * {
   font-size: 0.875rem;
 }
 .taxes {
+  color: var(--muted);
+}
+.taxes[open] {
+  min-width: 260px;
+}
+.taxes dl {
   display: grid;
   gap: 2px;
-  min-width: 260px;
-  font-size: 0.875rem;
-  color: var(--muted);
 }
 .taxes div {
   display: flex;
@@ -213,7 +211,8 @@ select {
   border: 1px solid #8a8f98;
   border-radius: 8px;
 }
-button {
+button,
+.button {
   min-height: 44px;
   padding: 8px 16px;
   font: inherit;
@@ -245,7 +244,7 @@ nav .link {
   text-decoration: none;
 }
 :focus-visible {
-  outline: 2px solid var(--series);
+  outline: 2px solid var(--low);
   outline-offset: 2px;
 }
 .row,
@@ -341,14 +340,6 @@ fieldset {
   margin: 0;
   border: 1px solid var(--line);
   border-radius: 8px;
-}
-.taxes-switch {
-  justify-self: end;
-}
-.taxes-switch .tabs button {
-  min-height: 36px;
-  padding: 0 12px;
-  font-size: 0.875rem;
 }
 .devices {
   padding: 0;
@@ -492,6 +483,8 @@ h3 {
 }
 .bar.mid {
   fill: var(--mid);
+  stroke: var(--mid-edge);
+  stroke-width: 1;
 }
 .bar.high {
   fill: var(--high);
@@ -501,6 +494,7 @@ h3 {
 }
 .swatch.mid {
   background: var(--mid);
+  border: 1px solid var(--mid-edge);
 }
 .swatch.high {
   background: var(--high);
@@ -555,8 +549,71 @@ details {
   font-size: 0.875rem;
 }
 summary {
+  padding: 6px 0;
   color: var(--muted);
   cursor: pointer;
+}
+summary:hover {
+  color: var(--ink);
+}
+input[type="checkbox"] {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  vertical-align: -4px;
+  accent-color: var(--action);
+}
+.check {
+  align-items: start;
+}
+.check input {
+  margin-top: 2px;
+}
+/* Con el dedo hace falta más sitio que con el ratón. */
+@media (pointer: coarse) {
+  summary {
+    padding: 11px 0;
+  }
+  fieldset label,
+  .check,
+  .people label {
+    min-height: 44px;
+    padding: 10px 0;
+  }
+  .lane-name .fold {
+    min-height: 44px;
+  }
+}
+main:focus {
+  outline: none;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.quiet.danger {
+  color: var(--bad);
+}
+.actions .danger {
+  margin-left: auto;
+}
+.swatch.step {
+  vertical-align: baseline;
+  border-radius: 1px;
+}
+.plot .also-title {
+  fill: var(--ink);
+}
+.people.compact li:not(.editing) {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+details.taxes {
+  margin-top: 0;
 }
 table {
   width: 100%;
@@ -576,16 +633,7 @@ td {
   border-bottom: 1px solid var(--line);
 }
 .timeline {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
-  padding-top: 16px;
-  margin-top: 12px;
-  border-top: 1px solid var(--line);
-}
-.timeline h3 {
-  margin: 0;
-  font-size: 1rem;
 }
 .timeline .now {
   align-items: center;
@@ -698,22 +746,6 @@ td {
   font-weight: 400;
 }
 
-/* Consumo detrás de los precios */
-.plot .behind {
-  fill: var(--ink);
-  opacity: 0.1;
-}
-.plot .behind-line {
-  fill: none;
-  stroke: var(--ink);
-  stroke-width: 1.25;
-  opacity: 0.75;
-}
-.swatch.behind {
-  background: color-mix(in srgb, var(--ink) 12%, transparent);
-  border-top: 2px solid var(--ink);
-}
-
 /* Factura simulada */
 .bill-totals {
   grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
@@ -777,14 +809,123 @@ td {
 details .row {
   margin-top: 12px;
 }
-@media (max-width: 420px) {
-  .taxes-switch,
-  .taxes-switch .tabs {
-    width: 100%;
+
+/* Cabecera de página o de panel, con su control a la derecha */
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  align-items: center;
+  justify-content: space-between;
+}
+main > .head h2 {
+  font-size: 1.5rem;
+  letter-spacing: -0.01em;
+}
+select.amounts {
+  justify-self: start;
+  width: auto;
+  min-height: 40px;
+  padding: 4px 10px;
+  font-size: 0.875rem;
+}
+.button {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
+/* Hoy: qué hacer ahora y lo gastado */
+.answer {
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 24px;
+  align-items: start;
+}
+.answer h2 {
+  font-size: 2rem;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+.answer > div {
+  display: grid;
+  gap: 8px;
+}
+.price {
+  font-size: 1.15rem;
+}
+.spent dl {
+  display: grid;
+  gap: 8px;
+}
+.spent dl div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  align-items: baseline;
+  justify-content: space-between;
+}
+.spent dt {
+  color: var(--muted);
+}
+.capital::first-letter {
+  text-transform: uppercase;
+}
+dt.capital {
+  display: inline-block;
+}
+.spent dd {
+  font-size: 1.35rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.spent small,
+.big small {
+  font-size: 0.875rem;
+  font-weight: 400;
+  color: var(--muted);
+}
+.big {
+  font-size: 2.25rem;
+  font-weight: 600;
+  line-height: 1.2;
+}
+.big small {
+  font-size: 1rem;
+}
+.ask {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+.ask > p {
+  grid-column: 1 / -1;
+}
+@media (max-width: 620px) {
+  .answer,
+  .ask {
+    grid-template-columns: minmax(0, 1fr);
   }
-  .taxes-switch .tabs button {
-    flex: 1;
-    padding: 0 4px;
-    font-size: 0.8125rem;
+  .answer h2 {
+    font-size: 1.6rem;
   }
+  nav {
+    gap: 4px 13px;
+    font-size: 0.9375rem;
+  }
+  .panel {
+    padding: 16px;
+  }
+}
+
+/* Varios desplegables seguidos se leen como una lista */
+.panel > details,
+.panel > figure > details {
+  margin-top: 0;
+}
+.panel > details + details,
+.panel > figure + details {
+  margin-top: -16px;
+}
+.small-lane .lane-name .muted {
+  margin-left: 1.3em;
 }

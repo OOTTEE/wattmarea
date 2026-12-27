@@ -11,8 +11,7 @@ export function Activations() {
   const { busy, note, run } = useAction();
   const [all, setAll] = useState(false);
   if (!data?.enabled) return null;
-  // Lo que se asigna solo no necesita respuesta, pero se puede corregir.
-  const pending = data.activations.filter((a) => !a.label && !sure(a, data));
+  const pending = waiting(data);
   const done = data.activations.filter((a) => a.label || sure(a, data));
   const list = all ? pending : pending.slice(0, FEW);
   const answer = (id: string, kind: string) =>
@@ -86,6 +85,56 @@ export function Activations() {
   );
 }
 
+/** Sin respuesta. Lo que se asigna solo no la necesita, pero se puede corregir. */
+const waiting = (data: Data) => data.activations.filter((a) => !a.label && !sure(a, data));
+const LA: Appliance[] = ["washer", "dryer", "fridge", "hob"];
+
+/** La pregunta más reciente, para responder de un toque. No aparece si no hay ninguna. */
+export function Question() {
+  const { data, reload } = useLoad<Data>("/assistant/activations", 60_000);
+  const { busy, note, run } = useAction();
+  if (!data?.enabled) return null;
+  const pending = waiting(data);
+  // Mientras está en marcha, su forma todavía cambia.
+  const a = pending.find((x) => !x.running);
+  if (!a) return note ? <Note note={note} /> : null;
+  const [kind, p] = a.guesses[0] ?? ["unknown", 1];
+  const guess = kind !== "unknown" && p >= data.likely ? kind : undefined;
+  const name = guess && `${LA.includes(guess) ? "la" : "el"} ${APPLIANCES[guess].toLowerCase()}`;
+  return (
+    <section className="panel ask">
+      <div>
+        <h2>¿Qué era?</h2>
+        <p>
+          {when(a, data)} · {fmt.kwh(a.wh / 1000)} kWh{name && `. Parece ${name}.`}
+        </p>
+        <p className="muted small">{shape(a)}</p>
+      </div>
+      <span className="actions">
+        {guess && (
+          <button
+            disabled={busy}
+            onClick={() =>
+              run(async () => {
+                await api("PUT", `/assistant/activations/${a.id}`, { kind: guess });
+                await reload();
+                return "Anotado. Servirá de ejemplo.";
+              })
+            }
+          >
+            Sí, {name}
+          </button>
+        )}
+        <a className="button quiet" href="#/aparatos">
+          {guess ? "Era otra cosa" : "Responder"}
+        </a>
+      </span>
+      {pending.length > 1 && <p className="muted small">Hay {pending.length} usos sin responder en Aparatos.</p>}
+      <Note note={note} />
+    </section>
+  );
+}
+
 const sure = (a: Activation, data: Data) => {
   const [kind, p] = a.guesses[0] ?? ["unknown", 1];
   return kind !== "unknown" && p >= data.sure;
@@ -94,13 +143,6 @@ const sure = (a: Activation, data: Data) => {
 function Use(props: { a: Activation; data: Data; busy: boolean; onAnswer: (kind: string) => void }) {
   const { a, data } = props;
   const { name, state } = verdict(a, data);
-  const day = new Date(a.started_at).toLocaleDateString("es-ES", {
-    weekday: "short",
-    day: "numeric",
-    month: "short",
-    timeZone: data.timezone,
-  });
-  const time = `${fmt.hour(a.started_at, data.timezone)}–${a.running ? "ahora" : fmt.hour(a.ended_at, data.timezone)}`;
   const others = a.label
     ? []
     : a.guesses.filter(([k, p]) => k !== "unknown" && p >= 0.1 && APPLIANCES[k] !== name);
@@ -118,7 +160,7 @@ function Use(props: { a: Activation; data: Data; busy: boolean; onAnswer: (kind:
       <div>
         <strong>{name}</strong> <span className="muted">{state}</span>
         <p>
-          {day}, {time} · {fmt.kwh(a.wh / 1000)} kWh
+          {when(a, data)} · {fmt.kwh(a.wh / 1000)} kWh
         </p>
         <p className="muted small">
           {shape(a)}
@@ -139,7 +181,7 @@ function Use(props: { a: Activation; data: Data; busy: boolean; onAnswer: (kind:
         <select
           value={a.label ?? ""}
           disabled={props.busy}
-          aria-label={`¿Qué era? ${day}, ${time}`}
+          aria-label={`¿Qué era? ${when(a, data)}`}
           onChange={(e) => props.onAnswer(e.target.value)}
         >
           <option value="">Sin responder</option>
@@ -152,6 +194,17 @@ function Use(props: { a: Activation; data: Data; busy: boolean; onAnswer: (kind:
       </label>
     </li>
   );
+}
+
+/** «sáb, 26 dic, 14:06–14:09» */
+function when(a: Activation, data: Data) {
+  const day = new Date(a.started_at).toLocaleDateString("es-ES", {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    timeZone: data.timezone,
+  });
+  return `${day}, ${fmt.hour(a.started_at, data.timezone)}–${a.running ? "ahora" : fmt.hour(a.ended_at, data.timezone)}`;
 }
 
 function verdict(a: Activation, data: Data) {

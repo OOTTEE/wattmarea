@@ -10,6 +10,8 @@ const USAGE_KEY = "wattmarea-price-usage";
 const REF_KEY = "wattmarea-reference";
 /** €/kWh hasta los que llega siempre el eje: así un día barato se ve barato. */
 const SCALE = 0.5;
+/** kWh por hora hasta los que llega siempre el consumo: una hora tranquila no parece un pico. */
+const USAGE_SCALE = 0.5;
 const REF = { on: true, value: 0.2 };
 const MAX_REF = 5;
 const validRef = (n: unknown): n is number => typeof n === "number" && n > 0 && n <= MAX_REF;
@@ -94,16 +96,19 @@ const TEXT: Record<Zoom, { chart: string; mean: string; note?: string }> = {
 
 /** Gráfica de precios de un día, una semana o un mes, desde junio de 2021 hasta mañana. */
 export function PriceExplorer({ taxes, today, current }: { taxes: boolean; today: string; current?: string }) {
-  const [zoom, setZoom] = useState<Zoom>("day");
+  /** Hoy y mañana van directos; lo demás enseña los controles de fecha. */
+  const [tab, setTab] = useState<"today" | "tomorrow" | "more">("today");
+  const [chosen, setZoom] = useState<Zoom>("day");
+  const zoom = tab === "more" ? chosen : "day";
   // Sin fecha es hoy, también después de medianoche.
   const [picked, setPicked] = useState<string>();
   const [reference, setReference] = useReference();
   const [usage, setUsage] = useState(() => localStorage.getItem(USAGE_KEY) !== "no");
-  const date = picked ?? today;
+  const last = shift(today, "day", 1);
+  const date = tab === "today" ? today : tab === "tomorrow" ? last : (picked ?? today);
   const { data, error } = useLoad<PriceHistory>(`/prices/history?view=${zoom}&date=${date}`, REFRESH);
 
   const first = data?.first ?? today;
-  const last = shift(today, "day", 1);
   const goTo = (d: string) => {
     const next = d < first ? first : d > last ? last : d;
     setPicked(start(next, zoom) === start(today, zoom) && (zoom !== "day" || next === today) ? undefined : next);
@@ -119,56 +124,73 @@ export function PriceExplorer({ taxes, today, current }: { taxes: boolean; today
 
   return (
     <>
-      <div className="explorer">
+      <div className="head">
+        <h2>Precio por horas</h2>
         <Tabs
-          label="Zoom de la gráfica de precios"
-          value={zoom}
-          onChange={setZoom}
+          label="Qué precios ver"
+          value={tab}
+          onChange={setTab}
           options={[
-            ["day", "Día"],
-            ["week", "Semana"],
-            ["month", "Mes"],
+            ["today", "Hoy"],
+            ["tomorrow", "Mañana"],
+            ["more", "Más fechas"],
           ]}
         />
-        <div className="jump">
-          {start(date, zoom) !== start(today, zoom) && (
-            <button className="quiet" aria-label="Volver a hoy" onClick={() => setPicked(undefined)}>
-              Hoy
+      </div>
+      {tab === "more" && (
+        <>
+          <div className="explorer">
+            <Tabs
+              label="Zoom de la gráfica de precios"
+              value={zoom}
+              onChange={setZoom}
+              options={[
+                ["day", "Día"],
+                ["week", "Semana"],
+                ["month", "Mes"],
+              ]}
+            />
+            <div className="jump">
+              {start(date, zoom) !== start(today, zoom) && (
+                <button className="quiet" aria-label="Volver a hoy" onClick={() => setPicked(undefined)}>
+                  Hoy
+                </button>
+              )}
+              <input
+                type="date"
+                aria-label="Ir a una fecha"
+                min={first}
+                max={last}
+                value={date}
+                onChange={(e) => {
+                  // Al teclear el año pasan valores a medias, como 0002.
+                  const d = e.target.value;
+                  if (d >= first && d <= last) goTo(d);
+                }}
+              />
+            </div>
+          </div>
+          <div className="pager">
+            <button
+              className="quiet"
+              aria-label="Precios anteriores"
+              disabled={start(date, zoom) <= start(first, zoom)}
+              onClick={() => goTo(shift(date, zoom, -1))}
+            >
+              ‹
             </button>
-          )}
-          <input
-            type="date"
-            aria-label="Ir a una fecha"
-            min={first}
-            max={last}
-            value={date}
-            onChange={(e) => {
-              // Al teclear el año pasan valores a medias, como 0002.
-              const d = e.target.value;
-              if (d >= first && d <= last) goTo(d);
-            }}
-          />
-        </div>
-      </div>
-      <div className="pager">
-        <button
-          className="quiet"
-          aria-label="Precios anteriores"
-          disabled={start(date, zoom) <= start(first, zoom)}
-          onClick={() => goTo(shift(date, zoom, -1))}
-        >
-          ‹
-        </button>
-        <strong aria-live="polite">{title(date, zoom)}</strong>
-        <button
-          className="quiet"
-          aria-label="Precios siguientes"
-          disabled={start(date, zoom) >= start(last, zoom)}
-          onClick={() => goTo(shift(date, zoom, 1))}
-        >
-          ›
-        </button>
-      </div>
+            <strong aria-live="polite">{title(date, zoom)}</strong>
+            <button
+              className="quiet"
+              aria-label="Precios siguientes"
+              disabled={start(date, zoom) >= start(last, zoom)}
+              onClick={() => goTo(shift(date, zoom, 1))}
+            >
+              ›
+            </button>
+          </div>
+        </>
+      )}
       {error && <p className="note bad">⚠ {error}</p>}
       {!ready ? (
         !error && (
@@ -184,7 +206,7 @@ export function PriceExplorer({ taxes, today, current }: { taxes: boolean; today
         </p>
       ) : (
         <>
-          <Prices {...{ data: ready, taxes, today, current, open, usage }} reference={reference.on ? reference.value : undefined}>
+          <Prices {...{ data: ready, taxes, today, current, open, usage, brief: tab === "today" }} reference={reference.on ? reference.value : undefined}>
             {`${text.chart}, ${title(date, zoom)} (€/kWh, ${label})`}
           </Prices>
           {text.note && <p className="muted small">{text.note}</p>}
@@ -199,22 +221,25 @@ export function PriceExplorer({ taxes, today, current }: { taxes: boolean; today
               pocos minutos.
             </p>
           )}
-          <div className="reference-control">
-            <Reference value={reference} onChange={setReference} />
-            {ready.days.some((d) => d.kwh !== null || d.prices.some((p) => p.kwh !== null)) && (
-              <label className="check">
-                <input
-                  type="checkbox"
-                  checked={usage}
-                  onChange={(e) => {
-                    localStorage.setItem(USAGE_KEY, e.target.checked ? "yes" : "no");
-                    setUsage(e.target.checked);
-                  }}
-                />
-                Consumo de la casa
-              </label>
-            )}
-          </div>
+          <details>
+            <summary>Opciones de la gráfica</summary>
+            <div className="reference-control">
+              <Reference value={reference} onChange={setReference} />
+              {ready.days.some((d) => d.kwh !== null || d.prices.some((p) => p.kwh !== null)) && (
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={usage}
+                    onChange={(e) => {
+                      localStorage.setItem(USAGE_KEY, e.target.checked ? "yes" : "no");
+                      setUsage(e.target.checked);
+                    }}
+                  />
+                  Consumo de la casa
+                </label>
+              )}
+            </div>
+          </details>
         </>
       )}
     </>
@@ -229,6 +254,8 @@ function Prices(props: {
   reference?: number;
   /** Enseña también lo que ha gastado la casa. */
   usage: boolean;
+  /** Pliega la más barata, la más cara y la media. */
+  brief: boolean;
   open: (date: string) => void;
   children: string;
 }) {
@@ -244,7 +271,7 @@ function Prices(props: {
           label: String(Number(d.date.slice(8))),
           value: value(d.mean),
           extra: `${fmt.price(value(d.min))} a ${fmt.price(value(d.max))}`,
-          behind: d.kwh ?? undefined,
+          also: d.kwh ?? undefined,
           band: d.band,
           current: d.date === props.today,
         }))
@@ -263,7 +290,7 @@ function Prices(props: {
               label: day ? fmt.hour(p.starts_at, tz).slice(0, 2) : middle ? short(d.date, { weekday: "short", day: "numeric" }) : "",
               value: value(p),
               extra: `${fmt.price(p.price_kwh - p.base_kwh)} de impuestos`,
-              behind: p.kwh ?? undefined,
+              also: p.kwh ?? undefined,
               band: p.band,
               current: p.starts_at === props.current,
               divider: !day && i === 0,
@@ -274,6 +301,27 @@ function Prices(props: {
   const mean = days.reduce((s, d) => s + value(d.mean), 0) / days.length;
   const perHour = 3600 / (days[0]?.prices[0]?.duration_secs ?? 3600);
 
+  const facts = (
+    <dl className="facts">
+      {(
+        [
+          [view === "month" ? "Día más barato" : "Más barata", sorted[0]!],
+          [view === "month" ? "Día más caro" : "Más cara", sorted.at(-1)!],
+        ] as const
+      ).map(([name, b]) => (
+        <div key={name}>
+          <dt>{name}</dt>
+          <dd>{b.key}</dd>
+          <dd className="muted">{fmt.price(b.value)} €/kWh</dd>
+        </div>
+      ))}
+      <div>
+        <dt>{TEXT[view].mean}</dt>
+        <dd>{fmt.price(mean)}</dd>
+        <dd className="muted">€/kWh</dd>
+      </div>
+    </dl>
+  );
   return (
     <>
       <BarChart
@@ -285,30 +333,19 @@ function Prices(props: {
         labelEvery={day ? 3 * perHour : view === "week" ? "given" : 1}
         atLeast={SCALE}
         reference={props.reference}
-        behind={props.usage ? { name: "Consumo", unit: "kWh", format: fmt.kwh } : undefined}
+        also={props.usage ? { name: "Consumo de la casa", unit: "kWh", format: fmt.kwh, atLeast: view === "month" ? 0 : USAGE_SCALE } : undefined}
         here={view === "month" ? "Hoy" : "Ahora"}
         legendRange={view !== "week"}
         onPick={day ? undefined : (i) => props.open(bars[i]!.date)}
       />
-      <dl className="facts">
-        {(
-          [
-            [view === "month" ? "Día más barato" : "Más barata", sorted[0]!],
-            [view === "month" ? "Día más caro" : "Más cara", sorted.at(-1)!],
-          ] as const
-        ).map(([name, b]) => (
-          <div key={name}>
-            <dt>{name}</dt>
-            <dd>{b.key}</dd>
-            <dd className="muted">{fmt.price(b.value)} €/kWh</dd>
-          </div>
-        ))}
-        <div>
-          <dt>{TEXT[view].mean}</dt>
-          <dd>{fmt.price(mean)}</dd>
-          <dd className="muted">€/kWh</dd>
-        </div>
-      </dl>
+      {props.brief ? (
+        <details>
+          <summary>Hora más barata, más cara y media</summary>
+          {facts}
+        </details>
+      ) : (
+        facts
+      )}
     </>
   );
 }

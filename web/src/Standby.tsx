@@ -51,17 +51,20 @@ export function Standby({ taxes }: { taxes: boolean }) {
             </div>
           </dl>
           {data.days.length > 1 && (
-            <BarChart
-              title="Consumo fantasma de cada día (W)"
-              caption
-              bars={data.days.map((d) => ({
-                key: fmt.day(d.date),
-                label: String(Number(d.date.slice(8))),
-                value: d.watts,
-              }))}
-              format={(n) => String(Math.round(n))}
-              unit="W"
-            />
+            <details>
+              <summary>Ver cada día</summary>
+              <BarChart
+                title="Consumo fantasma de cada día (W)"
+                caption
+                bars={data.days.map((d) => ({
+                  key: fmt.day(d.date),
+                  label: String(Number(d.date.slice(8))),
+                  value: d.watts,
+                }))}
+                format={(n) => String(Math.round(n))}
+                unit="W"
+              />
+            </details>
           )}
           <p className="muted small">
             Incluye todo lo que está siempre encendido, como el router. Para saber cuánto gasta un aparato, desenchúfalo y

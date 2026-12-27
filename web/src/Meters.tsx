@@ -30,7 +30,7 @@ export function Meters({ s, reload }: { s: Shelly; reload: () => Promise<void> }
     <section className="panel">
       <h2>Medidores</h2>
       {s.meters.length > 0 && (
-        <ul className="people">
+        <ul className="people compact">
           {s.meters.map((m) => (
             <Row
               key={m.id}
@@ -149,10 +149,23 @@ function Row(props: {
           }}
         >
           <Options m={m} others={props.others} />
+          <p className="muted small">
+            Dispositivo {m.device_id}, canal {m.channel + 1}
+            {m.last_poll_at && `. Última lectura: ${fmt.when(m.last_poll_at)}`}
+          </p>
           <span className="actions">
             <button disabled={busy}>Guardar</button>
             <button type="button" className="quiet" onClick={() => setEditing(false)}>
               Cancelar
+            </button>
+            <button
+              type="button"
+              className="quiet danger"
+              aria-label={`Quitar medidor ${m.name}`}
+              disabled={busy}
+              onClick={props.remove}
+            >
+              Quitar medidor
             </button>
           </span>
         </Form>
@@ -163,19 +176,18 @@ function Row(props: {
     <li>
       <div>
         <strong>{m.name}</strong>
-        {m.excluded && <span className="small">Excluida de la suma total</span>}
-        {m.appliances.length > 0 && <span className="muted small">{applianceNames(m.appliances)}</span>}
         <span className="muted small">
-          {m.device_id}, canal {m.channel + 1}
-          {m.power_w !== null && `: ${fmt.watts(m.power_w)}`}
+          {[
+            m.power_w !== null && fmt.watts(m.power_w),
+            m.excluded && "excluida del total",
+            // «Otro» a secas no dice nada.
+            m.appliances.some((a) => a !== "other") && applianceNames(m.appliances),
+            !m.last_poll_at && !m.last_poll_error && "primera lectura en menos de 5 minutos",
+          ]
+            .filter(Boolean)
+            .join(" · ")}
         </span>
-        {m.last_poll_error ? (
-          <span className="note bad small">⚠ {m.last_poll_error}</span>
-        ) : (
-          <span className="muted small">
-            {m.last_poll_at ? `Última lectura: ${fmt.when(m.last_poll_at)}` : "Primera lectura en menos de 5 minutos"}
-          </span>
-        )}
+        {m.last_poll_error && <span className="note bad small">⚠ {m.last_poll_error}</span>}
         {/* Unos pocos vatios negativos son ruido de la medida. */}
         {m.power_w !== null && m.power_w < -10 && (
           <span className="note bad small">
@@ -184,11 +196,8 @@ function Row(props: {
         )}
       </div>
       <span className="actions">
-        <button className="quiet" disabled={busy} onClick={() => setEditing(true)}>
+        <button className="quiet" aria-label={`Editar ${m.name}`} disabled={busy} onClick={() => setEditing(true)}>
           Editar
-        </button>
-        <button className="quiet" disabled={busy} onClick={props.remove}>
-          Quitar
         </button>
       </span>
     </li>
@@ -216,7 +225,7 @@ function Options({ m, others }: { m?: Meter; others: boolean }) {
         />
         <span>
           Excluida de la suma total
-          <small>Márcala si mide una línea que otra pinza ya cuenta. Su consumo se verá en «Por dispositivos».</small>
+          <small>Márcala si mide una línea que otra pinza ya cuenta. Su consumo se verá en «En qué se va».</small>
         </span>
       </label>
       {!excluded && others && (

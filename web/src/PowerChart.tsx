@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { fmt } from "./api";
-import { ticksFor } from "./Chart";
+import { slider, ticksFor } from "./Chart";
 
 const H = 200;
 const TOP = 12;
@@ -52,8 +52,12 @@ export function PowerChart(props: { samples: [string, number][]; from: string; t
         className="plot"
         style={{ minHeight: H }}
         tabIndex={0}
-        role="img"
-        aria-label="Potencia en cada lectura. Los valores están en la tabla."
+        {...slider(
+          "Potencia en cada lectura",
+          active,
+          points.length,
+          shown && `${fmt.hour(shown.at, tz)}: ${fmt.watts(shown.w)}`,
+        )}
         onPointerMove={(e) => {
           const px = e.clientX - e.currentTarget.getBoundingClientRect().left;
           let best: number | undefined;
@@ -67,6 +71,8 @@ export function PowerChart(props: { samples: [string, number][]; from: string; t
         onKeyDown={(e) => {
           if (e.key === "ArrowRight") move(1);
           else if (e.key === "ArrowLeft") move(-1);
+          else if (e.key === "Home") setActive(0);
+          else if (e.key === "End") setActive(points.length - 1);
           else return;
           e.preventDefault();
         }}

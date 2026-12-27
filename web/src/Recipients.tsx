@@ -139,6 +139,7 @@ function Person(props: {
         <label>
           <input
             type="checkbox"
+            aria-label={`Precios para ${r.name}`}
             checked={r.receives_prices}
             disabled={busy}
             onChange={(e) => props.save({ receives_prices: e.target.checked })}
@@ -148,6 +149,7 @@ function Person(props: {
         <label>
           <input
             type="checkbox"
+            aria-label={`Gasto para ${r.name}`}
             checked={r.receives_spending}
             disabled={busy}
             onChange={(e) => props.save({ receives_spending: e.target.checked })}
@@ -157,15 +159,15 @@ function Person(props: {
       </span>
       <span className="actions">
         {r.verified ? (
-          <button className="quiet" disabled={busy} onClick={props.test}>
+          <button className="quiet" aria-label={`Probar el aviso a ${r.name}`} disabled={busy} onClick={props.test}>
             Probar
           </button>
         ) : (
-          <button className="quiet" disabled={busy} onClick={props.invite}>
+          <button className="quiet" aria-label={`${r.kind === "email" ? "Reenviar" : "Nuevo enlace"}: ${r.name}`} disabled={busy} onClick={props.invite}>
             {r.kind === "email" ? "Reenviar" : "Nuevo enlace"}
           </button>
         )}
-        <button className="quiet" disabled={busy} onClick={props.remove}>
+        <button className="quiet" aria-label={`Quitar a ${r.name}`} disabled={busy} onClick={props.remove}>
           Quitar
         </button>
       </span>

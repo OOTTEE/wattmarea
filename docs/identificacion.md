@@ -171,11 +171,11 @@ En Telegram ofrece los tres aparatos más probables; «Otro…» abre la lista c
 
 ## Cuándo deja de estar en pruebas
 
-Con 20 respuestas y al menos 5 usos respondidos que se habrían asignado solos, si acertó el 90 % de estos. El acierto compara tu respuesta con lo que pensaba antes de tenerla. El panel enseña cuánto falta y qué parte del consumo tiene nombre.
+Con 20 respuestas y al menos 5 usos respondidos que se habrían asignado solos, si acertó el 90 % de estos. El acierto compara tu respuesta con lo que pensaba antes de tenerla. La página Aparatos enseña cuánto falta y qué parte del consumo tiene nombre.
 
 ## Qué se hace con el resultado
 
-Lo confirmado, y lo reconocido con un 85 % o más, aparece en «Por dispositivos» y «Cuándo se usan» como **estimado**. Se descuenta del «Resto de la casa» y nunca supera lo que la pinza midió en esa hora: el total siempre cuadra.
+Lo confirmado, y lo reconocido con un 85 % o más, aparece en «En qué se va» y «Cuándo se usan» como **estimado**. Se descuenta del «Resto de la casa» y nunca supera lo que la pinza midió en esa hora: el total siempre cuadra.
 
 ## Cuándo se equivoca
 

@@ -8,15 +8,18 @@ const DAY = 86_400_000;
 const LENGTH: Record<Range, number> = { "24h": 1, "1w": 7, "1m": 30, "3m": 91, "6m": 182, "1y": 365 };
 const LANE = 22;
 const AXIS = 22;
+/** La franja se ve también en la altura: cuanto más cara, más alta. El color solo no basta. */
+const HEIGHT = { low: 6, mid: 11, high: 16, none: 6 };
 /** Un uso corto también tiene que verse. */
 const MIN_WIDTH = 2;
-/** Con menos potencia media en uso, como una luz, se junta con los demás pequeños. */
+/** Con menos potencia media en uso, o menos kWh en cada uno, se junta con los demás pequeños, como las luces. */
 const SMALL_WATTS = 60;
+const SMALL_KWH = 0.1;
 const OPEN_KEY = "wattmarea-small-open";
 const GROUP = "small";
 
 type Mark = UsageSegment & { who?: { name: string; secs: number }[] };
-type Lane = Omit<UsageTimeline["devices"][number], "segments"> & { segments: Mark[] };
+type Lane = Omit<UsageTimeline["devices"][number], "segments"> & { segments: Mark[]; inside?: boolean };
 
 const add = (a: number | null, b: number | null) => (a === null || b === null ? null : a + b);
 
@@ -43,7 +46,7 @@ function together(list: Lane[]): Lane {
   const sum = (f: (d: Lane) => number) => list.reduce((n, d) => n + f(d), 0);
   return {
     id: GROUP,
-    name: `${list.length} de poca potencia`,
+    name: `${list.length} de poco consumo`,
     detected: false,
     on_secs: 0,
     kwh: sum((d) => d.kwh),
@@ -89,6 +92,8 @@ export function Timeline({ taxes }: { taxes: boolean }) {
   const box = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   const [active, setActive] = useState<[row: number, index: number]>();
+  /** Solo se lee en voz alta lo que se recorre con el teclado, no el paso del ratón. */
+  const [byKey, setByKey] = useState(false);
   const some = !!data && data.devices.length > 0;
   useEffect(() => {
     const ro = new ResizeObserver(([e]) => e && setWidth(e.contentRect.width));
@@ -97,16 +102,35 @@ export function Timeline({ taxes }: { taxes: boolean }) {
   }, [some]);
   useEffect(() => setActive(undefined), [data]);
 
-  if (!data) return error ? <p className="note bad">⚠ {error}</p> : null;
-  if (!some) return null;
+  if (!data) return <section className="panel">{error ?? "Cargando aparatos…"}</section>;
+  if (!some) {
+    return (
+      <section className="panel">
+        <h2>Cuándo se usan</h2>
+        <p className="empty-state">
+          Aquí se verá cuándo funciona cada aparato. En <a href="#/ajustes">Ajustes</a>, añade una pinza que mida una línea
+          o activa el asistente para reconocerlos.
+        </p>
+      </section>
+    );
+  }
 
   const tz = data.timezone;
   // Las filas vacías solo alejan las que interesan: se nombran debajo.
   const used = data.devices.filter((d) => d.segments.length > 0);
-  const low = used.filter((d) => !d.detected && d.on_secs > 0 && (d.kwh * 3.6e6) / d.on_secs < SMALL_WATTS);
+  /** Pinza en la que se ha reconocido un aparato. El servidor lo nombra «Horno (en Cocina)». */
+  const parent = (d: Lane) => (d.detected ? used.find((m) => !m.detected && d.name.endsWith(` (en ${m.name})`)) : undefined);
+  const inside = (m: Lane): Lane[] =>
+    used.filter((d) => parent(d) === m).map((d) => ({ ...d, inside: true, name: d.name.slice(0, -` (en ${m.name})`.length) }));
+  const low = used.filter(
+    (d) =>
+      !d.detected &&
+      inside(d).length === 0 &&
+      ((d.on_secs > 0 && (d.kwh * 3.6e6) / d.on_secs < SMALL_WATTS) || d.kwh / d.segments.length < SMALL_KWH),
+  );
   // Agrupar uno solo no ahorra nada.
   const small = low.length > 1 ? low : [];
-  const devices: Lane[] = used.filter((d) => !small.includes(d));
+  const devices: Lane[] = used.filter((d) => !small.includes(d) && !parent(d)).flatMap((d) => [d, ...inside(d)]);
   if (small.length) devices.push(together(small), ...(open ? small : []));
   const idle = data.devices.filter((d) => d.segments.length === 0);
   const names = (list: typeof idle) => list.map((d) => d.name || d.id).join(", ");
@@ -128,6 +152,7 @@ export function Timeline({ taxes }: { taxes: boolean }) {
   const seg = active && devices[active[0]]?.segments[active[1]];
   /** Marca bajo el puntero, o la más cercana si está a menos de 6 píxeles. */
   const find = (row: number, px: number) => {
+    setByKey(false);
     let best: number | undefined;
     let near = 6;
     devices[row]!.segments.forEach((s, i) => {
@@ -146,7 +171,9 @@ export function Timeline({ taxes }: { taxes: boolean }) {
       i = 0;
     }
     const last = devices[row]!.segments.length - 1;
-    if (last >= 0) setActive([row, Math.max(0, Math.min(last, i + marks))]);
+    if (last < 0) return;
+    setByKey(true);
+    setActive([row, Math.max(0, Math.min(last, i + marks))]);
   };
 
   const label = (iso: string) => {
@@ -171,9 +198,9 @@ export function Timeline({ taxes }: { taxes: boolean }) {
   const anyWithout = devices.some((d) => d.segments.some((s) => !s.band));
 
   return (
-    <div className="timeline">
+    <section className="panel timeline">
       <div className="now">
-        <h3>Cuándo se usan</h3>
+        <h2>Cuándo se usan</h2>
         <Tabs
           label="Periodo de la línea de tiempo"
           value={range}
@@ -208,7 +235,7 @@ export function Timeline({ taxes }: { taxes: boolean }) {
       <ul className="legend">
         {BANDS.map(([band, name]) => (
           <li key={band}>
-            <i className={`swatch ${band}`} /> {name}
+            <i className={`swatch step ${band}`} style={{ height: HEIGHT[band] }} /> {name}
           </li>
         ))}
         {anyWithout && (
@@ -223,7 +250,7 @@ export function Timeline({ taxes }: { taxes: boolean }) {
         aria-busy={data.range !== range}
         tabIndex={0}
         role="group"
-        aria-label={`Cuándo se usa cada dispositivo, ${RANGES[data.range]}. Los valores están en la tabla.`}
+        aria-label={`Cuándo se usa cada dispositivo, ${RANGES[data.range]}. Flechas para recorrer los usos. Los valores están en la tabla.`}
         onPointerLeave={() => setActive(undefined)}
         onBlur={() => setActive(undefined)}
         onKeyDown={(e) => {
@@ -241,7 +268,7 @@ export function Timeline({ taxes }: { taxes: boolean }) {
         {devices.map((d, row) => (
           <div
             key={d.id}
-            className={small.some((x) => x.id === d.id) ? "small-lane" : undefined}
+            className={d.inside || small.some((x) => x.id === d.id) ? "small-lane" : undefined}
             onPointerMove={(e) => find(row, e.clientX - e.currentTarget.getBoundingClientRect().left)}
             onClick={(e) => {
               // Con el dedo, tocar solo muestra el detalle.
@@ -279,15 +306,15 @@ export function Timeline({ taxes }: { taxes: boolean }) {
                   <line key={t.t} x1={t.at} x2={t.at} y1={0} y2={LANE} className="grid" />
                 ))}
                 {d.measured.map(([a, b], i) => (
-                  <rect key={i} x={x(a)} width={Math.max(1, x(b) - x(a))} y={LANE / 2 - 1} height={2} className="measured" />
+                  <rect key={i} x={x(a)} width={Math.max(1, x(b) - x(a))} y={LANE - 3} height={2} className="measured" />
                 ))}
                 {d.segments.map((s, i) => (
                   <rect
                     key={i}
                     x={Math.min(x(s.from), width - MIN_WIDTH)}
                     width={Math.max(MIN_WIDTH, x(s.to) - x(s.from))}
-                    y={4}
-                    height={LANE - 8}
+                    y={LANE - 3 - HEIGHT[s.band ?? "none"]}
+                    height={HEIGHT[s.band ?? "none"]}
                     className={`bar ${s.band ?? "none"} ${seg && !(active[0] === row && active[1] === i) ? "dim" : ""}`}
                   />
                 ))}
@@ -334,11 +361,14 @@ export function Timeline({ taxes }: { taxes: boolean }) {
           </svg>
         )}
       </div>
+      <p className="sr-only" aria-live="polite">
+        {byKey && seg && `${devices[active[0]]!.name}, ${when(seg, data)}, ${fmt.kwh(seg.kwh)} kWh, ${eur(seg)}, ${bandText(seg, data)}`}
+      </p>
       {devices.length > 0 && unused && <p className="muted small">Sin uso en este periodo: {unused}.</p>}
       {unread && <p className="muted small">Sin lecturas en este periodo: {unread}.</p>}
       <p className="muted small">
-        En uso: más de {data.min_watts} W de media.{" "}
-        {small.length > 0 && `Poca potencia: menos de ${SMALL_WATTS} W de media en uso, como las luces. `}
+        Cuanto más alta la marca, más cara la hora. En uso: más de {data.min_watts} W de media.{" "}
+        {small.length > 0 && `Poco consumo: menos de ${SMALL_WATTS} W de media o de ${fmt.kwh(SMALL_KWH)} kWh cada vez, como las luces. `}
         {data.step_hours
           ? `Cada marca es ${data.step_hours === 24 ? "un día" : data.step_hours === 1 ? "una hora" : `un tramo de ${data.step_hours} horas`} con algún uso, y su color, la franja en la que más se gastó. `
           : ""}
@@ -374,6 +404,6 @@ export function Timeline({ taxes }: { taxes: boolean }) {
           </tbody>
         </table>
       </details>
-    </div>
+    </section>
   );
 }

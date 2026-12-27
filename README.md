@@ -4,10 +4,11 @@
 
 Wattmarea junta el precio de la luz por horas (PVPC) con lo que mide tu Shelly. Ves el coste real de cada hora, mes y aparato, y recibes cada noche los precios de mañana. Se instala en tu equipo y los datos se guardan en él.
 
-![Precio de cada hora por franjas, con el consumo de la casa detrás](docs/precio.png)
+![Si conviene gastar ahora, el precio de cada hora y el consumo de la casa debajo](docs/precio.png)
 
 ## Qué hace
 
+- **Qué hacer ahora:** si es buen momento para gastar y, si no, a qué hora baja el precio.
 - **Precio por horas**, con impuestos, de hoy y de mañana, y de cualquier día desde junio de 2021. Tres colores: barata, media y cara.
 - **Gasto real** de hoy, del mes y de años anteriores, con el precio de cada hora.
 - **Consumo por dispositivos** y cuándo se usan, para ver si coinciden con las horas caras.
@@ -16,7 +17,7 @@ Wattmarea junta el precio de la luz por horas (PVPC) con lo que mide tu Shelly. 
 - **Avisos por Telegram y mail:** los precios de mañana y el gasto de ayer, a las personas que elijas.
 - **Asistente de aparatos, en pruebas:** reconoce lavadora, secadora u horno por la forma de su consumo.
 
-![Consumo por dispositivos y cuándo se usa cada uno](docs/dispositivos.png)
+![En qué se va el consumo y cuándo se usa cada aparato](docs/dispositivos.png)
 
 *Capturas con el consumo de una casa inventada.*
 
@@ -71,13 +72,13 @@ En **Ajustes → Medidores → Añadir medidor**:
 
 La clave también permite controlar tus dispositivos; Wattmarea solo la usa para leer y la guarda cifrada.
 
-Puedes añadir hasta 10 medidores. Todos suman al total de la casa. Si uno mide una línea que otro ya cuenta, márcalo como **Excluida de la suma total**: aparecerá en «Por dispositivos» sin contarse dos veces.
+Puedes añadir hasta 10 medidores. Todos suman al total de la casa. Si uno mide una línea que otro ya cuenta, márcalo como **Excluida de la suma total**: aparecerá en «En qué se va» sin contarse dos veces.
 
 ### Simular la factura
 
 En **Factura**, pon la potencia contratada y el último día de tu última factura. Verás cuánto llevas y cuánto pagarás al cierre, con las líneas de una factura del PVPC. Los precios regulados vienen puestos y puedes cambiarlos.
 
-En el Panel, **Coste completo** suma a tu consumo la potencia, el bono social y el contador.
+En el selector de importes, **Coste completo** suma a tu consumo la potencia, el bono social y el contador.
 
 ### Enviar el precio a Shelly
 

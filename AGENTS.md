@@ -75,6 +75,6 @@ No arranques dos servidores con la misma configuración: chocan en Telegram y en
 - Español en interfaz, comentarios y documentos; identificadores en inglés. Frases cortas, sin jerga.
 - Los comentarios explican el porqué, no lo que ya dice el código.
 - Usa lo que hay antes de añadir una dependencia o una abstracción.
-- En las gráficas, el color nunca es la única pista: hay texto o tabla.
+- En las gráficas, el color nunca es la única pista: hay texto o tabla. Azul, amarillo y rojo son franjas de precio; el consumo es violeta (`--series`).
 
 Si descubres una regla que el código no deja ver, añádela aquí en una línea. Si algo de esta guía ya no es cierto, corrígelo.

@@ -108,7 +108,8 @@ function ShellyTariff({ s, reload }: { s: Shelly; reload: () => Promise<void> })
   );
 }
 
-export function Settings({ me, reloadMe }: { me: Me; reloadMe: () => void }) {
+export function Settings({ me, reloadMe, logout }: { me: Me; reloadMe: () => void; logout: () => Promise<void> }) {
+  const { busy, note, run } = useAction();
   const { data, error, reload } = useLoad<Shelly>("/shelly", 10_000);
   return (
     <>
@@ -123,6 +124,14 @@ export function Settings({ me, reloadMe }: { me: Me; reloadMe: () => void }) {
         <section className="panel">{error ?? "Cargando Shelly…"}</section>
       )}
       <Tariff me={me} reload={reloadMe} />
+      <section className="panel">
+        <h2>Tu cuenta</h2>
+        <p className="muted">{me.email}</p>
+        <button className="quiet" disabled={busy} onClick={() => run(logout)}>
+          Salir
+        </button>
+        <Note note={note} />
+      </section>
     </>
   );
 }

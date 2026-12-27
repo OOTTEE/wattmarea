@@ -37,19 +37,14 @@ export function title(date: string, view: View | Zoom) {
 
 /** Periodo elegido. Sin fecha es el actual, que decide el servidor en la zona de la cuenta. */
 export function usePeriod() {
-  const [view, setView] = useState<View>("day");
+  const [view, setView] = useState<View>("month");
   const [date, setDate] = useState<string>();
   return { view, setView, date, setDate, query: `view=${view}${date ? `&date=${date}` : ""}` };
 }
 
-/** Título con las pestañas día, mes y año, y flechas entre el primer día con datos y hoy. */
-export function PeriodHeader(props: {
-  heading: string;
-  period: ReturnType<typeof usePeriod>;
-  today: string;
-  first: string | null;
-}) {
-  const { today, first, heading } = props;
+/** Pestañas día, mes y año, y flechas entre el primer día con datos y hoy. */
+export function PeriodHeader(props: { period: ReturnType<typeof usePeriod>; today: string; first: string | null }) {
+  const { today, first } = props;
   const { view, setView, date, setDate } = props.period;
   const now = date ?? today;
   const go = (n: number) => {
@@ -57,20 +52,17 @@ export function PeriodHeader(props: {
     setDate(period(next, view) >= period(today, view) ? undefined : next);
   };
   return (
-    <>
-      <div className="now">
-        <h2>{heading}</h2>
-        <Tabs
-          label={`Periodo de ${heading}`}
-          value={view}
-          onChange={setView}
-          options={[
-            ["day", "Día"],
-            ["month", "Mes"],
-            ["year", "Año"],
-          ]}
-        />
-      </div>
+    <div className="head">
+      <Tabs
+        label="Periodo"
+        value={view}
+        onChange={setView}
+        options={[
+          ["day", "Día"],
+          ["month", "Mes"],
+          ["year", "Año"],
+        ]}
+      />
       <div className="pager">
         <button
           className="quiet"
@@ -90,6 +82,6 @@ export function PeriodHeader(props: {
           ›
         </button>
       </div>
-    </>
+    </div>
   );
 }

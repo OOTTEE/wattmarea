@@ -19,7 +19,7 @@ export interface Bar {
   current?: boolean;
   band?: Band;
   /** Otra medida del mismo momento, con su propia escala. Falta si no hay datos. */
-  behind?: number;
+  also?: number;
   /** Raya vertical antes de la barra. */
   divider?: boolean;
 }
@@ -28,6 +28,9 @@ const H = 220;
 const TOP = 22;
 const BOTTOM = 24;
 const LEFT = 44;
+/** Alto de la gráfica de debajo y de su título. */
+const ALSO = 56;
+const ALSO_TITLE = 26;
 
 /** Paso "redondo" para unas cuatro líneas de referencia. */
 function step(range: number) {
@@ -49,6 +52,20 @@ export function ticksFor(values: number[], unit = 1, atLeast = 0) {
   return { lo, hi, ticks: Array.from({ length: Math.round((hi - lo) / st) + 1 }, (_, i) => lo + i * st) };
 }
 
+/**
+ * Una gráfica se recorre con las flechas, como un control deslizante: así un lector de pantalla dice cada valor.
+ * Con `img` ni recibiría las flechas ni leería lo que cambia.
+ */
+export const slider = (title: string, active: number | undefined, count: number, text?: string, more?: string) =>
+  ({
+    role: "slider",
+    "aria-label": title,
+    "aria-valuemin": 1,
+    "aria-valuemax": Math.max(1, count),
+    "aria-valuenow": (active ?? 0) + 1,
+    "aria-valuetext": text ?? `Flechas para recorrer los ${count} valores.${more ? ` ${more}` : ""}`,
+  }) as const;
+
 export function BarChart(props: {
   title: string;
   bars: Bar[];
@@ -63,8 +80,8 @@ export function BarChart(props: {
   atLeast?: number;
   /** Línea de puntos a esta altura. */
   reference?: number;
-  /** Silueta detrás de las barras con los valores de `behind`. */
-  behind?: { name: string; unit: string; format: (n: number) => string };
+  /** Otra gráfica pequeña debajo, con las mismas horas y su propia escala, con los valores de `also`. */
+  also?: { name: string; unit: string; format: (n: number) => string; atLeast?: number };
   /** Nombre de la marca de la barra actual. */
   here?: string;
   /** Con `false`, la leyenda no lleva el intervalo de valores. */
@@ -92,8 +109,7 @@ export function BarChart(props: {
   const every = props.labelEvery === "given" ? 1 : asked * (band * asked < 34 ? 2 : 1);
   const tick = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 3 });
 
-  const path = (i: number, v: number) => {
-    const [y0, y1] = [y(0), y(v)];
+  const path = (i: number, y0: number, y1: number) => {
     const r = Math.min(4, bw / 2, Math.abs(y0 - y1));
     const s = y1 <= y0 ? 1 : -1;
     const l = x(i);
@@ -106,22 +122,22 @@ export function BarChart(props: {
   };
   // Con el dedo, el primer toque enseña el detalle y el segundo abre.
   const tap = useRef({ touch: false, again: false });
-  // La silueta llena la gráfica con su propio máximo: se compara la forma, no la altura.
-  const most = props.behind ? Math.max(0, ...bars.map((b) => b.behind ?? 0)) : 0;
-  const yb = (v: number) => y(0) - (v / most) * (y(0) - TOP) * 0.95;
-  const outline = (close: boolean) =>
-    bars
-      .map((b, i) => {
-        if (b.behind === undefined) return "";
-        const [l, r] = [LEFT + band * i, LEFT + band * (i + 1)];
-        const joined = i > 0 && bars[i - 1]!.behind !== undefined;
-        return close ? `M${l},${y(0)}V${yb(b.behind)}H${r}V${y(0)}Z` : `${joined ? "L" : "M"}${l},${yb(b.behind)}H${r}`;
-      })
-      .join("");
-  const behindText = (b: Bar) => (b.behind === undefined ? "—" : `${props.behind!.format(b.behind)} ${props.behind!.unit}`);
+  const most = props.also ? Math.max(0, ...bars.map((b) => b.also ?? 0)) : 0;
+  const total = H + (most > 0 ? ALSO_TITLE + ALSO : 0);
+  const top = Math.max(most, props.also?.atLeast ?? 0);
+  const alsoText = (b: Bar) => (b.also === undefined ? "—" : `${props.also!.format(b.also)} ${props.also!.unit}`);
   const move = (d: number) => setActive((a) => Math.min(bars.length - 1, Math.max(0, (a ?? (d > 0 ? -1 : bars.length)) + d)));
   const shown = active === undefined ? undefined : bars[active];
   const now = bars.findIndex((b) => b.current);
+  const spoken = (b: Bar) =>
+    [
+      `${b.key}: ${format(b.value)} ${unit}`,
+      b.band && `franja ${bandName(b.band).toLowerCase()}`,
+      b.extra,
+      most > 0 && b.also !== undefined && `${props.also!.name.toLowerCase()} ${alsoText(b)}`,
+    ]
+      .filter(Boolean)
+      .join(", ");
 
   const legend = BANDS.map(([band, name]) => ({
     band,
@@ -144,22 +160,14 @@ export function BarChart(props: {
               )}
             </li>
           ))}
-          {most > 0 && (
-            <li>
-              <i className="swatch behind" /> {props.behind!.name}{" "}
-              <span className="muted">
-                máx. {props.behind!.format(most)} {props.behind!.unit}
-              </span>
-            </li>
-          )}
         </ul>
       )}
       <div
         ref={box}
         className={`plot ${props.onPick ? "pickable" : ""}`}
         tabIndex={0}
-        role="img"
-        aria-label={`${props.title}. Los valores están en la tabla.${props.onPick ? " Flechas para recorrer e Intro para abrir el día." : ""}`}
+        style={{ minHeight: total }}
+        {...slider(props.title, active, bars.length, shown && spoken(shown), props.onPick && "Intro abre el día.")}
         onPointerDown={(e) => {
           const i = at(e);
           tap.current = { touch: e.pointerType === "touch", again: i !== undefined && i === active };
@@ -175,13 +183,15 @@ export function BarChart(props: {
         onKeyDown={(e) => {
           if (e.key === "ArrowRight") move(1);
           else if (e.key === "ArrowLeft") move(-1);
+          else if (e.key === "Home") setActive(0);
+          else if (e.key === "End") setActive(bars.length - 1);
           else if (e.key === "Enter" && props.onPick && active !== undefined) props.onPick(active);
           else return;
           e.preventDefault();
         }}
       >
         {width > 0 && (
-          <svg width={width} height={H} aria-hidden="true">
+          <svg width={width} height={total} aria-hidden="true">
             {ticks.map((t) => (
               <g key={t}>
                 <line x1={LEFT} x2={width} y1={y(t)} y2={y(t)} className="grid" />
@@ -190,14 +200,13 @@ export function BarChart(props: {
                 </text>
               </g>
             ))}
-            {most > 0 && <path d={outline(true)} className="behind" />}
             {bars.map((b, i) => (
               <g key={b.key}>
                 {b.divider && i > 0 && (
                   <line x1={LEFT + band * i} x2={LEFT + band * i} y1={TOP} y2={H - BOTTOM} className="grid" />
                 )}
                 <path
-                  d={path(i, b.value)}
+                  d={path(i, y(0), y(b.value))}
                   className={`bar ${b.band ?? ""} ${active !== undefined && i !== active ? "dim" : ""}`}
                 />
                 {i % every === 0 && b.label && (
@@ -207,7 +216,24 @@ export function BarChart(props: {
                 )}
               </g>
             ))}
-            {most > 0 && <path d={outline(false)} className="behind-line" />}
+            {most > 0 && (
+              <g>
+                <text x={LEFT} y={H + 16} className="also-title">
+                  {props.also!.name}, máx. {props.also!.format(most)} {props.also!.unit}
+                </text>
+                {bars.map(
+                  (b, i) =>
+                    b.also !== undefined && (
+                      <path
+                        key={b.key}
+                        d={path(i, total, total - (Math.max(0, b.also) / top) * ALSO)}
+                        className={`bar ${active !== undefined && i !== active ? "dim" : ""}`}
+                      />
+                    ),
+                )}
+                <line x1={LEFT} x2={width} y1={total - 0.5} y2={total - 0.5} className="grid" />
+              </g>
+            )}
             {props.reference !== undefined && (
               <line x1={LEFT} x2={width} y1={y(props.reference)} y2={y(props.reference)} className="reference" />
             )}
@@ -235,9 +261,9 @@ export function BarChart(props: {
             <span>{shown.key}</span>
             {shown.band && <span>Franja {bandName(shown.band).toLowerCase()}</span>}
             {shown.extra && <span>{shown.extra}</span>}
-            {most > 0 && shown.behind !== undefined && (
+            {most > 0 && shown.also !== undefined && (
               <span>
-                {props.behind!.name}: {behindText(shown)}
+                {props.also!.name}: {alsoText(shown)}
                 {shown.current && " hasta ahora"}
               </span>
             )}
@@ -255,7 +281,7 @@ export function BarChart(props: {
               <th scope="col">{unit}</th>
               {legend.length > 0 && <th scope="col">Franja</th>}
               {props.extraName && <th scope="col">{props.extraName}</th>}
-              {most > 0 && <th scope="col">{props.behind!.name}</th>}
+              {most > 0 && <th scope="col">{props.also!.name}</th>}
             </tr>
           </thead>
           <tbody>
@@ -265,7 +291,7 @@ export function BarChart(props: {
                 <td>{format(b.value)}</td>
                 {legend.length > 0 && <td>{b.band && bandName(b.band)}</td>}
                 {props.extraName && <td>{b.extra}</td>}
-                {most > 0 && <td>{behindText(b)}</td>}
+                {most > 0 && <td>{alsoText(b)}</td>}
               </tr>
             ))}
           </tbody>
