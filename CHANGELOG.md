@@ -4,6 +4,8 @@ Formato de [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y [versio
 
 ## [Sin publicar]
 
+## [0.4.0] - 2026-12-28
+
 ### Añadido
 
 - Cada versión se publica también como imagen de contenedor ya compilada, para x86 y ARM de 64 bits.
@@ -56,7 +58,8 @@ Primera versión numerada. Reúne todo lo anterior.
 - Factura simulada del PVPC y coste completo.
 - Asistente de aparatos, en pruebas.
 
-[Sin publicar]: https://github.com/OOTTEE/wattmarea/compare/v0.3.0...HEAD
+[Sin publicar]: https://github.com/OOTTEE/wattmarea/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/OOTTEE/wattmarea/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/OOTTEE/wattmarea/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/OOTTEE/wattmarea/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/OOTTEE/wattmarea/releases/tag/v0.1.0
