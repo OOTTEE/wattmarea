@@ -2037,3 +2037,96 @@ async fn testing_ends_with_enough_right_answers(db: PgPool) {
     let p = add(5, 40, "hob", 0.9).await;
     assert_eq!((&p["sure_right"], &p["ready"]), (&json!(9), &json!(true)));
 }
+
+#[sqlx::test]
+async fn fridge_is_estimated_from_its_night_rhythm(db: PgPool) {
+    let (_tg, s, app, u, main, cookie) = assistant_home(&db).await;
+    let zone = ZONES[0];
+    let midnight = |d| day_bounds(day(d), zone.tz).0;
+    seed_prices(&s, day(20)).await;
+    seed_prices(&s, day(21)).await;
+    // Alta anterior a las lecturas; cada hora del 20 y el 21 la casa gasta 100 Wh, y 10 Wh a las 12:00.
+    sqlx::query("UPDATE devices SET created_at = '-infinity'").execute(&db).await.unwrap();
+    sqlx::query(
+        "INSERT INTO energy_hourly (user_id, hour, wh, zone, tax_factor, estimated)
+         SELECT $1, $2 + h * interval '1 hour', CASE WHEN h % 24 = 12 THEN 10 ELSE 100 END, $3, 1.2, false
+         FROM generate_series(0, 47) h",
+    )
+    .bind(u)
+    .bind(midnight(20))
+    .bind(zone.id)
+    .execute(&db)
+    .await
+    .unwrap();
+    // Toda la noche del 20: 30 minutos con 60 W más y 15 parada. Son 40 W de media.
+    let levels: Vec<(i64, f64)> =
+        (0..11).flat_map(|i| [(i * 2700, 100.0), (i * 2700 + 900, 160.0)]).collect();
+    fine(&db, main, midnight(20), &levels, 8 * 3600).await;
+
+    let nights = async || -> Vec<(NaiveDate, Option<f64>)> {
+        sqlx::query_as("SELECT day, watts FROM fridge_days WHERE day >= '2026-12-20' ORDER BY day")
+            .fetch_all(&db)
+            .await
+            .unwrap()
+    };
+    assistant::fridge::estimate(&s, midnight(20) + TimeDelta::hours(8)).await.unwrap();
+    assert!(nights().await.is_empty(), "la noche acaba de terminar");
+    for _ in 0..2 {
+        assistant::fridge::estimate(&s, midnight(21) + TimeDelta::hours(9)).await.unwrap();
+    }
+    let n = nights().await;
+    assert_eq!(n.len(), 2, "una fila por día: {n:?}");
+    assert!((n[0].1.unwrap() - 40.0).abs() < 0.5, "{n:?}");
+    assert_eq!(n[1].1, None, "sin lecturas no se reconoce");
+
+    let get = async |cookie: &str, date: &str| {
+        let url = format!("/api/energy/devices?view=day&date={date}");
+        call(&app, Method::GET, &url, cookie, Value::Null).await.body
+    };
+    let r = get(&cookie, "2026-12-20").await;
+    let f = &r["devices"][0];
+    assert_eq!(
+        (&f["id"], &f["name"], &f["uses"]),
+        (&json!("auto:fridge"), &json!("Nevera"), &json!(0)),
+        "{r}"
+    );
+    let kwh = f["total"]["kwh"].as_f64().unwrap();
+    // 23 horas a 40 W y una limitada a los 10 Wh que midió la casa.
+    assert!((kwh - 0.93).abs() < 0.012, "{kwh}");
+    assert!((kwh + r["rest"]["kwh"].as_f64().unwrap() - r["total"]["kwh"].as_f64().unwrap()).abs() < 1e-9);
+    assert!(f["total"]["cost"].as_f64().unwrap() > f["total"]["cost_base"].as_f64().unwrap());
+    // El 21 no hubo noche: usa la del 20. El 19 es anterior a la primera.
+    assert_eq!(get(&cookie, "2026-12-21").await["devices"][0]["total"]["kwh"], f["total"]["kwh"].clone());
+
+    // Otra cuenta no la ve.
+    user(&db, "b@example.com").await;
+    let other = login(&app, "b@example.com").await;
+    assert_eq!(get(&other, "2026-12-20").await["devices"], json!([]));
+
+    // Una pinza propia la sustituye desde su alta.
+    sqlx::query(
+        "INSERT INTO devices (user_id, shelly_id, channel, role, name, appliances, created_at)
+         VALUES ($1, 'n', 0, 'sub', 'Pinza', '{fridge}', $2)",
+    )
+    .bind(u)
+    .bind(midnight(21))
+    .execute(&db)
+    .await
+    .unwrap();
+    let ids = |r: Value| -> Vec<String> {
+        r["devices"].as_array().unwrap().iter().map(|d| d["id"].as_str().unwrap().to_owned()).collect()
+    };
+    assert_eq!(ids(get(&cookie, "2026-12-20").await), ["auto:fridge"]);
+    assert_eq!(ids(get(&cookie, "2026-12-21").await), ["n:0"]);
+
+    // Sin asistente no se enseña, y borrar sus datos también borra la nevera.
+    sqlx::query("UPDATE users SET assistant_enabled = false WHERE id = $1")
+        .bind(u)
+        .execute(&db)
+        .await
+        .unwrap();
+    assert_eq!(get(&cookie, "2026-12-20").await["devices"], json!([]));
+    assert_eq!(nights().await.len(), 2);
+    assert_eq!(call(&app, Method::DELETE, "/api/assistant", &cookie, Value::Null).await.status, 204);
+    assert!(nights().await.is_empty());
+}

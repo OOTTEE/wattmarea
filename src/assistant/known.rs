@@ -17,6 +17,7 @@ pub struct Known {
     pub kind: String,
     /// Pinza que lo mide junto a otros: identificador y nombre. Sin ella, está en el resto de la casa.
     pub meter: Option<(String, String)>,
+    /// Cero en la nevera, que está siempre en marcha.
     pub uses: usize,
     /// Ordenados y sin solaparse.
     pub spans: Vec<Span>,

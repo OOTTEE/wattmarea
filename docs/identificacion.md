@@ -169,6 +169,22 @@ Pregunta solo a la persona elegida, por usos de más de 100 Wh, hasta 3 veces al
 
 En Telegram ofrece los tres aparatos más probables; «Otro…» abre la lista completa.
 
+## La nevera
+
+Gasta demasiado poco para lo anterior, pero de madrugada se le nota el ritmo: su motor arranca y para toda la noche con una potencia y unos tiempos parecidos. `src/assistant/fridge.rs` la estima así:
+
+1. Mira las lecturas de 0:00 a 8:00 y busca saltos de 20 a 200 W que se mantienen al menos 90 segundos.
+2. Forma ciclos de arranque, parada y arranque: de 5 a 120 minutos en marcha y de 5 a 90 parado. Descarta los que tienen otro salto en medio, huecos sin lecturas u otro aparato reconocido a la vez.
+3. Hacen falta 3 ciclos parecidos, y que sean mayoría. Si no, esa noche no da dato.
+4. La potencia media, contando las paradas, se aplica a las 24 horas de ese día. Un día sin dato usa la mediana de sus últimas 7 noches válidas, de los 14 días anteriores.
+
+No se pregunta por ella. Si una pinza ya mide la nevera, manda la pinza. No sirve en estos casos:
+
+- **Motor inverter que no para:** no hay ritmo que buscar y no aparece.
+- **Nevera y congelador aparte, o dos neveras:** los ciclos se mezclan. Puede no salir nada o salir solo uno.
+- **Otro aparato con termostato toda la noche**, como un deshumidificador o una bomba de menos de 200 W, puede confundirse con ella.
+- **De día** gasta algo más, por el calor y al abrir la puerta: el valor es una estimación a la baja.
+
 ## Cuándo deja de estar en pruebas
 
 Con 20 respuestas y al menos 5 usos respondidos que se habrían asignado solos, si acertó el 90 % de estos. El acierto compara tu respuesta con lo que pensaba antes de tenerla. La página Aparatos enseña cuánto falta y qué parte del consumo tiene nombre.
@@ -179,7 +195,7 @@ Lo confirmado, y lo reconocido con un 85 % o más, aparece en «En qué se va» 
 
 ## Cuándo se equivoca
 
-- **Poca potencia.** En el total de la casa no ve la nevera, la tele ni nada por debajo de 300 W.
+- **Poca potencia.** En el total de la casa no ve la tele, las luces ni nada por debajo de 300 W, salvo la nevera.
 - **Resistencias parecidas.** Un hervidor, un fuego y un termo son casi iguales; solo ayuda la duración.
 - **Un hervidor mientras cocinas** puede acabar dentro de la comida.
 - **Dos aparatos encendidos a la vez** en la misma lectura pueden parecer uno.

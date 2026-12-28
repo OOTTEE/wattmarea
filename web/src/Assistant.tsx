@@ -15,8 +15,9 @@ export function Assistant({ hasMain }: { hasMain: boolean }) {
       <h2>Asistente de aparatos{!data.ready && " (en pruebas)"}</h2>
       <p className="muted">
         Reconoce aparatos que gastan más de 300 W por la forma de su consumo, y aprende cuando le dices qué eran. Lee
-        la potencia cada 10 segundos. Las lecturas se guardan 14 días y los usos encontrados, hasta que los borres:
-        revelan cuándo hay actividad en casa. No salen de este servidor, salvo lo que pregunta por Telegram.
+        la potencia cada 10 segundos. También estima la nevera por su ritmo de madrugada. Las lecturas se
+        guardan 14 días y los usos encontrados, hasta que los borres: revelan cuándo hay actividad en casa. No salen de
+        este servidor, salvo lo que pregunta por Telegram.
       </p>
       {!hasMain && <p className="muted">Antes necesitas un medidor que sume al total de la casa.</p>}
       <span className="actions">

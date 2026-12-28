@@ -4,6 +4,10 @@ Formato de [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y [versio
 
 ## [Sin publicar]
 
+### Añadido
+
+- La nevera aparece en «En qué se va» con su consumo estimado, sin necesidad de otra pinza. Se calcula por el ritmo de su motor de madrugada y necesita el asistente activado.
+
 ## [0.3.0] - 2026-12-27
 
 ### Añadido

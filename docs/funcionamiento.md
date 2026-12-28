@@ -56,13 +56,14 @@ La línea de tiempo de «Aparatos» tiene una fila por pinza excluida y va de 24
 - Se muestra la mediana de los últimos 7 días. El coste usa el precio medio de los últimos 30 días, sin ponderar por horas, porque es un gasto constante.
 - Se avisa a quien recibe el gasto si 3 días seguidos superan lo normal en más de un 25 % y 10 W; como mucho, una vez cada 14 días.
 - Si la casa vierte a la red no se calcula: la pinza ya no mide todo el consumo.
+- Apenas incluye la nevera: los momentos más bajos del día coinciden con su motor parado.
 
 ## Asistente de aparatos
 
 Desactivado de serie y en pruebas hasta que acierta lo suficiente en cada casa. Reconoce aparatos por la forma de su consumo: busca encendidos, los agrupa en usos, los compara con lo habitual de cada aparato y aprende de tus respuestas. El algoritmo completo está en [Cómo se identifican los aparatos](identificacion.md).
 
 - Lee la potencia cada 10 segundos (`power_fine`) y la guarda 14 días, unos 15 MB por medidor. Si Shelly falla o limita, espera cada vez más, hasta 10 minutos.
-- En el total de la casa no ve lo que gasta menos de 300 W, como la nevera. En una pinza de aparatos, desde 50 W durante 10 minutos.
+- En el total de la casa no ve lo que gasta menos de 300 W, salvo la [nevera](identificacion.md#la-nevera), que se estima aparte. En una pinza de aparatos, desde 50 W durante 10 minutos.
 - Lo confirmado, o reconocido con un 85 % o más, aparece como estimado en «En qué se va» y «Cuándo se usan».
 
 ## Histórico
@@ -72,9 +73,10 @@ Desactivado de serie y en pruebas hasta que acierta lo suficiente en cada casa. 
 | `energy_samples` | Potencia y contador cada 5 minutos | 11 MB |
 | `energy_hourly` | kWh por hora, con su zona e impuestos | 1 MB |
 | `energy_daily` | Total de cada día cerrado, con el coste ya fijado | menos de 0,1 MB |
+| `fridge_days` | Potencia media de la nevera estimada cada madrugada | menos de 0,1 MB |
 | `device_hourly` | kWh por hora de cada pinza excluida del total | 1 MB |
 
-Nada de esto se borra. Si cambias o desconectas el medidor, sus lecturas se conservan.
+Nada de esto se borra solo; `fridge_days` se borra con los datos del asistente. Si cambias o desconectas el medidor, sus lecturas se conservan.
 
 Las gráficas de los avisos usan Liberation Sans (licencia SIL OFL, en `assets/fonts`).
 

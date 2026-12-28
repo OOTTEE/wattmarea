@@ -48,7 +48,7 @@ No arranques dos servidores con la misma configuración: chocan en Telegram y en
 | `src/bill.rs` | Factura simulada y precios regulados (`REFERENCES`) |
 | `src/shelly/` | Cliente de la nube de Shelly |
 | `src/energy.rs`, `usage.rs`, `standby.rs` | Consumo y coste, cuándo se usa cada aparato, consumo fantasma |
-| `src/assistant/` | `detect` busca usos, `classify` los nombra, `known` los reparte |
+| `src/assistant/` | `detect` busca usos, `classify` los nombra, `known` los reparte, `fridge` estima la nevera |
 | `src/notify/`, `src/bot.rs` | Mensajes, gráfica PNG, mail y Telegram; órdenes del bot |
 | `migrations/` | Esquema; se aplica al arrancar |
 | `tests/app.rs` | Integración, con PostgreSQL real y servicios simulados |

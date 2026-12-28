@@ -167,6 +167,7 @@ pub async fn clear(user: User, State(s): State<AppState>) -> AppResult<StatusCod
     for sql in [
         "DELETE FROM power_fine WHERE device_id IN (SELECT id FROM devices WHERE user_id = $1)",
         "DELETE FROM activations WHERE user_id = $1",
+        "DELETE FROM fridge_days WHERE user_id = $1",
         "UPDATE users SET profile_kind = NULL, profile_at = NULL WHERE id = $1",
     ] {
         sqlx::query(sql).bind(user.id).execute(&mut *tx).await?;

@@ -45,7 +45,8 @@ pub struct Standby {
     pub exports: bool,
 }
 
-fn median(values: impl Iterator<Item = f64>) -> Option<f64> {
+/// Valor central. Nada si no hay valores.
+pub fn median(values: impl Iterator<Item = f64>) -> Option<f64> {
     let mut v: Vec<f64> = values.collect();
     v.sort_by(f64::total_cmp);
     let m = v.len() / 2;

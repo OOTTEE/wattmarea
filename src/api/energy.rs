@@ -13,7 +13,7 @@ use super::User;
 use crate::{
     AppState,
     assistant::{
-        self,
+        self, fridge,
         known::{self, Hours, Known},
     },
     bill::Contract,
@@ -170,23 +170,26 @@ async fn estimates(
     (from, to): (DateTime<Utc>, DateTime<Utc>),
     measured: &[energy::DeviceHour],
 ) -> AppResult<Vec<(Known, Vec<HourCost>)>> {
-    let list = known::known(&s.db, user, from, to).await?;
-    if list.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut list: Vec<(Known, Hours)> = list
+    let house = energy::hours(&s.db, user, from, to).await?;
+    let mut list: Vec<(Known, Hours)> = known::known(&s.db, user, from, to)
+        .await?
         .into_iter()
         .map(|k| {
             let h = k.hours();
             (k, h)
         })
         .collect();
+    let fridge = fridge::hours(&s.db, user, house.iter().map(|h| h.hour), (from, to)).await?;
+    if !fridge.is_empty() {
+        let kind = fridge::KIND.into();
+        list.push((Known { kind, meter: None, uses: 0, spans: Vec::new() }, fridge));
+    }
+    if list.is_empty() {
+        return Ok(Vec::new());
+    }
     // Lo que queda por repartir: la casa sin sus pinzas, y cada pinza por separado.
     let mut available: BTreeMap<Option<String>, Hours> = BTreeMap::new();
-    let house = available.entry(None).or_default();
-    for h in energy::hours(&s.db, user, from, to).await? {
-        house.insert(h.hour, h.wh);
-    }
+    available.insert(None, house.iter().map(|h| (h.hour, h.wh)).collect());
     for h in measured {
         if let Some(wh) = available.get_mut(&None).and_then(|a| a.get_mut(&h.hour.hour)) {
             *wh -= h.hour.wh;

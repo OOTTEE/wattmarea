@@ -175,7 +175,7 @@ export interface DeviceUsage {
   active: boolean;
   /** Solo si empezó a medirse con el periodo ya empezado. */
   since: string | null;
-  /** Veces que se ha usado. Solo en los reconocidos por el asistente: su consumo es una estimación. */
+  /** Veces que se ha usado. Solo en los reconocidos por el asistente: su consumo es una estimación. Cero: siempre en marcha. */
   uses: number | null;
   /** Aparatos reconocidos dentro de esta pinza. Ya están en su total. */
   parts: { kind: Appliance; uses: number; total: Total }[];

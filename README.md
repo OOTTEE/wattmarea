@@ -15,7 +15,7 @@ Wattmarea junta el precio de la luz por horas (PVPC) con lo que mide tu Shelly. 
 - **Consumo fantasma:** lo que gasta la casa sin usar nada, con aviso si sube.
 - **Precio en Shelly:** actualiza la tarifa en vivo de tu cuenta cada hora.
 - **Avisos por Telegram y mail:** los precios de mañana y el gasto de ayer, a las personas que elijas.
-- **Asistente de aparatos, en pruebas:** reconoce lavadora, secadora u horno por la forma de su consumo.
+- **Asistente de aparatos, en pruebas:** reconoce lavadora, secadora u horno por la forma de su consumo, y estima la nevera.
 
 ![En qué se va el consumo y cuándo se usa cada aparato](docs/dispositivos.png)
 

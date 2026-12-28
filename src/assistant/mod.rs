@@ -2,6 +2,7 @@
 
 pub mod classify;
 pub mod detect;
+pub mod fridge;
 pub mod known;
 
 use std::collections::BTreeMap;
@@ -97,6 +98,7 @@ pub fn name(kind: &str) -> &'static str {
         "hob" => "Vitro o inducción",
         "microwave" => "Microondas",
         "hair_dryer" => "Secador de pelo",
+        "fridge" => "Nevera",
         "water_heater" => "Termo",
         "air" => "Aire o calefacción",
         _ => "Otro",

@@ -55,7 +55,7 @@ export function Devices({ taxes, period }: { taxes: boolean; period: ReturnType<
       {data.devices.length > 0 && data.total.kwh_without_price > 0 && (
         <p className="muted small">Faltan precios para parte de este consumo.</p>
       )}
-      {data.devices.some((d) => d.uses !== null) && (
+      {data.devices.some((d) => d.uses) && (
         <p className="muted small">
           Los detectados cuentan solo lo que confirmas o se reconoce con seguridad, y sus momentos de más de 300 W: su
           gasto real es algo mayor. Lo demás queda en «Resto de la casa».
@@ -122,7 +122,8 @@ const times = (n: number) => (n === 1 ? "1 uso" : `${n} usos`);
 
 function Notes({ d, show }: { d: DeviceUsage; show: ReturnType<typeof amounts> }) {
   const list = [
-    d.uses !== null && `Detectado, consumo estimado · ${times(d.uses)}`,
+    d.uses === 0 && "Estimado por su ritmo de madrugada",
+    !!d.uses && `Detectado, consumo estimado · ${times(d.uses)}`,
     d.power && `Ahora: ${fmt.watts(d.power.watts)}`,
     applianceNames(d.appliances),
     d.since && `Medido desde el ${fmt.when(d.since)}`,
