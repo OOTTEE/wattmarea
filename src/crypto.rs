@@ -10,6 +10,7 @@ use chacha20poly1305::{
 };
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 /// Cifra las credenciales de Shelly. El usuario y el campo van autenticados,
@@ -75,19 +76,36 @@ pub fn check_leave_token(secret: &[u8; 32], token: &str) -> Option<Uuid> {
     Some(id)
 }
 
-pub async fn hash_password(password: String) -> anyhow::Result<String> {
+const MAX_PASSWORD_JOBS: usize = 2;
+static PASSWORD_JOBS: Semaphore = Semaphore::const_new(MAX_PASSWORD_JOBS);
+
+/// Cada cálculo de argon2 ocupa 19 MiB: sin límite, unas decenas de logins a la vez agotan la memoria.
+/// Los demás esperan su turno.
+async fn password_job<T: Send + 'static>(
+    job: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> anyhow::Result<T> {
+    let permit = PASSWORD_JOBS.acquire().await?;
     tokio::task::spawn_blocking(move || {
+        // Va dentro: si el cliente se desconecta, el cálculo sigue y debe seguir contando.
+        let _permit = permit;
+        job()
+    })
+    .await?
+}
+
+pub async fn hash_password(password: String) -> anyhow::Result<String> {
+    password_job(move || {
         Argon2::default()
             .hash_password(password.as_bytes())
             .map(|h| h.to_string())
             .map_err(|e| anyhow!("argon2: {e}"))
     })
-    .await?
+    .await
 }
 
 /// Con `hash = None` hace el mismo trabajo, para no revelar si la cuenta existe.
 pub async fn verify_password(password: String, hash: Option<String>) -> anyhow::Result<bool> {
-    tokio::task::spawn_blocking(move || match hash {
+    password_job(move || match hash {
         Some(h) => {
             let parsed = PasswordHash::new(&h).map_err(|e| anyhow!("hash guardado: {e}"))?;
             Ok(Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok())
@@ -97,11 +115,18 @@ pub async fn verify_password(password: String, hash: Option<String>) -> anyhow::
             Ok(false)
         }
     })
-    .await?
+    .await
 }
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering::SeqCst},
+        time::Duration,
+    };
+
+    use tokio::time::timeout;
+
     use super::*;
 
     #[test]
@@ -133,5 +158,55 @@ mod tests {
         assert!(verify_password("correcta".into(), Some(h.clone())).await.unwrap());
         assert!(!verify_password("otra".into(), Some(h)).await.unwrap());
         assert!(!verify_password("otra".into(), None).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn password_jobs_are_limited() {
+        static RUNNING: AtomicUsize = AtomicUsize::new(0);
+        static MOST: AtomicUsize = AtomicUsize::new(0);
+        let jobs: Vec<_> = (0..50)
+            .map(|_| {
+                tokio::spawn(password_job(|| {
+                    MOST.fetch_max(RUNNING.fetch_add(1, SeqCst) + 1, SeqCst);
+                    std::thread::sleep(Duration::from_millis(5));
+                    RUNNING.fetch_sub(1, SeqCst);
+                    Ok(())
+                }))
+            })
+            .collect();
+        for job in jobs {
+            job.await.unwrap().unwrap();
+        }
+        assert!((1..=MAX_PASSWORD_JOBS).contains(&MOST.load(SeqCst)));
+    }
+
+    #[tokio::test]
+    async fn passwords_wait_their_turn() {
+        let hash = hash_password("correcta".into()).await.unwrap();
+        let all = PASSWORD_JOBS.acquire_many(MAX_PASSWORD_JOBS as u32).await.unwrap();
+        let wait = Duration::from_millis(500);
+        assert!(timeout(wait, hash_password("x".into())).await.is_err());
+        assert!(timeout(wait, verify_password("x".into(), Some(hash.clone()))).await.is_err());
+        assert!(timeout(wait, verify_password("x".into(), None)).await.is_err());
+        drop(all);
+        assert!(verify_password("correcta".into(), Some(hash)).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn abandoned_password_job_keeps_its_turn() {
+        let (started, wait_start) = std::sync::mpsc::channel();
+        let (finish, wait_finish) = std::sync::mpsc::channel::<()>();
+        let job = tokio::spawn(password_job(move || {
+            started.send(())?;
+            Ok(wait_finish.recv()?)
+        }));
+        tokio::task::spawn_blocking(move || wait_start.recv()).await.unwrap().unwrap();
+        job.abort();
+        assert!(job.await.unwrap_err().is_cancelled());
+        let all = PASSWORD_JOBS.acquire_many(MAX_PASSWORD_JOBS as u32);
+        tokio::pin!(all);
+        assert!(timeout(Duration::from_millis(300), &mut all).await.is_err());
+        finish.send(()).unwrap();
+        drop(all.await.unwrap());
     }
 }

@@ -21,5 +21,7 @@ COPY --from=build /src/target/release/wattmarea /usr/local/bin/wattmarea
 COPY --from=web /web/dist /app/web
 USER 65534:65534
 ENV BIND=0.0.0.0:8090 WEB_DIR=/app/web
+# Devuelve al sistema los 19 MiB de cada contraseña comprobada. Sin esto, glibc los retiene en cada hilo.
+ENV MALLOC_MMAP_THRESHOLD_=1048576
 EXPOSE 8090
 CMD ["wattmarea"]

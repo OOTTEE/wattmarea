@@ -1,8 +1,12 @@
 # Cambios
 
-Formato de [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y [versionado semántico](https://semver.org/lang/es/). Qué sube cada número está en el [README](README.md#versiones).
+Formato de [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y [versionado semántico](https://semver.org/lang/es/). Qué sube cada número está en el [guía de desarrollo](docs/desarrollo.md#versiones).
 
 ## [Sin publicar]
+
+### Corregido
+
+- Muchos inicios de sesión a la vez ya no agotan la memoria del servidor: las contraseñas se comprueban de dos en dos.
 
 ## [0.4.0] - 2026-12-28
 
