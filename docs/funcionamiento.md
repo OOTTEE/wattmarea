@@ -1,6 +1,6 @@
 # Cómo funciona Wattmarea
 
-Detalle de los cálculos, los datos que se guardan y cómo ampliarlo. Para instalar y configurar, mira el [README](../README.md).
+Detalle de los cálculos, los datos que se guardan y cómo ampliarlo. Para instalar y configurar, mira la [Wiki](https://github.com/OOTTEE/wattmarea/wiki).
 
 ## Precio y coste
 
