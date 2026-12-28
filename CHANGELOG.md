@@ -6,7 +6,7 @@ Formato de [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y [versio
 
 ### Añadido
 
-- Cada versión se publica también como imagen de contenedor ya compilada, para ARM de 64 bits.
+- Cada versión se publica también como imagen de contenedor ya compilada, para x86 y ARM de 64 bits.
 - La nevera aparece en «En qué se va» con su consumo estimado, sin necesidad de otra pinza. Se calcula por el ritmo de su motor de madrugada y necesita el asistente activado.
 
 ## [0.3.0] - 2026-12-27

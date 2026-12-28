@@ -177,7 +177,7 @@ Wattmarea usa [versionado semántico](https://semver.org/lang/es/): `MAYOR.MENOR
 
 Hasta la 1.0.0, lo que exija hacer algo a mano sube el número menor y se avisa en CHANGELOG.md. Las migraciones se aplican solas y no se deshacen: para volver a una versión anterior hace falta una copia de la base de datos de entonces.
 
-Para crear una versión desde `main`: `./release.sh patch`, `minor` o `major`. Comprueba el proyecto y crea el commit y la etiqueta, sin subirlos. Al subir la etiqueta, GitHub comprueba el proyecto y publica la imagen para ARM de 64 bits en `ghcr.io/oottee/wattmarea`.
+Para crear una versión desde `main`: `./release.sh patch`, `minor` o `major`. Comprueba el proyecto y crea el commit y la etiqueta, sin subirlos. Al subir la etiqueta, GitHub comprueba el proyecto y publica en `ghcr.io/oottee/wattmarea` la imagen para x86 y ARM, ambas de 64 bits: `X.Y.Z` y `estable` sirven para las dos, y `X.Y.Z-amd64` o `X.Y.Z-arm64`, para una.
 
 ## Más información
 

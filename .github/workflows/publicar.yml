@@ -1,4 +1,6 @@
-# Al subir una etiqueta vX.Y.Z: comprueba, compila la imagen ARM y la publica en ghcr.io.
+# Al subir una etiqueta vX.Y.Z: comprueba, compila la imagen para cada arquitectura y las publica juntas en ghcr.io.
+#   X.Y.Z y estable           las dos arquitecturas: Docker elige la del equipo
+#   X.Y.Z-amd64, X.Y.Z-arm64  una sola
 name: Publicar
 on:
   push:
@@ -19,12 +21,20 @@ jobs:
 
   imagen:
     needs: comprobar
-    # Máquina ARM de GitHub: no hace falta compilación cruzada.
-    runs-on: ubuntu-24.04-arm
+    strategy:
+      matrix:
+        # Cada una en una máquina de su tipo: no hace falta compilación cruzada.
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    name: imagen ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     permissions:
       contents: read
       packages: write
+    env:
+      ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -38,21 +48,48 @@ jobs:
           echo "VERSION=$version" >> "$GITHUB_ENV"
       - name: Compilar
         run: |
-          docker build -f Containerfile -t "$IMAGE:$VERSION" \
+          docker build -f Containerfile -t "$IMAGE:$VERSION-$ARCH" \
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             --label "org.opencontainers.image.version=$VERSION" .
+          built=$(docker image inspect --format '{{.Architecture}}' "$IMAGE:$VERSION-$ARCH")
+          [[ $built == "$ARCH" ]] || { echo "La imagen es $built y no $ARCH"; exit 1; }
       - name: Probar que arranca
-        run: .github/probar-imagen.sh "$IMAGE:$VERSION" "$VERSION"
+        run: .github/probar-imagen.sh "$IMAGE:$VERSION-$ARCH" "$VERSION"
       - name: Publicar
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$TOKEN"
-          docker push "$IMAGE:$VERSION"
+          docker push "$IMAGE:$VERSION-$ARCH"
+          docker logout ghcr.io
+
+  # Solo si las dos arquitecturas han salido bien.
+  version:
+    needs: imagen
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Unir las arquitecturas
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          tags=(-t "$IMAGE:$version")
           # Repetir una versión antigua no debe cambiar «estable».
           if [[ $(git tag -l 'v*.*.*' | sort -V | tail -n 1) == "$GITHUB_REF_NAME" ]]; then
-            docker tag "$IMAGE:$VERSION" "$IMAGE:estable"
-            docker push "$IMAGE:estable"
+            tags+=(-t "$IMAGE:estable")
           fi
+          docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$TOKEN"
+          docker buildx imagetools create "${tags[@]}" "$IMAGE:$version-amd64" "$IMAGE:$version-arm64"
+          published=$(docker buildx imagetools inspect --raw "$IMAGE:$version" |
+            jq -r '[.manifests[].platform | select(.os == "linux") | .architecture] | sort | join(" ")')
           docker logout ghcr.io
+          [[ $published == "amd64 arm64" ]] || { echo "Arquitecturas publicadas: $published"; exit 1; }

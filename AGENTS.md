@@ -51,7 +51,7 @@ No arranques dos servidores con la misma configuración: chocan en Telegram y en
 | `src/assistant/` | `detect` busca usos, `classify` los nombra, `known` los reparte, `fridge` estima la nevera |
 | `src/notify/`, `src/bot.rs` | Mensajes, gráfica PNG, mail y Telegram; órdenes del bot |
 | `migrations/` | Esquema; se aplica al arrancar |
-| `.github/workflows/` | `comprobar` en cada push; `publicar` crea la imagen ARM al subir una etiqueta |
+| `.github/workflows/` | `comprobar` en cada push; `publicar` crea la imagen para x86 y ARM al subir una etiqueta |
 | `tests/app.rs` | Integración, con PostgreSQL real y servicios simulados |
 | `web/src/` | React sin librería de gráficas; `api.ts` tiene los tipos y `ui.tsx` las piezas comunes |
 
