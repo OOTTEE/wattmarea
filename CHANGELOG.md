@@ -4,6 +4,8 @@ Formato de [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y [versio
 
 ## [Sin publicar]
 
+## [0.4.1] - 2026-12-28
+
 ### Corregido
 
 - Muchos inicios de sesión a la vez ya no agotan la memoria del servidor: las contraseñas se comprueban de dos en dos.
@@ -62,7 +64,8 @@ Primera versión numerada. Reúne todo lo anterior.
 - Factura simulada del PVPC y coste completo.
 - Asistente de aparatos, en pruebas.
 
-[Sin publicar]: https://github.com/OOTTEE/wattmarea/compare/v0.4.0...HEAD
+[Sin publicar]: https://github.com/OOTTEE/wattmarea/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/OOTTEE/wattmarea/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/OOTTEE/wattmarea/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/OOTTEE/wattmarea/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/OOTTEE/wattmarea/compare/v0.1.0...v0.2.0
