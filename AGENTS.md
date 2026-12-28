@@ -51,6 +51,7 @@ No arranques dos servidores con la misma configuración: chocan en Telegram y en
 | `src/assistant/` | `detect` busca usos, `classify` los nombra, `known` los reparte, `fridge` estima la nevera |
 | `src/notify/`, `src/bot.rs` | Mensajes, gráfica PNG, mail y Telegram; órdenes del bot |
 | `migrations/` | Esquema; se aplica al arrancar |
+| `.github/workflows/` | `comprobar` en cada push; `publicar` crea la imagen ARM al subir una etiqueta |
 | `tests/app.rs` | Integración, con PostgreSQL real y servicios simulados |
 | `web/src/` | React sin librería de gráficas; `api.ts` tiene los tipos y `ui.tsx` las piezas comunes |
 
@@ -68,6 +69,7 @@ No arranques dos servidores con la misma configuración: chocan en Telegram y en
 - **SQL:** texto fijo con parámetros `$1`; nunca lo montes con datos.
 - **Errores:** `AppError::bad` para lo que lee el usuario; lo interno va al log y la web recibe un mensaje genérico.
 - **Pruebas:** no llaman a servicios reales. Shelly y Telegram se simulan con `wiremock`; las respuestas de precios están en `tests/fixtures/`.
+- **GitHub Actions:** solo runners de GitHub, nunca uno propio. Acciones fijadas a un commit y sin claves de la aplicación.
 - **Repositorio público:** nada de datos personales, lecturas reales ni horarios de una casa en código, pruebas, capturas o commits.
 
 ## Estilo

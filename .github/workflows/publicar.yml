@@ -1,0 +1,58 @@
+# Al subir una etiqueta vX.Y.Z: comprueba, compila la imagen ARM y la publica en ghcr.io.
+name: Publicar
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publicar
+
+env:
+  IMAGE: ghcr.io/oottee/wattmarea
+
+jobs:
+  comprobar:
+    uses: ./.github/workflows/comprobar.yml
+
+  imagen:
+    needs: comprobar
+    # Máquina ARM de GitHub: no hace falta compilación cruzada.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: La etiqueta sale de main y coincide con Cargo.toml
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          [[ $GITHUB_REF_NAME == "v$version" ]] || { echo "La etiqueta es $GITHUB_REF_NAME y Cargo.toml dice $version"; exit 1; }
+          git merge-base --is-ancestor HEAD origin/main || { echo "$GITHUB_REF_NAME no está en main"; exit 1; }
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Compilar
+        run: |
+          docker build -f Containerfile -t "$IMAGE:$VERSION" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$VERSION" .
+      - name: Probar que arranca
+        run: .github/probar-imagen.sh "$IMAGE:$VERSION" "$VERSION"
+      - name: Publicar
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$TOKEN"
+          docker push "$IMAGE:$VERSION"
+          # Repetir una versión antigua no debe cambiar «estable».
+          if [[ $(git tag -l 'v*.*.*' | sort -V | tail -n 1) == "$GITHUB_REF_NAME" ]]; then
+            docker tag "$IMAGE:$VERSION" "$IMAGE:estable"
+            docker push "$IMAGE:estable"
+          fi
+          docker logout ghcr.io

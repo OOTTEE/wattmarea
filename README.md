@@ -177,10 +177,14 @@ Wattmarea usa [versionado semántico](https://semver.org/lang/es/): `MAYOR.MENOR
 
 Hasta la 1.0.0, lo que exija hacer algo a mano sube el número menor y se avisa en CHANGELOG.md. Las migraciones se aplican solas y no se deshacen: para volver a una versión anterior hace falta una copia de la base de datos de entonces.
 
-Para crear una versión desde `main`: `./release.sh patch`, `minor` o `major`. Comprueba el proyecto y crea el commit y la etiqueta, sin subirlos.
+Para crear una versión desde `main`: `./release.sh patch`, `minor` o `major`. Comprueba el proyecto y crea el commit y la etiqueta, sin subirlos. Al subir la etiqueta, GitHub comprueba el proyecto y publica la imagen para ARM de 64 bits en `ghcr.io/oottee/wattmarea`.
 
 ## Más información
 
 - [Cómo funciona](docs/funcionamiento.md): cálculos, datos que se guardan y cómo ampliarlo.
 - [Cómo se identifican los aparatos](docs/identificacion.md): el algoritmo, con ejemplos y límites.
 - [AGENTS.md](AGENTS.md): guía para desarrollar, para personas y agentes. `./check.sh` pasa todas las comprobaciones.
+
+## Licencia
+
+[MIT no comercial (MITNC)](LICENSE): puedes usar, cambiar y compartir Wattmarea gratis, pero no venderlo ni usarlo con fines comerciales sin permiso. La fuente Liberation Sans tiene [su propia licencia](assets/fonts/LICENSE).

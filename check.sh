@@ -27,7 +27,7 @@ step() {
 
 scripts() {
   local f
-  for f in ./*.sh; do bash -n "$f" || return 1; done
+  for f in ./*.sh .github/*.sh; do bash -n "$f" || return 1; done
 }
 
 # Las migraciones publicadas ya están aplicadas: cambiarlas impide arrancar.
@@ -49,23 +49,28 @@ version() {
   grep -qxF "## [Sin publicar]" CHANGELOG.md || { echo "Falta «Sin publicar» en CHANGELOG.md"; return 1; }
 }
 
-# Ningún secreto de .env en ficheros que puedan acabar en Git. No los imprime.
+# Ningún secreto de un *.env en ficheros que puedan acabar en Git, ni el propio *.env.
+# Nombra la clave y el fichero, nunca el valor.
 secrets() {
-  [[ -f .env ]] || return 0
-  local key value found status=0
-  while IFS='=' read -r key value; do
-    value=${value#[\"\']}
-    value=${value%[\"\']}
-    # Una dirección de mail sin usuario, como la de Mailpit, no es un secreto.
-    [[ $key == SMTP_URL && $value != *@* ]] && continue
-    [[ ${#value} -ge 8 ]] || continue
-    found=$(git grep --untracked -lF -f <(printf '%s\n' "$value"))
-    case $? in
-      0) echo "$key de .env aparece en: $found"; status=1 ;;
-      1) ;;
-      *) echo "No he podido buscar $key"; status=1 ;;
-    esac
-  done < <(grep -E '^(APP_SECRET|TELEGRAM_BOT_TOKEN|SMTP_URL|POSTGRES_PASSWORD)=.' .env)
+  local file key value found status=0
+  found=$(git ls-files --cached --others --exclude-standard -- '*.env') || return 1
+  [[ -z $found ]] || { echo "Git no ignora estos ficheros de claves: $found"; status=1; }
+  while IFS= read -r -d '' file; do
+    [[ -r $file ]] || { echo "No puedo leer $file"; status=1; continue; }
+    while IFS='=' read -r key value; do
+      value=${value#[\"\']}
+      value=${value%[\"\']}
+      # Una dirección de mail sin usuario, como la de Mailpit, no es un secreto.
+      [[ $key == SMTP_URL && $value != *@* ]] && continue
+      [[ ${#value} -ge 8 ]] || continue
+      found=$(git grep --untracked -lF -f <(printf '%s\n' "$value"))
+      case $? in
+        0) echo "$key de $file aparece en: $found"; status=1 ;;
+        1) ;;
+        *) echo "No he podido buscar $key de $file"; status=1 ;;
+      esac
+    done < <(grep -E '^(APP_SECRET|TELEGRAM_BOT_TOKEN|SMTP_URL|POSTGRES_PASSWORD)=.' "$file")
+  done < <(find . \( -name target -o -name node_modules -o -name .git \) -prune -o -name '*.env' -type f -print0)
   return $status
 }
 

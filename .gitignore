@@ -1,6 +1,10 @@
 /target
 /web/node_modules
 /web/dist
-.env
+*.env
 .idea/
 /deploy
+# Tablero de tareas local: describe fallos sin arreglar.
+.kanbanbot/
+# Mapa de la lógica de negocio (MCP Trama), local.
+/trama/
