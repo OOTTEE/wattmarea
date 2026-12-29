@@ -4,6 +4,7 @@ use chrono::{DateTime, Days, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use serde::Serialize;
 use sqlx::PgPool;
+use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::prices::{Zone, day_bounds};
@@ -21,19 +22,22 @@ const RISE_WATTS: f64 = 10.0;
 /// Earlier days needed to know what was normal.
 const RISE_MIN_BASE: usize = 5;
 
-#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow, ToSchema)]
+#[schema(as = StandbyDay)]
 pub struct Floor {
     pub date: NaiveDate,
     pub watts: f64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+#[schema(as = StandbyRise)]
 pub struct Rise {
     pub before: f64,
     pub now: f64,
 }
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Default, Serialize, ToSchema)]
+#[schema(as = StandbyPower)]
 pub struct Standby {
     /// Floor of each finished day with enough readings.
     pub days: Vec<Floor>,

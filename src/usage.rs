@@ -99,7 +99,8 @@ struct Piece {
     band: Option<Band>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+#[schema(as = UsageSegment)]
 pub struct Segment {
     pub from: DateTime<Utc>,
     pub to: DateTime<Utc>,
@@ -187,7 +188,8 @@ fn group(pieces: &[Piece], step: u32, zone: &Zone, to: DateTime<Utc>) -> Vec<Seg
         .collect()
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, ToSchema)]
+#[schema(as = DeviceTimeline)]
 pub struct DeviceUsage {
     pub id: String,
     pub name: String,
@@ -199,6 +201,7 @@ pub struct DeviceUsage {
     pub cost: Decimal,
     pub cost_base: Decimal,
     /// Periods with readings. Outside them it isn't known whether it was used.
+    #[schema(value_type = Vec<(DateTime<Utc>, DateTime<Utc>)>)]
     pub measured: Vec<Span>,
     pub segments: Vec<Segment>,
 }

@@ -1,8 +1,7 @@
 use axum::{Json, extract::State, http::StatusCode};
 use chrono::Utc;
 use rust_decimal::Decimal;
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::{
@@ -13,23 +12,40 @@ use crate::{
     prices::{ZONES, Zone},
 };
 
+#[derive(Serialize, ToSchema)]
+pub struct Me {
+    email: String,
+    /// Server version.
+    version: &'static str,
+    zone: String,
+    electricity_tax_pct: Decimal,
+    vat_pct: Decimal,
+    zones: Vec<ZoneName>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ZoneName {
+    id: &'static str,
+    name: &'static str,
+}
+
 /// The account, its zone and its taxes.
 #[utoipa::path(
     get,
     path = "/me",
     operation_id = "get_me",
     tag = "Account",
-    responses((status = 200, body = Value)),
+    responses((status = 200, body = Me)),
 )]
-pub async fn me(user: User) -> Json<Value> {
-    Json(json!({
-        "email": user.email,
-        "version": crate::VERSION,
-        "zone": user.zone,
-        "electricity_tax_pct": user.electricity_tax_pct,
-        "vat_pct": user.vat_pct,
-        "zones": ZONES.iter().map(|z| json!({ "id": z.id, "name": z.name })).collect::<Vec<_>>(),
-    }))
+pub async fn me(user: User) -> Json<Me> {
+    Json(Me {
+        email: user.email,
+        version: crate::VERSION,
+        zone: user.zone,
+        electricity_tax_pct: user.electricity_tax_pct,
+        vat_pct: user.vat_pct,
+        zones: ZONES.iter().map(|z| ZoneName { id: z.id, name: z.name }).collect(),
+    })
 }
 
 #[derive(Deserialize, ToSchema)]

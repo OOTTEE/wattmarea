@@ -1,6 +1,252 @@
 {
   "components": {
     "schemas": {
+      "Activation": {
+        "properties": {
+          "cut": {
+            "type": "boolean"
+          },
+          "ended_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "guesses": {
+            "description": "From most to least likely.",
+            "items": {
+              "items": false,
+              "prefixItems": [
+                {
+                  "type": "string"
+                },
+                {
+                  "format": "double",
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            },
+            "type": "array"
+          },
+          "heats": {
+            "items": {
+              "$ref": "#/components/schemas/Heat"
+            },
+            "type": "array"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "meter": {
+            "description": "Clamp where it was seen, if it isn't the main one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "wh": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "started_at",
+          "ended_at",
+          "running",
+          "cut",
+          "wh",
+          "heats",
+          "guesses"
+        ],
+        "type": "object"
+      },
+      "Activations": {
+        "properties": {
+          "activations": {
+            "items": {
+              "$ref": "#/components/schemas/Activation"
+            },
+            "type": "array"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "hits": {
+            "description": "Accuracy on what already has an answer.",
+            "items": {
+              "$ref": "#/components/schemas/Hits"
+            },
+            "type": "array"
+          },
+          "identified": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Identified",
+                "description": "Usage with a name since there are fast readings."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "known": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "likely": {
+            "format": "double",
+            "type": "number"
+          },
+          "progress": {
+            "$ref": "#/components/schemas/AssistantProgress",
+            "description": "What is left before it stops being in testing."
+          },
+          "sure": {
+            "description": "Probability from which it is assigned automatically.",
+            "format": "double",
+            "type": "number"
+          },
+          "timezone": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "enabled",
+          "known",
+          "timezone",
+          "sure",
+          "likely",
+          "activations",
+          "hits",
+          "progress"
+        ],
+        "type": "object"
+      },
+      "Amounts": {
+        "description": "In €/kWh.",
+        "properties": {
+          "base_kwh": {
+            "description": "Before taxes.",
+            "format": "double",
+            "type": "number"
+          },
+          "price_kwh": {
+            "description": "With taxes.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "price_kwh",
+          "base_kwh"
+        ],
+        "type": "object"
+      },
+      "AssistantProgress": {
+        "description": "How much is left before it stops being in testing.",
+        "properties": {
+          "answered": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "answered_needed": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "sure": {
+            "description": "Of the answered ones, those that would have been assigned automatically, and how many were right.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "sure_needed": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "sure_right": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "answered",
+          "answered_needed",
+          "sure",
+          "sure_right",
+          "sure_needed",
+          "ready"
+        ],
+        "type": "object"
+      },
+      "AssistantStatus": {
+        "properties": {
+          "appliances": {
+            "description": "Appliances in the home. Empty: all the known ones.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "channel": {
+            "description": "Telegram chat that is asked.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "known": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "people": {
+            "description": "Who can be asked.",
+            "items": {
+              "$ref": "#/components/schemas/Person"
+            },
+            "type": "array"
+          },
+          "readings": {
+            "$ref": "#/components/schemas/Readings"
+          },
+          "ready": {
+            "description": "No longer in testing.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled",
+          "appliances",
+          "people",
+          "known",
+          "readings",
+          "ready"
+        ],
+        "type": "object"
+      },
       "AssistantUpdate": {
         "properties": {
           "appliances": {
@@ -29,6 +275,451 @@
         ],
         "type": "object"
       },
+      "Band": {
+        "description": "Band of a price within its day.",
+        "enum": [
+          "low",
+          "mid",
+          "high"
+        ],
+        "type": "string"
+      },
+      "BandedPrice": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Price"
+          },
+          {
+            "properties": {
+              "band": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Band",
+                    "description": "Empty if the price is fixed: there are no cheap or expensive hours."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "type": "object"
+          }
+        ]
+      },
+      "Bill": {
+        "properties": {
+          "closed": {
+            "description": "The period has ended.",
+            "type": "boolean"
+          },
+          "filled": {
+            "description": "They were filled in with the average usage.",
+            "type": "boolean"
+          },
+          "forecast": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BillTotals",
+                "description": "At closing. Missing if it has ended or if there is no usage to start from yet."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "from": {
+            "format": "date",
+            "type": "string"
+          },
+          "missing_hours": {
+            "description": "Past hours without readings.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "now": {
+            "$ref": "#/components/schemas/BillTotals",
+            "description": "Until today, or complete if it has ended."
+          },
+          "to": {
+            "format": "date",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "closed",
+          "now",
+          "missing_hours",
+          "filled"
+        ],
+        "type": "object"
+      },
+      "BillLine": {
+        "description": "One line of the breakdown: quantity × price (× days).",
+        "properties": {
+          "amount": {
+            "format": "double",
+            "type": "number"
+          },
+          "days": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "kind": {
+            "type": "string"
+          },
+          "price": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "quantity": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "amount"
+        ],
+        "type": "object"
+      },
+      "BillPage": {
+        "properties": {
+          "bill": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Bill",
+                "description": "Empty without contract data."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "first": {
+            "description": "First day with usage.",
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_cut": {
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "outdated": {
+            "description": "The year's regulated prices are missing.",
+            "type": "boolean"
+          },
+          "reference": {
+            "$ref": "#/components/schemas/BillRates",
+            "description": "Regulated prices, before taxes."
+          },
+          "tariff": {
+            "$ref": "#/components/schemas/TariffKind",
+            "description": "Today's."
+          },
+          "terms": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BillTerms",
+                "description": "Contract data. A price with no value uses the reference one."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "today": {
+            "format": "date",
+            "type": "string"
+          }
+        },
+        "required": [
+          "today",
+          "reference",
+          "outdated",
+          "tariff"
+        ],
+        "type": "object"
+      },
+      "BillRates": {
+        "description": "Prices for one day, already resolved.",
+        "properties": {
+          "margin_kw_year": {
+            "format": "double",
+            "type": "number"
+          },
+          "meter_day": {
+            "format": "double",
+            "type": "number"
+          },
+          "peak_kw_year": {
+            "format": "double",
+            "type": "number"
+          },
+          "power_peak_kw": {
+            "format": "double",
+            "type": "number"
+          },
+          "power_valley_kw": {
+            "format": "double",
+            "type": "number"
+          },
+          "social_day": {
+            "format": "double",
+            "type": "number"
+          },
+          "valley_kw_year": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "power_peak_kw",
+          "power_valley_kw",
+          "peak_kw_year",
+          "valley_kw_year",
+          "margin_kw_year",
+          "social_day",
+          "meter_day"
+        ],
+        "type": "object"
+      },
+      "BillTax": {
+        "properties": {
+          "amount": {
+            "format": "double",
+            "type": "number"
+          },
+          "base": {
+            "format": "double",
+            "type": "number"
+          },
+          "pct": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "pct",
+          "base",
+          "amount"
+        ],
+        "type": "object"
+      },
+      "BillTerms": {
+        "properties": {
+          "margin_kw_year": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "meter_day": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "peak_kw_year": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "power_peak_kw": {
+            "format": "double",
+            "type": "number"
+          },
+          "power_valley_kw": {
+            "format": "double",
+            "type": "number"
+          },
+          "social_day": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "valid_from": {
+            "format": "date",
+            "type": "string"
+          },
+          "valley_kw_year": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "valid_from",
+          "power_peak_kw",
+          "power_valley_kw"
+        ],
+        "type": "object"
+      },
+      "BillTotals": {
+        "properties": {
+          "days": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "electricity_tax": {
+            "$ref": "#/components/schemas/BillTax"
+          },
+          "energy": {
+            "format": "double",
+            "type": "number"
+          },
+          "energy_lines": {
+            "items": {
+              "$ref": "#/components/schemas/BillLine"
+            },
+            "type": "array"
+          },
+          "estimated_kwh": {
+            "description": "Part of `kwh` that wasn't measured.",
+            "format": "double",
+            "type": "number"
+          },
+          "from": {
+            "format": "date",
+            "type": "string"
+          },
+          "guessed_power": {
+            "description": "Some day isn't on the PVPC and its price for power is missing: the regulated one is used.",
+            "type": "boolean"
+          },
+          "kwh": {
+            "format": "double",
+            "type": "number"
+          },
+          "kwh_without_price": {
+            "description": "Usage without a price: it isn't in the amount.",
+            "format": "double",
+            "type": "number"
+          },
+          "kwh_without_toll": {
+            "description": "Usage whose tolls can't be split out: they are inside the energy cost.",
+            "format": "double",
+            "type": "number"
+          },
+          "meter": {
+            "format": "double",
+            "type": "number"
+          },
+          "power": {
+            "format": "double",
+            "type": "number"
+          },
+          "power_lines": {
+            "items": {
+              "$ref": "#/components/schemas/BillLine"
+            },
+            "type": "array"
+          },
+          "social": {
+            "format": "double",
+            "type": "number"
+          },
+          "surplus": {
+            "description": "Without solar panels there is no surplus; it is shown because the bill has the line.",
+            "format": "double",
+            "type": "number"
+          },
+          "to": {
+            "format": "date",
+            "type": "string"
+          },
+          "total": {
+            "format": "double",
+            "type": "number"
+          },
+          "vat": {
+            "$ref": "#/components/schemas/BillTax"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "days",
+          "kwh",
+          "estimated_kwh",
+          "kwh_without_price",
+          "kwh_without_toll",
+          "guessed_power",
+          "power",
+          "power_lines",
+          "energy",
+          "energy_lines",
+          "social",
+          "surplus",
+          "electricity_tax",
+          "meter",
+          "vat",
+          "total"
+        ],
+        "type": "object"
+      },
+      "Channels": {
+        "properties": {
+          "max": {
+            "description": "How many there can be.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "recipients": {
+            "items": {
+              "$ref": "#/components/schemas/Recipient"
+            },
+            "type": "array"
+          },
+          "telegram_available": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "telegram_available",
+          "max",
+          "recipients"
+        ],
+        "type": "object"
+      },
+      "Created": {
+        "description": "What was just created.",
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
       "Credentials": {
         "properties": {
           "email": {
@@ -44,6 +735,287 @@
         ],
         "type": "object"
       },
+      "CurrentTariff": {
+        "properties": {
+          "first": {
+            "description": "First day it can start.",
+            "format": "date",
+            "type": "string"
+          },
+          "flat_kwh": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/TariffKind"
+          },
+          "peak_kwh": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "price_kwh": {
+            "description": "Prices in €/kWh before taxes. Only the ones its kind uses have a value.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "starts_at": {
+            "description": "Missing if it has always been the PVPC, like the prices.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "today": {
+            "format": "date",
+            "type": "string"
+          },
+          "valid_from": {
+            "description": "Empty if it has always been the PVPC.",
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "valley_kwh": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "today",
+          "first"
+        ],
+        "type": "object"
+      },
+      "DateTotal": {
+        "properties": {
+          "date": {
+            "description": "The day, or the first one of the month.",
+            "format": "date",
+            "type": "string"
+          },
+          "total": {
+            "$ref": "#/components/schemas/Total"
+          }
+        },
+        "required": [
+          "date",
+          "total"
+        ],
+        "type": "object"
+      },
+      "DevicePart": {
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "total": {
+            "$ref": "#/components/schemas/Total"
+          },
+          "uses": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "uses",
+          "total"
+        ],
+        "type": "object"
+      },
+      "DeviceTimeline": {
+        "properties": {
+          "cost": {
+            "description": "Without the hours that have no price.",
+            "format": "double",
+            "type": "number"
+          },
+          "cost_base": {
+            "format": "double",
+            "type": "number"
+          },
+          "detected": {
+            "description": "Recognized by the assistant, not measured by its own clamp.",
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kwh": {
+            "format": "double",
+            "type": "number"
+          },
+          "measured": {
+            "description": "Periods with readings. Outside them it isn't known whether it was used.",
+            "items": {
+              "items": false,
+              "prefixItems": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "format": "date-time",
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "on_secs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "segments": {
+            "items": {
+              "$ref": "#/components/schemas/UsageSegment"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "detected",
+          "on_secs",
+          "kwh",
+          "cost",
+          "cost_base",
+          "measured",
+          "segments"
+        ],
+        "type": "object"
+      },
+      "DeviceUsage": {
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "appliances": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "parts": {
+            "description": "Appliances recognized inside this clamp. They are already in its total.",
+            "items": {
+              "$ref": "#/components/schemas/DevicePart"
+            },
+            "type": "array"
+          },
+          "power": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Power"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "series": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Total"
+            },
+            "description": "Usage of each bar. Those without any are missing.",
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "since": {
+            "description": "Only if it started measuring once the period had begun.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "total": {
+            "$ref": "#/components/schemas/Total"
+          },
+          "uses": {
+            "description": "Times it was used. Only in those recognized by the assistant: their usage is an estimate.\nZero: always running.",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "appliances",
+          "active",
+          "parts",
+          "total",
+          "series"
+        ],
+        "type": "object"
+      },
+      "DevicesUsage": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/PeriodInfo"
+          },
+          {
+            "properties": {
+              "devices": {
+                "description": "From most to least usage.",
+                "items": {
+                  "$ref": "#/components/schemas/DeviceUsage"
+                },
+                "type": "array"
+              },
+              "rest": {
+                "$ref": "#/components/schemas/Total"
+              },
+              "slots": {
+                "description": "Every bar in the period.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              }
+            },
+            "required": [
+              "devices",
+              "rest",
+              "slots"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "EmailOnly": {
         "properties": {
           "email": {
@@ -54,6 +1026,129 @@
           "email"
         ],
         "type": "object"
+      },
+      "Energy": {
+        "properties": {
+          "contract": {
+            "description": "The contract data is there: the fixed part is known.",
+            "type": "boolean"
+          },
+          "month": {
+            "$ref": "#/components/schemas/Total"
+          },
+          "power": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Power"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "today": {
+            "$ref": "#/components/schemas/Total"
+          }
+        },
+        "required": [
+          "today",
+          "month",
+          "contract"
+        ],
+        "type": "object"
+      },
+      "EnergyBars": {
+        "description": "What the chart draws in each view.",
+        "oneOf": [
+          {
+            "properties": {
+              "from": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "hours": {
+                "items": {
+                  "$ref": "#/components/schemas/HourTotal"
+                },
+                "type": "array"
+              },
+              "samples": {
+                "items": {
+                  "items": false,
+                  "prefixItems": [
+                    {
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    {
+                      "format": "double",
+                      "type": "number"
+                    }
+                  ],
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "to": {
+                "format": "date-time",
+                "type": "string"
+              }
+            },
+            "required": [
+              "from",
+              "to",
+              "hours",
+              "samples"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "days": {
+                "items": {
+                  "$ref": "#/components/schemas/DateTotal"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "days"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "months": {
+                "items": {
+                  "$ref": "#/components/schemas/DateTotal"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "months"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "EnergyHistory": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/PeriodInfo"
+          },
+          {
+            "$ref": "#/components/schemas/EnergyBars"
+          }
+        ]
+      },
+      "EnergyView": {
+        "enum": [
+          "day",
+          "month",
+          "year"
+        ],
+        "type": "string"
       },
       "Error": {
         "description": "Body of every error.",
@@ -68,6 +1163,104 @@
         ],
         "type": "object"
       },
+      "Heat": {
+        "properties": {
+          "from": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "motor": {
+            "description": "Motor after heating, not a heating phase.",
+            "type": "boolean"
+          },
+          "to": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "watts": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "watts"
+        ],
+        "type": "object"
+      },
+      "Hits": {
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "right": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "right",
+          "total"
+        ],
+        "type": "object"
+      },
+      "HourTotal": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "total": {
+            "$ref": "#/components/schemas/Total"
+          }
+        },
+        "required": [
+          "at",
+          "total"
+        ],
+        "type": "object"
+      },
+      "Identified": {
+        "description": "Usage in kWh, from the first fast reading.",
+        "properties": {
+          "from": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "kwh": {
+            "format": "double",
+            "type": "number"
+          },
+          "total_kwh": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "from",
+          "kwh",
+          "total_kwh"
+        ],
+        "type": "object"
+      },
+      "Invitation": {
+        "properties": {
+          "url": {
+            "description": "Telegram link. Empty if the invitation went by email.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "Label": {
         "properties": {
           "kind": {
@@ -78,6 +1271,43 @@
             ]
           }
         },
+        "type": "object"
+      },
+      "Me": {
+        "properties": {
+          "electricity_tax_pct": {
+            "format": "double",
+            "type": "number"
+          },
+          "email": {
+            "type": "string"
+          },
+          "vat_pct": {
+            "format": "double",
+            "type": "number"
+          },
+          "version": {
+            "description": "Server version.",
+            "type": "string"
+          },
+          "zone": {
+            "type": "string"
+          },
+          "zones": {
+            "items": {
+              "$ref": "#/components/schemas/ZoneName"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "email",
+          "version",
+          "zone",
+          "electricity_tax_pct",
+          "vat_pct",
+          "zones"
+        ],
         "type": "object"
       },
       "Meter": {
@@ -196,6 +1426,25 @@
         },
         "required": [
           "name"
+        ],
+        "type": "object"
+      },
+      "NewChannel": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "url": {
+            "description": "Telegram link for the person to open. Empty if the invitation went by email, and missing if\nit wasn't needed.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id"
         ],
         "type": "object"
       },
@@ -352,6 +1601,255 @@
         ],
         "type": "object"
       },
+      "PeriodInfo": {
+        "description": "Data shared by the responses about a period.",
+        "properties": {
+          "date": {
+            "format": "date",
+            "type": "string"
+          },
+          "first": {
+            "description": "First day with usage.",
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "today": {
+            "format": "date",
+            "type": "string"
+          },
+          "total": {
+            "$ref": "#/components/schemas/Total"
+          },
+          "view": {
+            "$ref": "#/components/schemas/EnergyView"
+          }
+        },
+        "required": [
+          "view",
+          "date",
+          "today",
+          "timezone",
+          "total"
+        ],
+        "type": "object"
+      },
+      "Person": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "Power": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "watts": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "at",
+          "watts"
+        ],
+        "type": "object"
+      },
+      "Price": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Amounts"
+          },
+          {
+            "properties": {
+              "duration_secs": {
+                "format": "int32",
+                "type": "integer"
+              },
+              "starts_at": {
+                "format": "date-time",
+                "type": "string"
+              }
+            },
+            "required": [
+              "starts_at",
+              "duration_secs"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "PriceDay": {
+        "properties": {
+          "band": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Band",
+                "description": "Compared with the other days in the period. Empty if the price is fixed."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "date": {
+            "format": "date",
+            "type": "string"
+          },
+          "kwh": {
+            "description": "What the home used that day. Only in the month view.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "max": {
+            "$ref": "#/components/schemas/Amounts"
+          },
+          "mean": {
+            "$ref": "#/components/schemas/Amounts"
+          },
+          "min": {
+            "$ref": "#/components/schemas/Amounts"
+          },
+          "prices": {
+            "description": "Empty in the month view.",
+            "items": {
+              "$ref": "#/components/schemas/UsedPrice"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "date",
+          "mean",
+          "min",
+          "max",
+          "prices"
+        ],
+        "type": "object"
+      },
+      "PriceHistory": {
+        "properties": {
+          "days": {
+            "items": {
+              "$ref": "#/components/schemas/PriceDay"
+            },
+            "type": "array"
+          },
+          "first": {
+            "description": "First day with prices.",
+            "format": "date",
+            "type": "string"
+          },
+          "from": {
+            "format": "date",
+            "type": "string"
+          },
+          "missing": {
+            "description": "Days that could not be downloaded.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "to": {
+            "description": "Last day, included.",
+            "format": "date",
+            "type": "string"
+          },
+          "view": {
+            "$ref": "#/components/schemas/PriceView"
+          }
+        },
+        "required": [
+          "view",
+          "from",
+          "to",
+          "first",
+          "timezone",
+          "missing",
+          "days"
+        ],
+        "type": "object"
+      },
+      "PriceView": {
+        "enum": [
+          "day",
+          "week",
+          "month"
+        ],
+        "type": "string"
+      },
+      "Prices": {
+        "properties": {
+          "current": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Price"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "electricity_tax_pct": {
+            "format": "double",
+            "type": "number"
+          },
+          "tariff": {
+            "$ref": "#/components/schemas/TariffKind"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "today": {
+            "$ref": "#/components/schemas/Today"
+          },
+          "vat_pct": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "tariff",
+          "timezone",
+          "electricity_tax_pct",
+          "vat_pct",
+          "today"
+        ],
+        "type": "object"
+      },
+      "Range": {
+        "enum": [
+          "24h",
+          "1w",
+          "1m",
+          "3m",
+          "6m",
+          "1y"
+        ],
+        "type": "string"
+      },
       "Reading": {
         "properties": {
           "apparent_va": {
@@ -387,6 +1885,101 @@
           "channel",
           "power_w",
           "total_wh"
+        ],
+        "type": "object"
+      },
+      "Readings": {
+        "description": "Last 24 hours of the main meters.",
+        "properties": {
+          "changes": {
+            "description": "Changes it is based on.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "first": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "has_apparent": {
+            "type": "boolean"
+          },
+          "has_voltage": {
+            "type": "boolean"
+          },
+          "last": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "refresh_median": {
+            "description": "Seconds between new Shelly values with the home above 300 W: median and 90th percentile.\nBelow that, power barely changes and the figure would be misleading.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "refresh_p90": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "count",
+          "changes",
+          "has_apparent",
+          "has_voltage"
+        ],
+        "type": "object"
+      },
+      "Recipient": {
+        "properties": {
+          "email": {
+            "description": "Email only: a chat's identifier means nothing to anyone.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "receives_prices": {
+            "type": "boolean"
+          },
+          "receives_spending": {
+            "type": "boolean"
+          },
+          "verified": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "receives_prices",
+          "receives_spending",
+          "verified"
         ],
         "type": "object"
       },
@@ -487,6 +2080,120 @@
         ],
         "type": "object"
       },
+      "Standby": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/StandbyPower"
+          },
+          {
+            "properties": {
+              "days_needed": {
+                "description": "Days with enough readings it takes to calculate it.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kwh_year": {
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "year": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/YearCost"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "days_needed"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "StandbyDay": {
+        "properties": {
+          "date": {
+            "format": "date",
+            "type": "string"
+          },
+          "watts": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "date",
+          "watts"
+        ],
+        "type": "object"
+      },
+      "StandbyPower": {
+        "properties": {
+          "days": {
+            "description": "Floor of each finished day with enough readings.",
+            "items": {
+              "$ref": "#/components/schemas/StandbyDay"
+            },
+            "type": "array"
+          },
+          "days_used": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "exports": {
+            "description": "The home exports to the grid: what the clamp measures is no longer what it uses.",
+            "type": "boolean"
+          },
+          "rise": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StandbyRise"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "watts": {
+            "description": "Median of the last `days_used` days.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "days",
+          "days_used",
+          "exports"
+        ],
+        "type": "object"
+      },
+      "StandbyRise": {
+        "properties": {
+          "before": {
+            "format": "double",
+            "type": "number"
+          },
+          "now": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "before",
+          "now"
+        ],
+        "type": "object"
+      },
       "TariffKind": {
         "enum": [
           "pvpc",
@@ -494,6 +2201,25 @@
           "periods"
         ],
         "type": "string"
+      },
+      "Today": {
+        "properties": {
+          "date": {
+            "format": "date",
+            "type": "string"
+          },
+          "prices": {
+            "items": {
+              "$ref": "#/components/schemas/BandedPrice"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "date",
+          "prices"
+        ],
+        "type": "object"
       },
       "TokenOnly": {
         "properties": {
@@ -503,6 +2229,218 @@
         },
         "required": [
           "token"
+        ],
+        "type": "object"
+      },
+      "Total": {
+        "properties": {
+          "cost": {
+            "format": "double",
+            "type": "number"
+          },
+          "cost_base": {
+            "format": "double",
+            "type": "number"
+          },
+          "estimated": {
+            "type": "boolean"
+          },
+          "fixed": {
+            "description": "Contracted power, social discount and meter, with taxes. Not in `cost`; only in day totals.",
+            "format": "double",
+            "type": "number"
+          },
+          "hours": {
+            "description": "Hours with data.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "kwh": {
+            "format": "double",
+            "type": "number"
+          },
+          "kwh_without_price": {
+            "description": "Usage with no known price: not included in `cost`.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "kwh",
+          "cost",
+          "cost_base",
+          "fixed",
+          "estimated",
+          "kwh_without_price",
+          "hours"
+        ],
+        "type": "object"
+      },
+      "UsageSegment": {
+        "properties": {
+          "band": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Band",
+                "description": "Price band; in a grouped mark, the one where most was used."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cost": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "cost_base": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "from": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "kwh": {
+            "format": "double",
+            "type": "number"
+          },
+          "on_secs": {
+            "description": "Time in use. Less than `to - from` if the mark groups several hours.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "to": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "on_secs",
+          "kwh"
+        ],
+        "type": "object"
+      },
+      "UsageTimeline": {
+        "properties": {
+          "devices": {
+            "items": {
+              "$ref": "#/components/schemas/DeviceTimeline"
+            },
+            "type": "array"
+          },
+          "first": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "from": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "min_watts": {
+            "description": "Power from which it counts as in use.",
+            "format": "double",
+            "type": "number"
+          },
+          "range": {
+            "$ref": "#/components/schemas/Range"
+          },
+          "step_hours": {
+            "description": "Hours grouped by each mark. With no value, the stretches are exact.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "ticks": {
+            "items": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "to": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "range",
+          "from",
+          "to",
+          "timezone",
+          "min_watts",
+          "ticks",
+          "devices"
+        ],
+        "type": "object"
+      },
+      "UsedPrice": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/BandedPrice"
+          },
+          {
+            "properties": {
+              "kwh": {
+                "description": "What the home used in that hour.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          }
+        ]
+      },
+      "YearCost": {
+        "properties": {
+          "cost": {
+            "description": "With taxes.",
+            "format": "double",
+            "type": "number"
+          },
+          "cost_base": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "cost",
+          "cost_base"
+        ],
+        "type": "object"
+      },
+      "ZoneName": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
         ],
         "type": "object"
       }
@@ -564,7 +2502,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantStatus"
+                }
               }
             },
             "description": "OK"
@@ -685,7 +2625,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/Activations"
+                }
               }
             },
             "description": "OK"
@@ -1297,7 +3239,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/BillPage"
+                }
               }
             },
             "description": "OK"
@@ -1428,7 +3372,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/Channels"
+                }
               }
             },
             "description": "OK"
@@ -1475,7 +3421,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/NewChannel"
+                }
               }
             },
             "description": "OK"
@@ -1756,7 +3704,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/Invitation"
+                }
               }
             },
             "description": "OK"
@@ -1921,7 +3871,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/Energy"
+                }
               }
             },
             "description": "OK"
@@ -1962,12 +3914,7 @@
             "name": "view",
             "required": true,
             "schema": {
-              "enum": [
-                "day",
-                "month",
-                "year"
-              ],
-              "type": "string"
+              "$ref": "#/components/schemas/EnergyView"
             }
           },
           {
@@ -1987,7 +3934,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/DevicesUsage"
+                }
               }
             },
             "description": "OK"
@@ -2038,12 +3987,7 @@
             "name": "view",
             "required": true,
             "schema": {
-              "enum": [
-                "day",
-                "month",
-                "year"
-              ],
-              "type": "string"
+              "$ref": "#/components/schemas/EnergyView"
             }
           },
           {
@@ -2063,7 +4007,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/EnergyHistory"
+                }
               }
             },
             "description": "OK"
@@ -2112,7 +4058,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/Standby"
+                }
               }
             },
             "description": "OK"
@@ -2153,15 +4101,7 @@
             "name": "range",
             "required": true,
             "schema": {
-              "enum": [
-                "24h",
-                "1w",
-                "1m",
-                "3m",
-                "6m",
-                "1y"
-              ],
-              "type": "string"
+              "$ref": "#/components/schemas/Range"
             }
           },
           {
@@ -2182,7 +4122,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/UsageTimeline"
+                }
               }
             },
             "description": "OK"
@@ -2231,7 +4173,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/Me"
+                }
               }
             },
             "description": "OK"
@@ -2352,7 +4296,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/Prices"
+                }
               }
             },
             "description": "OK"
@@ -2393,12 +4339,7 @@
             "name": "view",
             "required": true,
             "schema": {
-              "enum": [
-                "day",
-                "week",
-                "month"
-              ],
-              "type": "string"
+              "$ref": "#/components/schemas/PriceView"
             }
           },
           {
@@ -2418,7 +4359,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/PriceHistory"
+                }
               }
             },
             "description": "OK"
@@ -2672,7 +4615,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/Created"
+                }
               }
             },
             "description": "OK"
@@ -3131,7 +5076,9 @@
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/CurrentTariff"
+                }
               }
             },
             "description": "OK"

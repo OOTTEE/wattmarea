@@ -12,6 +12,7 @@ use anyhow::Context;
 use chrono::{DateTime, NaiveTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, types::Json};
+use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::{
@@ -55,7 +56,8 @@ const EXPIRY: TimeDelta = TimeDelta::hours(24);
 /// How long to wait for the cycle announced with /perfilar.
 const PROFILE: TimeDelta = TimeDelta::hours(6);
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
+#[schema(as = Heat)]
 pub struct Span {
     pub from: DateTime<Utc>,
     pub to: DateTime<Utc>,
@@ -67,7 +69,7 @@ pub struct Span {
 
 pub type Guesses = Vec<(String, f64)>;
 
-#[derive(Debug, Clone, sqlx::FromRow, Serialize)]
+#[derive(Debug, Clone, sqlx::FromRow, Serialize, ToSchema)]
 pub struct Activation {
     pub id: Uuid,
     /// Clamp where it was seen, if it isn't the main one.
@@ -77,7 +79,10 @@ pub struct Activation {
     pub running: bool,
     pub cut: bool,
     pub wh: f64,
+    #[schema(value_type = Vec<Span>)]
     pub heats: Json<Vec<Span>>,
+    /// From most to least likely.
+    #[schema(value_type = Vec<(String, f64)>)]
     pub guesses: Json<Guesses>,
     pub label: Option<String>,
 }
@@ -563,7 +568,8 @@ const READY_ANSWERS: i64 = 20;
 const READY_SURE: i64 = 5;
 
 /// How much is left before it stops being in testing.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, ToSchema)]
+#[schema(as = AssistantProgress)]
 pub struct Progress {
     pub answered: i64,
     pub answered_needed: i64,

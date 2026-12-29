@@ -1,10 +1,9 @@
 //! The account's energy tariff.
 
 use axum::{Json, extract::State, http::StatusCode};
-use chrono::{NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::{
@@ -16,25 +15,55 @@ use crate::{
     tariff::{self, Kind, Tariff},
 };
 
+#[derive(Serialize, ToSchema)]
+pub struct CurrentTariff {
+    kind: Kind,
+    /// Missing if it has always been the PVPC, like the prices.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    starts_at: Option<DateTime<Utc>>,
+    /// Prices in €/kWh before taxes. Only the ones its kind uses have a value.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Decimal>)]
+    price_kwh: Option<Option<Decimal>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Decimal>)]
+    peak_kwh: Option<Option<Decimal>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Decimal>)]
+    flat_kwh: Option<Option<Decimal>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Decimal>)]
+    valley_kwh: Option<Option<Decimal>>,
+    /// Empty if it has always been the PVPC.
+    valid_from: Option<NaiveDate>,
+    today: NaiveDate,
+    /// First day it can start.
+    first: NaiveDate,
+}
+
 /// What the account pays for energy now.
 #[utoipa::path(
     get,
     path = "/tariff",
     operation_id = "get_tariff",
     tag = "Tariff",
-    responses((status = 200, body = Value)),
+    responses((status = 200, body = CurrentTariff)),
 )]
-pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Value>> {
+pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<CurrentTariff>> {
     let zone = user.zone();
     let current = tariff::list(&s.db, user.id).await?.into_iter().next();
-    let mut out = match &current {
-        Some(t) => json!(t),
-        None => json!({ "kind": Kind::Pvpc }),
-    };
-    out["valid_from"] = json!(current.map(|t| zone.today(t.starts_at)));
-    out["today"] = json!(zone.today(Utc::now()));
-    out["first"] = json!(FIRST_DAY);
-    Ok(Json(out))
+    let current = current.as_ref();
+    Ok(Json(CurrentTariff {
+        kind: current.map_or(Kind::Pvpc, |t| t.kind),
+        starts_at: current.map(|t| t.starts_at),
+        price_kwh: current.map(|t| t.price_kwh),
+        peak_kwh: current.map(|t| t.peak_kwh),
+        flat_kwh: current.map(|t| t.flat_kwh),
+        valley_kwh: current.map(|t| t.valley_kwh),
+        valid_from: current.map(|t| zone.today(t.starts_at)),
+        today: zone.today(Utc::now()),
+        first: FIRST_DAY,
+    }))
 }
 
 #[derive(Deserialize, ToSchema)]

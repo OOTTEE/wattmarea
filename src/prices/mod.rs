@@ -7,6 +7,7 @@ use chrono_tz::Tz;
 use rust_decimal::Decimal;
 use serde::Serialize;
 use sqlx::PgPool;
+use utoipa::ToSchema;
 
 pub const ZONES: &[Zone] = &[
     Zone { id: "ES-PCB", name: "España: Península y Baleares", tz: Tz::Europe__Madrid },
@@ -83,7 +84,7 @@ pub fn final_kwh(price_mwh: Decimal, factor: Decimal) -> Decimal {
 }
 
 /// Band of a price within its day.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Band {
     Low,

@@ -4,10 +4,9 @@ use axum::{
     Json,
     extract::{Query, State},
 };
-use chrono::{Datelike, Days, DurationRound, Months, NaiveDate, TimeDelta, Utc};
+use chrono::{DateTime, Datelike, Days, DurationRound, Months, NaiveDate, TimeDelta, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 use utoipa::{IntoParams, ToSchema};
 
 use crate::{
@@ -15,7 +14,7 @@ use crate::{
     account::User,
     energy,
     error::{AppError, AppResult},
-    prices::{FIRST_DAY, PricePoint, bands_of, day_bounds, final_kwh},
+    prices::{Band, FIRST_DAY, PricePoint, bands_of, day_bounds, final_kwh},
     tariff::{self, Kind},
 };
 
@@ -23,25 +22,69 @@ use crate::{
 const PATIENCE: Duration = Duration::from_secs(15);
 const TEN_MINUTES: Duration = Duration::from_secs(600);
 
-fn view(p: &PricePoint, factor: Decimal) -> Value {
-    json!({
-        "starts_at": p.starts_at,
-        "duration_secs": p.duration_secs,
-        "price_kwh": final_kwh(p.price_mwh, factor),
-        "base_kwh": final_kwh(p.price_mwh, Decimal::ONE),
-    })
+/// In €/kWh.
+#[derive(Serialize, ToSchema)]
+pub struct Amounts {
+    /// With taxes.
+    price_kwh: Decimal,
+    /// Before taxes.
+    base_kwh: Decimal,
+}
+
+impl Amounts {
+    fn new(price_mwh: Decimal, factor: Decimal) -> Self {
+        Self { price_kwh: final_kwh(price_mwh, factor), base_kwh: final_kwh(price_mwh, Decimal::ONE) }
+    }
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct Price {
+    starts_at: DateTime<Utc>,
+    duration_secs: i32,
+    #[serde(flatten)]
+    amounts: Amounts,
+}
+
+impl Price {
+    fn new(p: &PricePoint, factor: Decimal) -> Self {
+        Self {
+            starts_at: p.starts_at,
+            duration_secs: p.duration_secs,
+            amounts: Amounts::new(p.price_mwh, factor),
+        }
+    }
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct BandedPrice {
+    #[serde(flatten)]
+    price: Price,
+    /// Empty if the price is fixed: there are no cheap or expensive hours.
+    band: Option<Band>,
 }
 
 /// A day's prices, each with its band.
-fn list(day: &[PricePoint], factor: Decimal) -> Vec<Value> {
+fn list(day: &[PricePoint], factor: Decimal) -> Vec<BandedPrice> {
     day.iter()
         .zip(tariff::bands(day))
-        .map(|(p, band)| {
-            let mut row = view(p, factor);
-            row["band"] = json!(band);
-            row
-        })
+        .map(|(p, band)| BandedPrice { price: Price::new(p, factor), band })
         .collect()
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct Prices {
+    tariff: Kind,
+    timezone: &'static str,
+    electricity_tax_pct: Decimal,
+    vat_pct: Decimal,
+    current: Option<Price>,
+    today: Today,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct Today {
+    date: NaiveDate,
+    prices: Vec<BandedPrice>,
 }
 
 /// Today's prices and the current one.
@@ -50,9 +93,9 @@ fn list(day: &[PricePoint], factor: Decimal) -> Vec<Value> {
     path = "/prices",
     operation_id = "get_prices",
     tag = "Prices",
-    responses((status = 200, body = Value)),
+    responses((status = 200, body = Prices)),
 )]
-pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Value>> {
+pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Prices>> {
     let zone = user.zone();
     let now = Utc::now();
     let today = zone.today(now);
@@ -62,20 +105,20 @@ pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Value>
     let current = day.iter().rfind(|p| p.starts_at <= now);
     let current = current.filter(|p| now < p.starts_at + TimeDelta::seconds(p.duration_secs.into()));
     let kind = tariff::list(&s.db, user.id).await?.first().map_or(Kind::Pvpc, |t| t.kind);
-    Ok(Json(json!({
-        "tariff": kind,
-        "timezone": zone.tz.name(),
-        "electricity_tax_pct": user.electricity_tax_pct,
-        "vat_pct": user.vat_pct,
-        "current": current.map(|p| view(p, factor)),
-        "today": { "date": today, "prices": list(&day, factor) },
-    })))
+    Ok(Json(Prices {
+        tariff: kind,
+        timezone: zone.tz.name(),
+        electricity_tax_pct: user.electricity_tax_pct,
+        vat_pct: user.vat_pct,
+        current: current.map(|p| Price::new(p, factor)),
+        today: Today { date: today, prices: list(&day, factor) },
+    }))
 }
 
 #[derive(Deserialize, Serialize, Clone, Copy, PartialEq, ToSchema)]
 #[serde(rename_all = "lowercase")]
 #[schema(as = PriceView)]
-enum Span {
+pub enum Span {
     Day,
     Week,
     Month,
@@ -83,7 +126,6 @@ enum Span {
 
 #[derive(Deserialize, IntoParams)]
 pub struct HistoryQuery {
-    #[param(inline)]
     view: Span,
     date: Option<NaiveDate>,
 }
@@ -95,6 +137,42 @@ fn mean(day: &[PricePoint]) -> Decimal {
     sum / Decimal::from(secs.max(1))
 }
 
+#[derive(Serialize, ToSchema)]
+pub struct PriceHistory {
+    view: Span,
+    from: NaiveDate,
+    /// Last day, included.
+    to: NaiveDate,
+    /// First day with prices.
+    first: NaiveDate,
+    timezone: &'static str,
+    /// Days that could not be downloaded.
+    missing: usize,
+    days: Vec<PriceDay>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct PriceDay {
+    date: NaiveDate,
+    mean: Amounts,
+    min: Amounts,
+    max: Amounts,
+    /// Compared with the other days in the period. Empty if the price is fixed.
+    band: Option<Band>,
+    /// What the home used that day. Only in the month view.
+    kwh: Option<f64>,
+    /// Empty in the month view.
+    prices: Vec<UsedPrice>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct UsedPrice {
+    #[serde(flatten)]
+    price: BandedPrice,
+    /// What the home used in that hour.
+    kwh: Option<f64>,
+}
+
 /// Prices for a day, a week or a month. Missing past days are downloaded and stored.
 #[utoipa::path(
     get,
@@ -102,13 +180,13 @@ fn mean(day: &[PricePoint]) -> Decimal {
     operation_id = "get_price_history",
     tag = "Prices",
     params(HistoryQuery),
-    responses((status = 200, body = Value)),
+    responses((status = 200, body = PriceHistory)),
 )]
 pub async fn history(
     user: User,
     State(s): State<AppState>,
     Query(q): Query<HistoryQuery>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<PriceHistory>> {
     let zone = user.zone();
     let now = Utc::now();
     let today = zone.today(now);
@@ -174,41 +252,38 @@ pub async fn history(
             .extend(energy::hours(&s.db, user.id, a, b).await?.into_iter().map(|h| (h.hour, h.wh / 1000.0)));
     }
     let priced = |day: &[PricePoint], factor| {
-        let mut rows = list(day, factor);
-        for (row, p) in rows.iter_mut().zip(day) {
+        let used = |p: &PricePoint| {
             let hour = p.starts_at.duration_trunc(TimeDelta::hours(1)).unwrap_or(p.starts_at);
-            row["kwh"] = json!(by_hour.get(&hour));
-        }
-        rows
+            by_hour.get(&hour).copied()
+        };
+        list(day, factor).into_iter().zip(day).map(|(price, p)| UsedPrice { price, kwh: used(p) }).collect()
     };
 
     let factor = user.factor();
     let means: Vec<Decimal> = days.values().map(|d| mean(d)).collect();
-    let rows: Vec<Value> = days
+    let rows = days
         .iter()
         .zip(means.iter().zip(bands_of(&means)))
         .map(|((date, day), (mean, band))| {
-            let both = |v: Decimal| json!({ "price_kwh": final_kwh(v, factor), "base_kwh": final_kwh(v, Decimal::ONE) });
             let values = || day.iter().map(|p| p.price_mwh);
-            json!({
-                "date": date,
-                "mean": both(*mean),
-                "min": both(values().min().unwrap_or_default()),
-                "max": both(values().max().unwrap_or_default()),
-                // Compared with the other days in the period.
-                "band": (!day.iter().all(tariff::is_fixed)).then_some(band),
-                "kwh": by_day.get(date),
-                "prices": if q.view == Span::Month { Vec::new() } else { priced(day, factor) },
-            })
+            PriceDay {
+                date: *date,
+                mean: Amounts::new(*mean, factor),
+                min: Amounts::new(values().min().unwrap_or_default(), factor),
+                max: Amounts::new(values().max().unwrap_or_default(), factor),
+                band: (!day.iter().all(tariff::is_fixed)).then_some(band),
+                kwh: by_day.get(date).copied(),
+                prices: if q.view == Span::Month { Vec::new() } else { priced(day, factor) },
+            }
         })
         .collect();
-    Ok(Json(json!({
-        "view": q.view,
-        "from": from,
-        "to": to - Days::new(1),
-        "first": FIRST_DAY,
-        "timezone": zone.tz.name(),
-        "missing": absent.len(),
-        "days": rows,
-    })))
+    Ok(Json(PriceHistory {
+        view: q.view,
+        from,
+        to: to - Days::new(1),
+        first: FIRST_DAY,
+        timezone: zone.tz.name(),
+        missing: absent.len(),
+        days: rows,
+    }))
 }

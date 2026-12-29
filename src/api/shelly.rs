@@ -6,10 +6,10 @@ use axum::{
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use super::Created;
 use crate::{
     AppState,
     account::User,
@@ -261,13 +261,13 @@ fn meter_name(raw: &str) -> AppResult<&str> {
     path = "/shelly/meters",
     operation_id = "add_meter",
     tag = "Shelly",
-    responses((status = 200, body = Value)),
+    responses((status = 200, body = Created)),
 )]
 pub async fn add_meter(
     user: User,
     State(s): State<AppState>,
     Json(r): Json<MeterNew>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<Created>> {
     let (name, appliances) = r.settings.check()?;
     let a = r.access.read(&s, user.id).await?;
     let reading = a
@@ -318,7 +318,7 @@ pub async fn add_meter(
     tx.commit().await?;
     // The check has already read the counter: it serves as the first baseline.
     energy::record(&s.db, user.id, id, now, reading).await?;
-    Ok(Json(json!({ "id": id })))
+    Ok(Json(Created { id }))
 }
 
 /// Changes a meter's name, appliances and whether it adds to the total.

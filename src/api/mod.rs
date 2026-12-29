@@ -17,13 +17,15 @@ use axum::{
     routing::get,
 };
 use axum_extra::extract::CookieJar;
-use serde_json::{Value, json};
+use serde::Serialize;
 use tower_http::{
     limit::RequestBodyLimitLayer,
     services::{ServeDir, ServeFile},
     set_header::SetResponseHeaderLayer,
 };
+use utoipa::ToSchema;
 use utoipa_axum::{router::OpenApiRouter, routes};
+use uuid::Uuid;
 
 use crate::{
     AppState,
@@ -54,9 +56,20 @@ impl FromRequestParts<AppState> for User {
     }
 }
 
-async fn health(State(s): State<AppState>) -> AppResult<Json<Value>> {
+/// What was just created.
+#[derive(Serialize, ToSchema)]
+pub struct Created {
+    id: Uuid,
+}
+
+#[derive(Serialize)]
+struct Health {
+    status: &'static str,
+}
+
+async fn health(State(s): State<AppState>) -> AppResult<Json<Health>> {
     sqlx::query("SELECT 1").execute(&s.db).await?;
-    Ok(Json(json!({ "status": "ok" })))
+    Ok(Json(Health { status: "ok" }))
 }
 
 async fn not_found() -> AppError {

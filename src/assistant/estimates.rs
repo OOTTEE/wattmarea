@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sqlx::PgPool;
+use utoipa::ToSchema;
 use uuid::Uuid;
 
 use super::{
@@ -76,7 +77,7 @@ pub async fn estimates(
 }
 
 /// Usage in kWh, from the first fast reading.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, ToSchema)]
 pub struct Identified {
     pub from: DateTime<Utc>,
     pub kwh: f64,

@@ -7,20 +7,19 @@ use axum::{
 };
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::{
     AppState,
     account::User,
-    assistant,
+    assistant::{self, Activation, Progress, estimates::Identified},
     error::{AppError, AppResult},
 };
 
 /// Last 24 hours of the main meters.
 #[derive(Serialize, sqlx::FromRow, ToSchema)]
-struct Readings {
+pub struct Readings {
     count: i64,
     first: Option<DateTime<Utc>>,
     last: Option<DateTime<Utc>>,
@@ -34,15 +33,36 @@ struct Readings {
     has_voltage: bool,
 }
 
+#[derive(Serialize, ToSchema)]
+pub struct AssistantStatus {
+    enabled: bool,
+    /// Appliances in the home. Empty: all the known ones.
+    appliances: Vec<String>,
+    /// Telegram chat that is asked.
+    channel: Option<Uuid>,
+    /// Who can be asked.
+    people: Vec<Person>,
+    known: Vec<&'static str>,
+    readings: Readings,
+    /// No longer in testing.
+    ready: bool,
+}
+
+#[derive(Serialize, sqlx::FromRow, ToSchema)]
+pub struct Person {
+    id: Uuid,
+    name: String,
+}
+
 /// Assistant settings and the state of the fast readings.
 #[utoipa::path(
     get,
     path = "/assistant",
     operation_id = "get_assistant",
     tag = "Assistant",
-    responses((status = 200, body = Value)),
+    responses((status = 200, body = AssistantStatus)),
 )]
-pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Value>> {
+pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<AssistantStatus>> {
     let (enabled, appliances, channel): (bool, Vec<String>, Option<Uuid>) = sqlx::query_as(
         "SELECT assistant_enabled, assistant_appliances, assistant_channel FROM users WHERE id = $1",
     )
@@ -50,14 +70,13 @@ pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Value>
     .fetch_one(&s.db)
     .await?;
     // Already linked Telegram chats: only they can be asked.
-    let people: Vec<(Uuid, String)> = sqlx::query_as(
+    let people: Vec<Person> = sqlx::query_as(
         "SELECT id, name FROM notification_channels
          WHERE user_id = $1 AND kind = 'telegram' AND verified_at IS NOT NULL ORDER BY name, id",
     )
     .bind(user.id)
     .fetch_all(&s.db)
     .await?;
-    let people: Vec<Value> = people.into_iter().map(|(id, name)| json!({ "id": id, "name": name })).collect();
     let readings: Readings = sqlx::query_as(
         "WITH f AS (
              SELECT f.*, (power_w, apparent_va, voltage) IS DISTINCT FROM
@@ -84,11 +103,15 @@ pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Value>
     .bind(user.id)
     .fetch_one(&s.db)
     .await?;
-    Ok(Json(json!({
-        "enabled": enabled, "appliances": appliances, "channel": channel, "people": people,
-        "known": assistant::classify::kinds().collect::<Vec<_>>(), "readings": readings,
-        "ready": assistant::progress(&s.db, user.id).await?.ready,
-    })))
+    Ok(Json(AssistantStatus {
+        enabled,
+        appliances,
+        channel,
+        people,
+        known: assistant::classify::kinds().collect(),
+        readings,
+        ready: assistant::progress(&s.db, user.id).await?.ready,
+    }))
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -138,32 +161,60 @@ pub async fn update(user: User, State(s): State<AppState>, Json(r): Json<Update>
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Serialize, ToSchema)]
+pub struct Activations {
+    enabled: bool,
+    known: Vec<&'static str>,
+    timezone: &'static str,
+    /// Probability from which it is assigned automatically.
+    sure: f64,
+    likely: f64,
+    activations: Vec<Activation>,
+    /// Accuracy on what already has an answer.
+    hits: Vec<Hits>,
+    /// What is left before it stops being in testing.
+    progress: Progress,
+    /// Usage with a name since there are fast readings.
+    identified: Option<Identified>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct Hits {
+    kind: String,
+    right: i64,
+    total: i64,
+}
+
 /// Appliance uses over the last 14 days, and accuracy.
 #[utoipa::path(
     get,
     path = "/assistant/activations",
     operation_id = "get_activations",
     tag = "Assistant",
-    responses((status = 200, body = Value)),
+    responses((status = 200, body = Activations)),
 )]
-pub async fn activations(user: User, State(s): State<AppState>) -> AppResult<Json<Value>> {
+pub async fn activations(user: User, State(s): State<AppState>) -> AppResult<Json<Activations>> {
     let list = assistant::recent(&s.db, user.id, Utc::now() - TimeDelta::days(14)).await?;
     let enabled: bool = sqlx::query_scalar("SELECT assistant_enabled FROM users WHERE id = $1")
         .bind(user.id)
         .fetch_one(&s.db)
         .await?;
-    let hits: Vec<Value> = assistant::hits(&s.db, user.id)
+    let hits = assistant::hits(&s.db, user.id)
         .await?
         .into_iter()
-        .map(|(kind, right, total)| json!({ "kind": kind, "right": right, "total": total }))
+        .map(|(kind, right, total)| Hits { kind, right, total })
         .collect();
-    Ok(Json(json!({
-        "enabled": enabled, "known": assistant::classify::kinds().collect::<Vec<_>>(),
-        "timezone": user.zone().tz.name(), "sure": assistant::classify::SURE,
-        "likely": assistant::classify::LIKELY, "activations": list, "hits": hits,
-        "progress": assistant::progress(&s.db, user.id).await?,
-        "identified": assistant::estimates::identified(&s.db, user.id, Utc::now()).await?,
-    })))
+    Ok(Json(Activations {
+        enabled,
+        known: assistant::classify::kinds().collect(),
+        timezone: user.zone().tz.name(),
+        sure: assistant::classify::SURE,
+        likely: assistant::classify::LIKELY,
+        activations: list,
+        hits,
+        progress: assistant::progress(&s.db, user.id).await?,
+        identified: assistant::estimates::identified(&s.db, user.id, Utc::now()).await?,
+    }))
 }
 
 #[derive(Deserialize, ToSchema)]

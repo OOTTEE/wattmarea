@@ -8,6 +8,7 @@ use chrono::{DateTime, Datelike, Days, DurationRound, Months, NaiveDate, TimeDel
 use rust_decimal::{Decimal, RoundingStrategy::MidpointAwayFromZero};
 use serde::Serialize;
 use sqlx::PgPool;
+use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::{
@@ -41,7 +42,8 @@ const fn date(y: i32, m: u32, d: u32) -> NaiveDate {
     NaiveDate::from_ymd_opt(y, m, d).unwrap()
 }
 
-#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, Serialize, sqlx::FromRow, ToSchema)]
+#[schema(as = BillTerms)]
 pub struct Terms {
     pub valid_from: NaiveDate,
     pub power_peak_kw: Decimal,
@@ -54,7 +56,8 @@ pub struct Terms {
 }
 
 /// Prices for one day, already resolved.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+#[schema(as = BillRates)]
 pub struct Rates {
     pub power_peak_kw: Decimal,
     pub power_valley_kw: Decimal,
@@ -305,7 +308,8 @@ pub struct Slot {
 }
 
 /// One line of the breakdown: quantity × price (× days).
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+#[schema(as = BillLine)]
 pub struct Line {
     pub kind: &'static str,
     pub quantity: Option<Decimal>,
@@ -314,14 +318,16 @@ pub struct Line {
     pub amount: Decimal,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[schema(as = BillTax)]
 pub struct Tax {
     pub pct: Decimal,
     pub base: Decimal,
     pub amount: Decimal,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[schema(as = BillTotals)]
 pub struct Bill {
     pub from: NaiveDate,
     pub to: NaiveDate,
@@ -637,7 +643,8 @@ pub fn prices_from(from: NaiveDate) -> NaiveDate {
     from - Days::new(14)
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, ToSchema)]
+#[schema(as = Bill)]
 pub struct Simulation {
     pub from: NaiveDate,
     pub to: NaiveDate,
