@@ -27,6 +27,8 @@ Las variables de `.env` están en la [Wiki](https://github.com/OOTTEE/wattmarea/
 
 `./check.sh` pasa todas las comprobaciones, las mismas que GitHub en cada cambio. `./check.sh rapido` no usa la base de datos. Las reglas del proyecto, para personas y agentes, están en [AGENTS.md](../AGENTS.md).
 
+En cada cambio, GitHub busca además vulnerabilidades conocidas en las dependencias, con `cargo audit` y `npm audit`. Dependabot propone las actualizaciones cada semana.
+
 `./check-shelly.sh` comprueba una clave de Shelly sin guardarla.
 
 ## Proponer un cambio
