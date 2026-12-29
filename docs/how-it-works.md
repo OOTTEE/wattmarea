@@ -27,7 +27,7 @@ Each account has its tariff in `tariffs`, with the moment it starts. Without one
 
 ## Simulated bill
 
-`src/bill.rs` calculates the lines of a 2.0TD bill and rounds each one to the cent. On the PVPC they are the same as on the real one:
+`src/bill/mod.rs` calculates the lines of a 2.0TD bill and rounds each one to the cent. On the PVPC they are the same as on the real one:
 
 | Line | Calculation |
 |---|---|

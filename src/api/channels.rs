@@ -12,13 +12,14 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use super::{auth, openapi::RecipientKind};
+use super::auth;
 use crate::{
     AppState,
     account::User,
     crypto,
     error::{AppError, AppResult},
     notify::{Message, Notifier, add_leave_link},
+    schema::RecipientKind,
 };
 
 const MAX_RECIPIENTS: i64 = 20;

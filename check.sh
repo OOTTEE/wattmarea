@@ -50,6 +50,26 @@ version() {
   .github/release-notes.sh "$v" >/dev/null
 }
 
+# Calculations don't know the database or the web: SQL goes in store.rs. In the assistant, run.rs joins both.
+layers() {
+  local files file pattern found status=0
+  files=$(find src/{assistant,bill,energy,prices,standby,tariff,usage} -name '*.rs' ! -name store.rs) || return 1
+  while IFS= read -r file; do
+    pattern='sqlx::(query|raw_sql)|PgPool|PgConnection|Transaction|AppState|axum|reqwest'
+    case $file in
+      src/assistant/run.rs) pattern='sqlx::(query|raw_sql)' ;;
+      src/prices/pvpc.rs) pattern=${pattern%|reqwest} ;;
+    esac
+    found=$(grep -nE "$pattern" "$file")
+    case $? in
+      0) echo "$file must not use the database or the web:"; echo "$found"; status=1 ;;
+      1) ;;
+      *) echo "Cannot read $file"; status=1 ;;
+    esac
+  done <<<"$files"
+  return $status
+}
+
 # No secret from a *.env in files that could end up in Git, nor the *.env itself.
 # Names the key and the file, never the value.
 secrets() {
@@ -105,6 +125,7 @@ step web web & web_pid=$!
 step scripts scripts || failed=1
 step migrations migrations || failed=1
 step version version || failed=1
+step layers layers || failed=1
 step secrets secrets || failed=1
 step format cargo fmt --check || failed=1
 # One after another: they share target/ and would block each other.

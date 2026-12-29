@@ -1,13 +1,12 @@
 //! Standby power: the level the home never drops below, or hardly ever.
 
-use chrono::{DateTime, Days, NaiveDate, Utc};
-use rust_decimal::Decimal;
-use serde::Serialize;
-use sqlx::PgPool;
-use utoipa::ToSchema;
-use uuid::Uuid;
+mod store;
 
-use crate::prices::{Zone, day_bounds};
+use chrono::{Days, NaiveDate};
+use serde::Serialize;
+use utoipa::ToSchema;
+
+pub use store::{mean_price, of};
 
 /// Days that are queried and drawn.
 const WINDOW: u64 = 30;
@@ -80,62 +79,19 @@ fn rise(days: &[Floor], today: NaiveDate) -> Option<Rise> {
     last.iter().all(high).then_some(Rise { before: base, now: median(last.iter().map(|d| d.watts))? })
 }
 
+/// Day, floor in watts, whether it has enough readings and whether it exported to the grid.
+type Day = (NaiveDate, f64, bool, bool);
+
 /// A day's floor is the 5th percentile of its readings: it discards isolated drops and odd data.
 /// Only finished days with more than 20 hours of continuous readings count.
-pub async fn of(db: &PgPool, user: Uuid, zone: &Zone, now: DateTime<Utc>) -> anyhow::Result<Standby> {
-    let today = zone.today(now);
-    let rows: Vec<(NaiveDate, f64, bool, bool)> = sqlx::query_as(
-        // The home's readings are added up as in energy::samples.
-        "WITH house AS (
-             SELECT s.taken_at AS at, sum(s.power_w) AS w
-             FROM devices d JOIN energy_samples s ON s.device_id = d.id
-             WHERE d.user_id = $1 AND d.role = 'main' AND s.taken_at >= $2 AND s.taken_at < $3
-             GROUP BY s.taken_at
-             HAVING count(*) >= (
-                 SELECT count(*) FROM devices m WHERE m.user_id = $1 AND m.role = 'main'
-                   AND m.created_at <= s.taken_at AND (m.retired_at IS NULL OR m.retired_at > s.taken_at))
-         ), gaps AS (
-             SELECT at, w, at - lag(at) OVER (ORDER BY at) AS gap FROM house
-         )
-         SELECT (at AT TIME ZONE $4)::date AS day,
-                greatest(percentile_cont(0.05) WITHIN GROUP (ORDER BY w), 0),
-                coalesce(sum(gap) FILTER (WHERE gap <= interval '15 minutes') > interval '20 hours', false),
-                min(w) < -20
-         FROM gaps GROUP BY 1 ORDER BY 1",
-    )
-    .bind(user)
-    .bind(day_bounds(today - Days::new(WINDOW), zone.tz).0)
-    .bind(day_bounds(today, zone.tz).0)
-    .bind(zone.tz.name())
-    .fetch_all(db)
-    .await?;
+fn summary(rows: Vec<Day>, today: NaiveDate) -> Standby {
     if rows.iter().any(|r| r.3) {
-        return Ok(Standby { exports: true, ..Default::default() });
+        return Standby { exports: true, ..Default::default() };
     }
     let days: Vec<Floor> =
         rows.into_iter().filter(|r| r.2).map(|(date, watts, ..)| Floor { date, watts }).collect();
     let (watts, days_used) = typical(&days, today);
-    Ok(Standby { watts, days_used, rise: rise(&days, today), days, exports: false })
-}
-
-/// Average price in €/kWh before taxes over the last 30 days. A constant load pays the simple average.
-pub async fn mean_price(
-    db: &PgPool,
-    user: Uuid,
-    zone: &Zone,
-    now: DateTime<Utc>,
-) -> sqlx::Result<Option<Decimal>> {
-    sqlx::query_scalar(
-        "SELECT avg(p.price) / 1000
-         FROM generate_series(date_trunc('hour', $3 - interval '30 days') + interval '1 hour', $3,
-                              interval '1 hour') h(hour)
-         CROSS JOIN LATERAL hour_price($1, $2, h.hour) p",
-    )
-    .bind(user)
-    .bind(zone.id)
-    .bind(now)
-    .fetch_one(db)
-    .await
+    Standby { watts, days_used, rise: rise(&days, today), days, exports: false }
 }
 
 /// kWh of a constant load over a year.

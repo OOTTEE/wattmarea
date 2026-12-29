@@ -8,15 +8,15 @@ use chrono::{DateTime, Datelike, Days, Months, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
-use super::openapi::Appliance;
 use crate::{
     AppState,
     account::User,
-    assistant::{self, estimates::estimates},
+    assistant,
     bill::Contract,
     energy::{self, Total},
     error::{AppError, AppResult},
     prices::{Zone, day_bounds},
+    schema::Appliance,
     standby, tariff,
     usage::{self, Range},
 };
@@ -303,7 +303,7 @@ pub async fn devices(
         }
     };
     let hours = energy::device_hours(&s.db, user.id, from, to).await?;
-    let estimates = estimates(&s.db, user.id, (from, to), &hours).await?;
+    let estimates = assistant::estimates(&s.db, user.id, (from, to), &hours).await?;
     let mut measured = Total::default();
     let mut list = Vec::new();
     for (k, hours) in estimates.iter().filter(|(k, h)| k.meter.is_none() && !h.is_empty()) {

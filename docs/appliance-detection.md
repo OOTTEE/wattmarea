@@ -215,7 +215,9 @@ The power factor, which tells motors from heating elements, is stored when Shell
 | Uses | `cycles` and `join`, in `detect.rs`; `join_cooking` and `is_element`, in `mod.rs` |
 | Motor and ending | `motion`, `motor` and `cooled`, in `detect.rs` |
 | Features, profiles and confidence | `features`, `PRIORS` and `classify`, in `src/assistant/classify.rs` |
-| Waiting, questions and answers | `patience`, `ask` and `press`, in `mod.rs` |
+| Waiting | `patience`, in `mod.rs` |
+| Order of a pass, questions and answers | `look`, `ask` and `press`, in `src/assistant/run.rs` |
+| Queries | `src/assistant/store.rs` |
 | Allocating the usage | `src/assistant/known.rs` |
 
 If you change the detection or the classification, raise `VERSION` (`mod.rs`) so that what is stored is reviewed.

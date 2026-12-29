@@ -63,12 +63,7 @@ pub fn spawn_all(state: &AppState) {
     every("consumo", 300, state.clone(), |s| async move { poll_meters(&s).await });
     every("lectura rápida", 10, state.clone(), |s| async move { poll_fine(&s, Utc::now()).await });
     every("aparatos", 300, state.clone(), |s| async move { assistant::detect(&s, Utc::now()).await });
-    every(
-        "nevera",
-        1800,
-        state.clone(),
-        |s| async move { assistant::fridge::estimate(&s, Utc::now()).await },
-    );
+    every("nevera", 1800, state.clone(), |s| async move { assistant::estimate_fridge(&s, Utc::now()).await });
     every("preguntas", 300, state.clone(), |s| async move { assistant::ask(&s, Utc::now()).await });
     every("cierre", 600, state.clone(), |s| async move { close_days(&s, Utc::now()).await });
     every("limpieza", 3600, state.clone(), |s| async move { cleanup(&s).await });

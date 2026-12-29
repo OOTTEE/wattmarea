@@ -6,16 +6,12 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Days, NaiveDate, TimeDelta, Utc};
-use sqlx::PgPool;
-use uuid::Uuid;
 
 use super::{
     detect::Sample,
     known::{self, Hours},
-    signals,
 };
 use crate::{
-    AppState,
     prices::{Zone, day_bounds},
     standby::median,
 };
@@ -135,61 +131,6 @@ fn mean_watts(samples: &[Sample], busy: &[(DateTime<Utc>, DateTime<Utc>)]) -> Op
     Some(energy / same.iter().map(|c| c.on + c.off).sum::<f64>())
 }
 
-/// Looks at the finished nights still missing, in accounts with the assistant turned on.
-pub async fn estimate(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
-    let users: Vec<(Uuid, String)> =
-        sqlx::query_as("SELECT id, zone FROM users WHERE assistant_enabled").fetch_all(&s.db).await?;
-    for (user, zone) in users {
-        let Some(zone) = Zone::find(&zone) else { continue };
-        if let Err(e) = estimate_user(&s.db, user, zone, now).await {
-            tracing::error!(%user, error = format!("{e:#}"), "could not estimate the fridge");
-        }
-    }
-    Ok(())
-}
-
-async fn estimate_user(db: &PgPool, user: Uuid, zone: &Zone, now: DateTime<Utc>) -> anyhow::Result<()> {
-    let today = zone.today(now);
-    let first = today - Days::new(KEPT);
-    let done: Vec<NaiveDate> =
-        sqlx::query_scalar("SELECT day FROM fridge_days WHERE user_id = $1 AND day >= $2")
-            .bind(user)
-            .bind(first)
-            .fetch_all(db)
-            .await?;
-    let start = |day| day_bounds(day, zone.tz).0;
-    let missing: Vec<NaiveDate> = first
-        .iter_days()
-        .take_while(|d| *d <= today)
-        .filter(|d| !done.contains(d) && start(*d) + NIGHT + SETTLE <= now)
-        .collect();
-    let Some(oldest) = missing.first() else { return Ok(()) };
-    let house = signals(db, user, &[], start(*oldest)).await?.into_iter().find(|s| s.device.is_none());
-    let samples = house.map(|s| s.samples).unwrap_or_default();
-    let busy: Vec<(DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
-        "SELECT started_at, ended_at FROM activations
-         WHERE user_id = $1 AND device_id IS NULL AND ended_at > $2",
-    )
-    .bind(user)
-    .bind(start(*oldest))
-    .fetch_all(db)
-    .await?;
-    for day in missing {
-        let (from, to) = (start(day), start(day) + NIGHT);
-        let a = samples.partition_point(|s| s.at < from);
-        let b = samples.partition_point(|s| s.at < to);
-        sqlx::query(
-            "INSERT INTO fridge_days (user_id, day, watts) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
-        )
-        .bind(user)
-        .bind(day)
-        .bind(mean_watts(&samples[a..b], &busy))
-        .execute(db)
-        .await?;
-    }
-    Ok(())
-}
-
 /// A day's power: that of its night or, if it wasn't recognized, the usual one of the previous days.
 fn watts_on(nights: &BTreeMap<NaiveDate, f64>, day: NaiveDate) -> Option<f64> {
     nights.get(&day).copied().or_else(|| {
@@ -198,56 +139,61 @@ fn watts_on(nights: &BTreeMap<NaiveDate, f64>, day: NaiveDate) -> Option<f64> {
     })
 }
 
+/// Finished nights still missing, from oldest to newest.
+pub(super) fn missing(done: &[NaiveDate], zone: &Zone, now: DateTime<Utc>) -> Vec<NaiveDate> {
+    let today = zone.today(now);
+    first_kept(today)
+        .iter_days()
+        .take_while(|d| *d <= today)
+        .filter(|d| !done.contains(d) && start(*d, zone) + NIGHT + SETTLE <= now)
+        .collect()
+}
+
+/// First day whose fast readings are still stored.
+pub(super) fn first_kept(today: NaiveDate) -> NaiveDate {
+    today - Days::new(KEPT)
+}
+
+pub(super) fn start(day: NaiveDate, zone: &Zone) -> DateTime<Utc> {
+    day_bounds(day, zone.tz).0
+}
+
+/// Average power on the night of `day`.
+pub(super) fn night(
+    samples: &[Sample],
+    busy: &[(DateTime<Utc>, DateTime<Utc>)],
+    day: NaiveDate,
+    zone: &Zone,
+) -> Option<f64> {
+    let from = start(day, zone);
+    let a = samples.partition_point(|s| s.at < from);
+    let b = samples.partition_point(|s| s.at < from + NIGHT);
+    mean_watts(&samples[a..b], busy)
+}
+
+/// First night that can say something about `day`.
+pub(super) fn first_useful(day: NaiveDate) -> NaiveDate {
+    day - Days::new(RECENT)
+}
+
 /// Estimated usage in each of the `measured` hours, which are the ones with home usage.
-/// A clamp that already measures the fridge replaces it.
-pub async fn hours(
-    db: &PgPool,
-    user: Uuid,
+/// A clamp that already measures the fridge (`meters`, with its start and end) replaces it.
+pub(super) fn hours(
+    nights: &BTreeMap<NaiveDate, f64>,
+    meters: &[(DateTime<Utc>, DateTime<Utc>)],
     measured: impl Iterator<Item = DateTime<Utc>>,
-    (from, to): (DateTime<Utc>, DateTime<Utc>),
-) -> anyhow::Result<Hours> {
-    let zone: Option<String> =
-        sqlx::query_scalar("SELECT zone FROM users WHERE id = $1 AND assistant_enabled")
-            .bind(user)
-            .fetch_optional(db)
-            .await?;
-    let Some(zone) = zone.and_then(|z| Zone::find(&z)) else { return Ok(Hours::new()) };
-    let nights: BTreeMap<NaiveDate, f64> = sqlx::query_as::<_, (NaiveDate, f64)>(
-        "SELECT day, watts FROM fridge_days
-         WHERE user_id = $1 AND watts IS NOT NULL AND day >= $2 AND day <= $3",
-    )
-    .bind(user)
-    .bind(zone.today(from) - Days::new(RECENT))
-    .bind(zone.today(to))
-    .fetch_all(db)
-    .await?
-    .into_iter()
-    .collect();
-    if nights.is_empty() {
-        return Ok(Hours::new());
-    }
-    // Old meters have an infinite start date, which doesn't fit in DateTime.
-    let meters: Vec<(DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
-        "SELECT greatest(created_at, $3), least(coalesce(retired_at, $4), $4) FROM devices
-         WHERE user_id = $1 AND role = 'sub' AND $2 = ANY(appliances)
-           AND created_at < $4 AND (retired_at IS NULL OR retired_at > $3)",
-    )
-    .bind(user)
-    .bind(KIND)
-    .bind(from)
-    .bind(to)
-    .fetch_all(db)
-    .await?;
-    let now = Utc::now();
-    Ok(measured
+    zone: &Zone,
+    now: DateTime<Utc>,
+) -> Hours {
+    measured
         .filter(|h| !meters.iter().any(|m| known::hour(m.0) <= *h && *h < m.1))
         .filter_map(|h| {
-            let watts = watts_on(&nights, zone.today(h))?;
+            let watts = watts_on(nights, zone.today(h))?;
             // The current hour only counts until now.
             let part = (now - h).as_seconds_f64() / 3600.0;
             Some((h, watts * part.clamp(0.0, 1.0)))
         })
-        .collect())
+        .collect()
 }
 
 #[cfg(test)]

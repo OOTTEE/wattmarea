@@ -1,20 +1,17 @@
 //! Description of the API, generated from the handlers. It is kept in `docs/openapi.json` and the
 //! server doesn't publish it.
 
-use std::{borrow::Cow, collections::BTreeSet};
+use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
 use utoipa::{
-    Modify, OpenApi, PartialSchema, ToSchema,
-    openapi::{
-        ObjectBuilder, RefOr, Schema, Type,
-        security::{ApiKey, ApiKeyValue, SecurityScheme},
-    },
+    Modify, OpenApi,
+    openapi::security::{ApiKey, ApiKeyValue, SecurityScheme},
 };
 use utoipa_axum::router::OpenApiRouter;
 
 use super::{SESSION_COOKIE, routes};
-use crate::{assistant::classify::UNKNOWN, bill::LINE_KINDS, error::ErrorBody, meters::APPLIANCES};
+use crate::error::ErrorBody;
 
 /// Its version is the API's, not the application's: it only changes if clients have to.
 #[derive(OpenApi)]
@@ -33,32 +30,6 @@ impl Modify for Session {
         let cookie = ApiKey::Cookie(ApiKeyValue::new(SESSION_COOKIE));
         api.components.get_or_insert_default().add_security_scheme("session", SecurityScheme::ApiKey(cookie));
     }
-}
-
-/// Texts with a fixed list of values. Only for the description: the code handles them as text.
-macro_rules! texts {
-    ($($name:ident: $values:expr;)*) => { $(
-        pub struct $name;
-
-        impl PartialSchema for $name {
-            fn schema() -> RefOr<Schema> {
-                ObjectBuilder::new().schema_type(Type::String).enum_values(Some($values)).into()
-            }
-        }
-
-        impl ToSchema for $name {
-            fn name() -> Cow<'static, str> {
-                stringify!($name).into()
-            }
-        }
-    )* };
-}
-
-texts! {
-    Appliance: APPLIANCES.iter().copied();
-    Guess: APPLIANCES.iter().copied().chain([UNKNOWN]);
-    LineKind: LINE_KINDS.iter().copied();
-    RecipientKind: ["email", "telegram"];
 }
 
 /// Fields that a response may leave out. The others always come, even if they are empty.
@@ -170,7 +141,7 @@ mod tests {
 
     #[test]
     fn the_assistant_only_knows_described_appliances() {
-        assert!(crate::assistant::classify::kinds().all(|k| APPLIANCES.contains(&k)));
+        assert!(crate::assistant::classify::kinds().all(|k| crate::meters::APPLIANCES.contains(&k)));
     }
 
     #[test]

@@ -10,7 +10,7 @@ use sqlx::PgConnection;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use super::{Created, openapi::Appliance};
+use super::Created;
 use crate::{
     AppState,
     account::User,
@@ -18,6 +18,7 @@ use crate::{
     error::{AppError, AppResult},
     jobs,
     meters::{APPLIANCES, Reading},
+    schema::Appliance,
     shelly::{
         MAX_DEVICES,
         local::{FoundShelly, LocalNetwork, parse_login, same_device},
