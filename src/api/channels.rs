@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use super::auth;
+use super::{auth, openapi::RecipientKind};
 use crate::{
     AppState,
     account::User,
@@ -27,6 +27,7 @@ const HOUR: Duration = Duration::from_secs(3600);
 #[derive(Serialize, sqlx::FromRow, ToSchema)]
 struct Recipient {
     id: Uuid,
+    #[schema(value_type = RecipientKind)]
     kind: String,
     name: String,
     /// Email only: a chat's identifier means nothing to anyone.
@@ -78,6 +79,7 @@ fn clean_name(raw: &str) -> AppResult<String> {
 
 #[derive(Deserialize, ToSchema)]
 pub struct NewRecipient {
+    #[schema(value_type = RecipientKind)]
     kind: String,
     name: String,
     email: Option<String>,

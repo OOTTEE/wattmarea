@@ -3,6 +3,21 @@
 use serde::Serialize;
 use utoipa::ToSchema;
 
+/// What a clamp can measure.
+pub const APPLIANCES: &[&str] = &[
+    "washer",
+    "dryer",
+    "dishwasher",
+    "oven",
+    "hob",
+    "microwave",
+    "hair_dryer",
+    "fridge",
+    "water_heater",
+    "air",
+    "other",
+];
+
 #[derive(Debug, Default, Clone, PartialEq, Serialize, ToSchema)]
 pub struct Reading {
     pub channel: i16,

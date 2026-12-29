@@ -1,15 +1,20 @@
 //! Description of the API, generated from the handlers. It is kept in `docs/openapi.json` and the
 //! server doesn't publish it.
 
+use std::{borrow::Cow, collections::BTreeSet};
+
 use serde_json::{Value, json};
 use utoipa::{
-    Modify, OpenApi,
-    openapi::security::{ApiKey, ApiKeyValue, SecurityScheme},
+    Modify, OpenApi, PartialSchema, ToSchema,
+    openapi::{
+        ObjectBuilder, RefOr, Schema, Type,
+        security::{ApiKey, ApiKeyValue, SecurityScheme},
+    },
 };
 use utoipa_axum::router::OpenApiRouter;
 
 use super::{SESSION_COOKIE, routes};
-use crate::error::ErrorBody;
+use crate::{assistant::classify::UNKNOWN, bill::LINE_KINDS, error::ErrorBody, meters::APPLIANCES};
 
 /// Its version is the API's, not the application's: it only changes if clients have to.
 #[derive(OpenApi)]
@@ -30,13 +35,93 @@ impl Modify for Session {
     }
 }
 
+/// Texts with a fixed list of values. Only for the description: the code handles them as text.
+macro_rules! texts {
+    ($($name:ident: $values:expr;)*) => { $(
+        pub struct $name;
+
+        impl PartialSchema for $name {
+            fn schema() -> RefOr<Schema> {
+                ObjectBuilder::new().schema_type(Type::String).enum_values(Some($values)).into()
+            }
+        }
+
+        impl ToSchema for $name {
+            fn name() -> Cow<'static, str> {
+                stringify!($name).into()
+            }
+        }
+    )* };
+}
+
+texts! {
+    Appliance: APPLIANCES.iter().copied();
+    Guess: APPLIANCES.iter().copied().chain([UNKNOWN]);
+    LineKind: LINE_KINDS.iter().copied();
+    RecipientKind: ["email", "telegram"];
+}
+
+/// Fields that a response may leave out. The others always come, even if they are empty.
+/// The integration tests compare every response with the description.
+const MAY_BE_MISSING: &[(&str, &[&str])] = &[
+    ("CurrentTariff", &["starts_at", "price_kwh", "peak_kwh", "flat_kwh", "valley_kwh"]),
+    ("Heat", &["motor"]),
+    ("NewChannel", &["url"]),
+];
+
 pub fn describe() -> Value {
     let api = OpenApiRouter::with_openapi(Api::openapi()).nest("/api", routes()).into_openapi();
     let mut api = serde_json::to_value(api).expect("the description is valid JSON");
     for path in api["paths"].as_object_mut().expect("there are paths").values_mut() {
         path.as_object_mut().expect("there are methods").values_mut().for_each(complete);
     }
+    require_fields(&mut api);
     api
+}
+
+/// An empty field isn't a missing one: `utoipa` describes both the same.
+fn require_fields(api: &mut Value) {
+    let (mut sent, mut returned) = (BTreeSet::new(), BTreeSet::new());
+    let operations = api["paths"].as_object().into_iter().flat_map(|p| p.values());
+    for operation in operations.filter_map(Value::as_object).flat_map(|m| m.values()) {
+        reach(api, &operation["requestBody"], &mut sent);
+        reach(api, &operation["responses"], &mut returned);
+    }
+    for name in returned.difference(&sent) {
+        let missing = MAY_BE_MISSING.iter().find(|m| m.0 == name).map_or(&[][..], |m| m.1);
+        require(&mut api["components"]["schemas"][name], missing);
+    }
+}
+
+fn require(schema: &mut Value, missing: &[&str]) {
+    for part in ["allOf", "oneOf"] {
+        schema
+            .get_mut(part)
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+            .for_each(|s| require(s, missing));
+    }
+    if let Some(fields) = schema.get("properties").and_then(Value::as_object) {
+        let names: Vec<&String> = fields.keys().filter(|f| !missing.contains(&f.as_str())).collect();
+        schema["required"] = json!(names);
+    }
+}
+
+/// Names of the schemas that `v` uses, also through others.
+fn reach(api: &Value, v: &Value, out: &mut BTreeSet<String>) {
+    match v {
+        Value::Object(o) => {
+            if let Some(name) = o.get("$ref").and_then(Value::as_str).and_then(|r| r.rsplit('/').next())
+                && out.insert(name.to_owned())
+            {
+                reach(api, &api["components"]["schemas"][name], out);
+            }
+            o.values().for_each(|v| reach(api, v, out));
+        }
+        Value::Array(a) => a.iter().for_each(|v| reach(api, v, out)),
+        _ => {}
+    }
 }
 
 /// Adds the errors that come from what the operation takes, not from its code.
@@ -72,27 +157,20 @@ mod tests {
 
     const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/openapi.json");
 
-    /// Every reference in the description.
-    fn refs<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
-        match v {
-            Value::Object(o) => {
-                out.extend(o.get("$ref").and_then(Value::as_str));
-                o.values().for_each(|v| refs(v, out));
-            }
-            Value::Array(a) => a.iter().for_each(|v| refs(v, out)),
-            _ => {}
+    #[test]
+    fn references_exist() {
+        let api = describe();
+        let mut found = BTreeSet::new();
+        reach(&api, &api["paths"], &mut found);
+        assert!(!found.is_empty());
+        for name in found {
+            assert!(api["components"]["schemas"].get(&name).is_some(), "{name}");
         }
     }
 
     #[test]
-    fn references_exist() {
-        let api = describe();
-        let mut found = Vec::new();
-        refs(&api, &mut found);
-        assert!(!found.is_empty());
-        for r in found {
-            assert!(api.pointer(r.trim_start_matches('#')).is_some(), "{r}");
-        }
+    fn the_assistant_only_knows_described_appliances() {
+        assert!(crate::assistant::classify::kinds().all(|k| APPLIANCES.contains(&k)));
     }
 
     #[test]

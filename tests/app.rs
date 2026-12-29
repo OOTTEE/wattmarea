@@ -1,6 +1,8 @@
 //! Tests against a real PostgreSQL, with Shelly and Telegram simulated.
 //! They need DATABASE_URL; sqlx creates a temporary database per test.
 
+use std::sync::LazyLock;
+
 use axum::{
     Router,
     body::Body,
@@ -85,7 +87,98 @@ struct Reply {
     body: Value,
 }
 
+static API: LazyLock<Value> = LazyLock::new(api::openapi::describe);
+
+/// What the description says that a route returns.
+fn described((method, uri): &(String, String), status: StatusCode) -> Option<&'static Value> {
+    let path = uri.split('?').next()?;
+    let same = |described: &str| {
+        let (a, b) = (described.split('/'), path.split('/'));
+        a.clone().count() == b.clone().count() && a.zip(b).all(|(a, b)| a == b || a == "{id}")
+    };
+    let paths = API["paths"].as_object()?;
+    // An exact one comes before one with an identifier.
+    let (_, operations) =
+        paths.get_key_value(path).or_else(|| paths.iter().find(|(described, _)| same(described)))?;
+    operations.get(method)?["responses"].get(status.as_str())?.pointer("/content/application~1json/schema")
+}
+
+/// The part of JSON Schema that the description uses. A field that isn't described is also an error.
+fn assert_fits(schema: &Value, v: &Value) -> Result<(), String> {
+    let mut known = Vec::new();
+    fits(schema, v, &mut known)?;
+    match v.as_object().and_then(|o| o.keys().find(|k| !known.contains(&k.as_str()))) {
+        Some(k) if !known.contains(&"*") => Err(format!("{k} isn't described")),
+        _ => Ok(()),
+    }
+}
+
+/// `known`: fields of `v` described so far, as several schemas can describe one object.
+fn fits<'a>(schema: &'a Value, v: &Value, known: &mut Vec<&'a str>) -> Result<(), String> {
+    if let Some(name) = schema["$ref"].as_str() {
+        return fits(described_schema(name), v, known);
+    }
+    for part in schema["allOf"].as_array().into_iter().flatten() {
+        fits(part, v, known)?;
+    }
+    if let Some(options) = schema["oneOf"].as_array() {
+        let mut errors = Vec::new();
+        let fitting = options.iter().find_map(|s| {
+            let mut found = Vec::new();
+            fits(s, v, &mut found).map_err(|e| errors.push(e)).ok().map(|()| found)
+        });
+        known.extend(fitting.ok_or_else(|| errors.join(" / "))?);
+    }
+    if let Some(types) = schema.get("type") {
+        let ok = |t: &Value| match t.as_str().unwrap() {
+            "null" => v.is_null(),
+            "string" => v.is_string(),
+            "boolean" => v.is_boolean(),
+            "integer" => v.is_i64() || v.is_u64(),
+            "number" => v.is_number(),
+            "array" => v.is_array(),
+            "object" => v.is_object(),
+            t => panic!("type {t}"),
+        };
+        if !types.as_array().map_or_else(|| ok(types), |t| t.iter().any(ok)) {
+            return Err(format!("{v} isn't {types}"));
+        }
+    }
+    if schema["enum"].as_array().is_some_and(|e| !e.contains(v)) {
+        return Err(format!("{v} isn't in {}", schema["enum"]));
+    }
+    for (i, item) in v.as_array().into_iter().flatten().enumerate() {
+        let schema = schema["prefixItems"].get(i).unwrap_or(&schema["items"]);
+        assert_fits(schema, item).map_err(|e| format!("[{i}] {e}"))?;
+    }
+    let Some(fields) = v.as_object() else { return Ok(()) };
+    if let Some(name) = schema["required"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|r| !fields.contains_key(r.as_str().unwrap()))
+    {
+        return Err(format!("{name} is missing"));
+    }
+    for (name, schema) in schema["properties"].as_object().into_iter().flatten() {
+        known.push(name);
+        if let Some(v) = fields.get(name) {
+            assert_fits(schema, v).map_err(|e| format!("{name}: {e}"))?;
+        }
+    }
+    if let Some(schema) = schema.get("additionalProperties") {
+        known.push("*");
+        fields.iter().try_for_each(|(k, v)| assert_fits(schema, v).map_err(|e| format!("{k}: {e}")))?;
+    }
+    Ok(())
+}
+
+fn described_schema(name: &str) -> &'static Value {
+    API.pointer(name.trim_start_matches('#')).unwrap()
+}
+
 async fn call(app: &Router, m: Method, uri: &str, cookie: &str, body: Value) -> Reply {
+    let operation = (m.as_str().to_lowercase(), uri.to_owned());
     let req = Request::builder()
         .method(m)
         .uri(uri)
@@ -95,9 +188,14 @@ async fn call(app: &Router, m: Method, uri: &str, cookie: &str, body: Value) -> 
         .unwrap();
     let res = app.clone().oneshot(req).await.unwrap();
     let status = res.status();
+    let described = described(&operation, status);
     let cookie = res.headers().get(header::SET_COOKIE).map(|c| c.to_str().unwrap().to_owned());
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
-    Reply { status, cookie, body: serde_json::from_slice(&bytes).unwrap_or(Value::Null) }
+    let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    if let Some(schema) = described {
+        assert_fits(schema, &body).unwrap_or_else(|e| panic!("{} {}: {e}", operation.0, operation.1));
+    }
+    Reply { status, cookie, body }
 }
 
 async fn login(app: &Router, email: &str) -> String {

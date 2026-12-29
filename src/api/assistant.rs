@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use super::openapi::Appliance;
 use crate::{
     AppState,
     account::User,
@@ -37,11 +38,13 @@ pub struct Readings {
 pub struct AssistantStatus {
     enabled: bool,
     /// Appliances in the home. Empty: all the known ones.
+    #[schema(value_type = Vec<Appliance>)]
     appliances: Vec<String>,
     /// Telegram chat that is asked.
     channel: Option<Uuid>,
     /// Who can be asked.
     people: Vec<Person>,
+    #[schema(value_type = Vec<Appliance>)]
     known: Vec<&'static str>,
     readings: Readings,
     /// No longer in testing.
@@ -119,6 +122,7 @@ pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Assist
 pub struct Update {
     enabled: bool,
     /// Appliances in the home. With no value they don't change; empty means all known ones.
+    #[schema(value_type = Option<Vec<Appliance>>)]
     appliances: Option<Vec<String>>,
     /// Telegram chat to ask. With no value it doesn't change; empty means nobody.
     channel: Option<String>,
@@ -164,6 +168,7 @@ pub async fn update(user: User, State(s): State<AppState>, Json(r): Json<Update>
 #[derive(Serialize, ToSchema)]
 pub struct Activations {
     enabled: bool,
+    #[schema(value_type = Vec<Appliance>)]
     known: Vec<&'static str>,
     timezone: &'static str,
     /// Probability from which it is assigned automatically.
@@ -180,6 +185,7 @@ pub struct Activations {
 
 #[derive(Serialize, ToSchema)]
 pub struct Hits {
+    #[schema(value_type = Appliance)]
     kind: String,
     right: i64,
     total: i64,
@@ -220,6 +226,7 @@ pub async fn activations(user: User, State(s): State<AppState>) -> AppResult<Jso
 #[derive(Deserialize, ToSchema)]
 pub struct Label {
     /// With no value, the answer is removed.
+    #[schema(value_type = Option<Appliance>)]
     kind: Option<String>,
 }
 

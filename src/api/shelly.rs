@@ -9,14 +9,14 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use super::Created;
+use super::{Created, openapi::Appliance};
 use crate::{
     AppState,
     account::User,
     energy,
     error::{AppError, AppResult},
     jobs,
-    meters::Reading,
+    meters::{APPLIANCES, Reading},
     shelly::{MAX_DEVICES, parse_auth_key, parse_server, parse_tariff_url},
 };
 
@@ -40,6 +40,7 @@ struct Meter {
     name: String,
     /// Doesn't add to the home's total: it measures a line another clamp already counts.
     excluded: bool,
+    #[schema(value_type = Vec<Appliance>)]
     appliances: Vec<String>,
     device_id: String,
     channel: i16,
@@ -194,20 +195,6 @@ pub async fn test_meter(
     Ok(Json(r.read(&s, user.id).await?.readings))
 }
 
-const APPLIANCES: &[&str] = &[
-    "washer",
-    "dryer",
-    "dishwasher",
-    "oven",
-    "hob",
-    "microwave",
-    "hair_dryer",
-    "fridge",
-    "water_heater",
-    "air",
-    "other",
-];
-
 #[derive(Deserialize, ToSchema)]
 pub struct MeterSettings {
     name: String,
@@ -215,6 +202,7 @@ pub struct MeterSettings {
     #[serde(default)]
     excluded: bool,
     #[serde(default)]
+    #[schema(value_type = Vec<Appliance>)]
     appliances: Vec<String>,
 }
 

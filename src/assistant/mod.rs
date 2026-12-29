@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use crate::{
     AppState,
+    api::openapi::{Appliance, Guess},
     prices::{Zone, day_bounds},
 };
 use classify::{Features, LIKELY, SURE, UNKNOWN};
@@ -82,8 +83,10 @@ pub struct Activation {
     #[schema(value_type = Vec<Span>)]
     pub heats: Json<Vec<Span>>,
     /// From most to least likely.
-    #[schema(value_type = Vec<(String, f64)>)]
+    #[schema(value_type = Vec<(Guess, f64)>)]
     pub guesses: Json<Guesses>,
+    /// What a person said.
+    #[schema(value_type = Option<Appliance>)]
     pub label: Option<String>,
 }
 

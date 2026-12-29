@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { type Price, type PriceHistory, type Zoom, fmt } from "./api";
+import { type Price, type PriceHistory, type PriceView, fmt } from "./api";
 import { type Bar, BarChart } from "./Chart";
 import { monday, shift, title } from "./Period";
 import { Tabs, useLoad } from "./ui";
@@ -77,10 +77,10 @@ const short = (date: string, options: Intl.DateTimeFormatOptions) =>
   new Date(`${date}T12:00:00Z`).toLocaleDateString("es-ES", { ...options, timeZone: "UTC" });
 const weekday = (date: string) => short(date, { weekday: "short", day: "numeric", month: "short" });
 
-const start = (date: string, zoom: Zoom) =>
+const start = (date: string, zoom: PriceView) =>
   zoom === "day" ? date : zoom === "week" ? monday(date) : `${date.slice(0, 7)}-01`;
 
-const TEXT: Record<Zoom, { chart: string; mean: string; note?: string }> = {
+const TEXT: Record<PriceView, { chart: string; mean: string; note?: string }> = {
   day: { chart: "Precio por hora", mean: "Media del día" },
   week: {
     chart: "Precio por hora",
@@ -98,7 +98,7 @@ const TEXT: Record<Zoom, { chart: string; mean: string; note?: string }> = {
 export function PriceExplorer({ taxes, today, current }: { taxes: boolean; today: string; current?: string }) {
   /** Today and tomorrow go straight in; the rest shows the date controls. */
   const [tab, setTab] = useState<"today" | "tomorrow" | "more">("today");
-  const [chosen, setZoom] = useState<Zoom>("day");
+  const [chosen, setZoom] = useState<PriceView>("day");
   const zoom = tab === "more" ? chosen : "day";
   // Without a date it is today, also after midnight.
   const [picked, setPicked] = useState<string>();

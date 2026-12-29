@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use crate::{
     account::zone_of,
+    api::openapi::LineKind,
     energy::Total,
     prices::{Zone, day_bounds},
     tariff::{self, Kind, Tariff},
@@ -308,9 +309,14 @@ pub struct Slot {
 }
 
 /// One line of the breakdown: quantity × price (× days).
+/// What a line of the bill can be. Without the PVPC, energy has its own lines.
+pub const LINE_KINDS: &[&str] =
+    &["peak", "flat", "valley", "margin", "market", "fixed", "peak_price", "flat_price", "valley_price"];
+
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 #[schema(as = BillLine)]
 pub struct Line {
+    #[schema(value_type = LineKind)]
     pub kind: &'static str,
     pub quantity: Option<Decimal>,
     pub price: Option<Decimal>,

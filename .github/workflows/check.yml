@@ -74,3 +74,6 @@ jobs:
       - name: npm audit
         if: ${{ !cancelled() }}
         run: npm --prefix web audit
+      - name: npm audit of the type generator
+        if: ${{ !cancelled() }}
+        run: npm --prefix web/openapi audit

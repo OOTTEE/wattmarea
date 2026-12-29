@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { type Tariff, type TariffKind, api } from "./api";
+import { type CurrentTariff, type TariffKind, api } from "./api";
 import { Field, Form, Note, useAction, useLoad } from "./ui";
 
 const KINDS: [TariffKind, string][] = [
@@ -18,7 +18,7 @@ const PRICES = {
   ],
 } as const;
 
-function Edit({ tariff, reload }: { tariff: Tariff; reload: () => Promise<void> }) {
+function Edit({ tariff, reload }: { tariff: CurrentTariff; reload: () => Promise<void> }) {
   const { busy, note, run } = useAction();
   const [kind, setKind] = useState(tariff.kind);
   const [from, setFrom] = useState(tariff.valid_from ?? tariff.today);
@@ -80,7 +80,7 @@ function Edit({ tariff, reload }: { tariff: Tariff; reload: () => Promise<void> 
 
 /** What the account pays for energy, and since when. */
 export function EnergyTariff() {
-  const { data, error, reload } = useLoad<Tariff>("/tariff");
+  const { data, error, reload } = useLoad<CurrentTariff>("/tariff");
   return (
     <section className="panel">
       <h2>Tu tarifa</h2>

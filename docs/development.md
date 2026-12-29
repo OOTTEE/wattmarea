@@ -33,11 +33,15 @@ On each change, GitHub also looks for known vulnerabilities in the dependencies,
 
 ## API
 
-[`openapi.json`](openapi.json) describes every route of the API: what it takes, what it returns, whether it needs a session and its errors. It is generated from the code and the server doesn't publish it. After changing a route, update it, or `./check.sh` will fail:
+[`openapi.json`](openapi.json) describes every route of the API: what it takes, what it returns, whether it needs a session and its errors. It is generated from the code and the server doesn't publish it. The web app's types, in `web/src/api.gen.ts`, come from that file. After changing a route, update both, or `./check.sh` will fail:
 
 ```sh
 UPDATE_OPENAPI=1 cargo test --lib openapi
+npm --prefix web/openapi ci        # only the first time
+npm --prefix web/openapi run generate
 ```
+
+`web/openapi` only has the generator, which still needs TypeScript 5; the web app uses a later one. The integration tests compare every response with the description.
 
 ## Propose a change
 

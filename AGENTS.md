@@ -81,7 +81,7 @@ Don't run two servers with the same configuration: they clash on Telegram and on
 | `.github/workflows/` | `check` on every push to `main` and pull request, including known vulnerabilities in dependencies; `publish` builds the image for x86 and ARM when a tag is pushed |
 | `.github/pull_request_template.md` | What each pull request tells, with the decision about the README and the Wiki |
 | `tests/app.rs` | Integration, with a real PostgreSQL and simulated services |
-| `web/src/` | React without a chart library; `api.ts` has the types and `ui.tsx` the shared pieces |
+| `web/src/` | React without a chart library; `api.gen.ts` has the response types, generated from `docs/openapi.json` by `web/openapi/`; `api.ts` calls the server and `ui.tsx` has the shared pieces |
 
 ## Rules that are never broken
 

@@ -1,16 +1,16 @@
-import { type DayPrice, fmt } from "./api";
+import { type BandedPrice, fmt } from "./api";
 
 /** A smaller discount isn't worth waiting for. */
 const WORTH = 0.9;
 
-type Value = (p: DayPrice) => number;
-const end = (p: DayPrice) => new Date(Date.parse(p.starts_at) + p.duration_secs * 1000).toISOString();
+type Value = (p: BandedPrice) => number;
+const end = (p: BandedPrice) => new Date(Date.parse(p.starts_at) + p.duration_secs * 1000).toISOString();
 
 /**
  * What to do now depending on the price. `next` is tomorrow's prices, if known.
  * The band compares each hour with its own day: that is why the price must also really drop.
  */
-export function advice(today: DayPrice[], next: DayPrice[] | undefined, at: string, value: Value, tz: string) {
+export function advice(today: BandedPrice[], next: BandedPrice[] | undefined, at: string, value: Value, tz: string) {
   const all = [...today, ...(next ?? [])];
   const i = all.findIndex((p) => p.starts_at === at);
   const now = all[i];
@@ -18,7 +18,7 @@ export function advice(today: DayPrice[], next: DayPrice[] | undefined, at: stri
   const hour = (iso: string) => fmt.hour(iso, tz);
   const the = (iso: string) => `${hour(iso).startsWith("01") ? "la" : "las"} ${hour(iso)}`;
   /** From a position, consecutive hours that meet a condition. */
-  const run = (from: number, ok: (p: DayPrice) => boolean) => {
+  const run = (from: number, ok: (p: BandedPrice) => boolean) => {
     let to = from;
     while (to < all.length && ok(all[to]!)) to++;
     return all.slice(from, to);
@@ -32,7 +32,7 @@ export function advice(today: DayPrice[], next: DayPrice[] | undefined, at: stri
   }
 
   const state = now.band === "high" ? "Ahora es caro" : "Ahora el precio es medio";
-  const better = (band: (p: DayPrice) => boolean) => {
+  const better = (band: (p: BandedPrice) => boolean) => {
     for (let k = i + 1; k < all.length; k++) {
       if (!band(all[k]!)) continue;
       const slots = run(k, band);

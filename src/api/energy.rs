@@ -8,6 +8,7 @@ use chrono::{DateTime, Datelike, Days, Months, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
+use super::openapi::Appliance;
 use crate::{
     AppState,
     account::User,
@@ -247,6 +248,7 @@ pub struct DevicesUsage {
 pub struct DeviceUsage {
     id: String,
     name: String,
+    #[schema(value_type = Vec<Appliance>)]
     appliances: Vec<String>,
     active: bool,
     /// Only if it started measuring once the period had begun.
@@ -265,6 +267,7 @@ pub struct DeviceUsage {
 #[derive(Serialize, ToSchema)]
 #[schema(as = DevicePart)]
 pub struct Part {
+    #[schema(value_type = Appliance)]
     kind: String,
     uses: usize,
     total: Total,

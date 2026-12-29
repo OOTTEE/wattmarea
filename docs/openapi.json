@@ -16,6 +16,20 @@
               "items": false,
               "prefixItems": [
                 {
+                  "enum": [
+                    "washer",
+                    "dryer",
+                    "dishwasher",
+                    "oven",
+                    "hob",
+                    "microwave",
+                    "hair_dryer",
+                    "fridge",
+                    "water_heater",
+                    "air",
+                    "other",
+                    "unknown"
+                  ],
                   "type": "string"
                 },
                 {
@@ -38,9 +52,14 @@
             "type": "string"
           },
           "label": {
-            "type": [
-              "string",
-              "null"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Appliance",
+                "description": "What a person said."
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "meter": {
@@ -63,14 +82,16 @@
           }
         },
         "required": [
-          "id",
-          "started_at",
-          "ended_at",
-          "running",
           "cut",
-          "wh",
+          "ended_at",
+          "guesses",
           "heats",
-          "guesses"
+          "id",
+          "label",
+          "meter",
+          "running",
+          "started_at",
+          "wh"
         ],
         "type": "object"
       },
@@ -105,7 +126,7 @@
           },
           "known": {
             "items": {
-              "type": "string"
+              "$ref": "#/components/schemas/Appliance"
             },
             "type": "array"
           },
@@ -127,14 +148,15 @@
           }
         },
         "required": [
-          "enabled",
-          "known",
-          "timezone",
-          "sure",
-          "likely",
           "activations",
+          "enabled",
           "hits",
-          "progress"
+          "identified",
+          "known",
+          "likely",
+          "progress",
+          "sure",
+          "timezone"
         ],
         "type": "object"
       },
@@ -153,10 +175,26 @@
           }
         },
         "required": [
-          "price_kwh",
-          "base_kwh"
+          "base_kwh",
+          "price_kwh"
         ],
         "type": "object"
+      },
+      "Appliance": {
+        "enum": [
+          "washer",
+          "dryer",
+          "dishwasher",
+          "oven",
+          "hob",
+          "microwave",
+          "hair_dryer",
+          "fridge",
+          "water_heater",
+          "air",
+          "other"
+        ],
+        "type": "string"
       },
       "AssistantProgress": {
         "description": "How much is left before it stops being in testing.",
@@ -189,10 +227,10 @@
         "required": [
           "answered",
           "answered_needed",
+          "ready",
           "sure",
-          "sure_right",
           "sure_needed",
-          "ready"
+          "sure_right"
         ],
         "type": "object"
       },
@@ -201,7 +239,7 @@
           "appliances": {
             "description": "Appliances in the home. Empty: all the known ones.",
             "items": {
-              "type": "string"
+              "$ref": "#/components/schemas/Appliance"
             },
             "type": "array"
           },
@@ -218,7 +256,7 @@
           },
           "known": {
             "items": {
-              "type": "string"
+              "$ref": "#/components/schemas/Appliance"
             },
             "type": "array"
           },
@@ -238,10 +276,11 @@
           }
         },
         "required": [
-          "enabled",
           "appliances",
-          "people",
+          "channel",
+          "enabled",
           "known",
+          "people",
           "readings",
           "ready"
         ],
@@ -252,7 +291,7 @@
           "appliances": {
             "description": "Appliances in the home. With no value they don't change; empty means all known ones.",
             "items": {
-              "type": "string"
+              "$ref": "#/components/schemas/Appliance"
             },
             "type": [
               "array",
@@ -303,6 +342,9 @@
                 ]
               }
             },
+            "required": [
+              "band"
+            ],
             "type": "object"
           }
         ]
@@ -347,17 +389,17 @@
           }
         },
         "required": [
-          "from",
-          "to",
           "closed",
-          "now",
+          "filled",
+          "forecast",
+          "from",
           "missing_hours",
-          "filled"
+          "now",
+          "to"
         ],
         "type": "object"
       },
       "BillLine": {
-        "description": "One line of the breakdown: quantity × price (× days).",
         "properties": {
           "amount": {
             "format": "double",
@@ -371,7 +413,7 @@
             ]
           },
           "kind": {
-            "type": "string"
+            "$ref": "#/components/schemas/LineKind"
           },
           "price": {
             "format": "double",
@@ -389,8 +431,11 @@
           }
         },
         "required": [
+          "amount",
+          "days",
           "kind",
-          "amount"
+          "price",
+          "quantity"
         ],
         "type": "object"
       },
@@ -451,10 +496,14 @@
           }
         },
         "required": [
-          "today",
-          "reference",
+          "bill",
+          "first",
+          "last_cut",
           "outdated",
-          "tariff"
+          "reference",
+          "tariff",
+          "terms",
+          "today"
         ],
         "type": "object"
       },
@@ -491,13 +540,13 @@
           }
         },
         "required": [
+          "margin_kw_year",
+          "meter_day",
+          "peak_kw_year",
           "power_peak_kw",
           "power_valley_kw",
-          "peak_kw_year",
-          "valley_kw_year",
-          "margin_kw_year",
           "social_day",
-          "meter_day"
+          "valley_kw_year"
         ],
         "type": "object"
       },
@@ -517,9 +566,9 @@
           }
         },
         "required": [
-          "pct",
+          "amount",
           "base",
-          "amount"
+          "pct"
         ],
         "type": "object"
       },
@@ -574,9 +623,14 @@
           }
         },
         "required": [
-          "valid_from",
+          "margin_kw_year",
+          "meter_day",
+          "peak_kw_year",
           "power_peak_kw",
-          "power_valley_kw"
+          "power_valley_kw",
+          "social_day",
+          "valid_from",
+          "valley_kw_year"
         ],
         "type": "object"
       },
@@ -662,24 +716,24 @@
           }
         },
         "required": [
-          "from",
-          "to",
           "days",
-          "kwh",
-          "estimated_kwh",
-          "kwh_without_price",
-          "kwh_without_toll",
-          "guessed_power",
-          "power",
-          "power_lines",
+          "electricity_tax",
           "energy",
           "energy_lines",
+          "estimated_kwh",
+          "from",
+          "guessed_power",
+          "kwh",
+          "kwh_without_price",
+          "kwh_without_toll",
+          "meter",
+          "power",
+          "power_lines",
           "social",
           "surplus",
-          "electricity_tax",
-          "meter",
-          "vat",
-          "total"
+          "to",
+          "total",
+          "vat"
         ],
         "type": "object"
       },
@@ -701,9 +755,9 @@
           }
         },
         "required": [
-          "telegram_available",
           "max",
-          "recipients"
+          "recipients",
+          "telegram_available"
         ],
         "type": "object"
       },
@@ -796,9 +850,10 @@
           }
         },
         "required": [
+          "first",
           "kind",
           "today",
-          "first"
+          "valid_from"
         ],
         "type": "object"
       },
@@ -822,7 +877,7 @@
       "DevicePart": {
         "properties": {
           "kind": {
-            "type": "string"
+            "$ref": "#/components/schemas/Appliance"
           },
           "total": {
             "$ref": "#/components/schemas/Total"
@@ -834,8 +889,8 @@
         },
         "required": [
           "kind",
-          "uses",
-          "total"
+          "total",
+          "uses"
         ],
         "type": "object"
       },
@@ -894,14 +949,14 @@
           }
         },
         "required": [
-          "id",
-          "name",
-          "detected",
-          "on_secs",
-          "kwh",
           "cost",
           "cost_base",
+          "detected",
+          "id",
+          "kwh",
           "measured",
+          "name",
+          "on_secs",
           "segments"
         ],
         "type": "object"
@@ -913,7 +968,7 @@
           },
           "appliances": {
             "items": {
-              "type": "string"
+              "$ref": "#/components/schemas/Appliance"
             },
             "type": "array"
           },
@@ -971,13 +1026,16 @@
           }
         },
         "required": [
+          "active",
+          "appliances",
           "id",
           "name",
-          "appliances",
-          "active",
           "parts",
+          "power",
+          "series",
+          "since",
           "total",
-          "series"
+          "uses"
         ],
         "type": "object"
       },
@@ -1051,9 +1109,10 @@
           }
         },
         "required": [
-          "today",
+          "contract",
           "month",
-          "contract"
+          "power",
+          "today"
         ],
         "type": "object"
       },
@@ -1096,9 +1155,9 @@
             },
             "required": [
               "from",
-              "to",
               "hours",
-              "samples"
+              "samples",
+              "to"
             ],
             "type": "object"
           },
@@ -1192,7 +1251,7 @@
       "Hits": {
         "properties": {
           "kind": {
-            "type": "string"
+            "$ref": "#/components/schemas/Appliance"
           },
           "right": {
             "format": "int64",
@@ -1259,19 +1318,40 @@
             ]
           }
         },
+        "required": [
+          "url"
+        ],
         "type": "object"
       },
       "Label": {
         "properties": {
           "kind": {
-            "description": "With no value, the answer is removed.",
-            "type": [
-              "string",
-              "null"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Appliance",
+                "description": "With no value, the answer is removed."
+              },
+              {
+                "type": "null"
+              }
             ]
           }
         },
         "type": "object"
+      },
+      "LineKind": {
+        "enum": [
+          "peak",
+          "flat",
+          "valley",
+          "margin",
+          "market",
+          "fixed",
+          "peak_price",
+          "flat_price",
+          "valley_price"
+        ],
+        "type": "string"
       },
       "Me": {
         "properties": {
@@ -1301,11 +1381,11 @@
           }
         },
         "required": [
+          "electricity_tax_pct",
           "email",
+          "vat_pct",
           "version",
           "zone",
-          "electricity_tax_pct",
-          "vat_pct",
           "zones"
         ],
         "type": "object"
@@ -1314,7 +1394,7 @@
         "properties": {
           "appliances": {
             "items": {
-              "type": "string"
+              "$ref": "#/components/schemas/Appliance"
             },
             "type": "array"
           },
@@ -1359,12 +1439,15 @@
           }
         },
         "required": [
-          "id",
-          "name",
-          "excluded",
           "appliances",
+          "channel",
           "device_id",
-          "channel"
+          "excluded",
+          "id",
+          "last_poll_at",
+          "last_poll_error",
+          "name",
+          "power_w"
         ],
         "type": "object"
       },
@@ -1412,7 +1495,7 @@
         "properties": {
           "appliances": {
             "items": {
-              "type": "string"
+              "$ref": "#/components/schemas/Appliance"
             },
             "type": "array"
           },
@@ -1457,7 +1540,7 @@
             ]
           },
           "kind": {
-            "type": "string"
+            "$ref": "#/components/schemas/RecipientKind"
           },
           "name": {
             "type": "string"
@@ -1631,11 +1714,12 @@
           }
         },
         "required": [
-          "view",
           "date",
-          "today",
+          "first",
           "timezone",
-          "total"
+          "today",
+          "total",
+          "view"
         ],
         "type": "object"
       },
@@ -1689,8 +1773,8 @@
               }
             },
             "required": [
-              "starts_at",
-              "duration_secs"
+              "duration_secs",
+              "starts_at"
             ],
             "type": "object"
           }
@@ -1739,10 +1823,12 @@
           }
         },
         "required": [
+          "band",
           "date",
+          "kwh",
+          "max",
           "mean",
           "min",
-          "max",
           "prices"
         ],
         "type": "object"
@@ -1782,13 +1868,13 @@
           }
         },
         "required": [
-          "view",
-          "from",
-          "to",
+          "days",
           "first",
-          "timezone",
+          "from",
           "missing",
-          "days"
+          "timezone",
+          "to",
+          "view"
         ],
         "type": "object"
       },
@@ -1831,11 +1917,12 @@
           }
         },
         "required": [
+          "current",
+          "electricity_tax_pct",
           "tariff",
           "timezone",
-          "electricity_tax_pct",
-          "vat_pct",
-          "today"
+          "today",
+          "vat_pct"
         ],
         "type": "object"
       },
@@ -1882,9 +1969,11 @@
           }
         },
         "required": [
+          "apparent_va",
           "channel",
           "power_w",
-          "total_wh"
+          "total_wh",
+          "voltage"
         ],
         "type": "object"
       },
@@ -1937,10 +2026,14 @@
           }
         },
         "required": [
-          "count",
           "changes",
+          "count",
+          "first",
           "has_apparent",
-          "has_voltage"
+          "has_voltage",
+          "last",
+          "refresh_median",
+          "refresh_p90"
         ],
         "type": "object"
       },
@@ -1958,7 +2051,7 @@
             "type": "string"
           },
           "kind": {
-            "type": "string"
+            "$ref": "#/components/schemas/RecipientKind"
           },
           "name": {
             "type": "string"
@@ -1974,6 +2067,7 @@
           }
         },
         "required": [
+          "email",
           "id",
           "kind",
           "name",
@@ -1982,6 +2076,13 @@
           "verified"
         ],
         "type": "object"
+      },
+      "RecipientKind": {
+        "enum": [
+          "email",
+          "telegram"
+        ],
+        "type": "string"
       },
       "RecipientPreferences": {
         "properties": {
@@ -2064,8 +2165,12 @@
           }
         },
         "required": [
-          "tariff_configured",
-          "meters"
+          "last_tariff_error",
+          "last_tariff_price",
+          "last_tariff_slot",
+          "meters",
+          "server",
+          "tariff_configured"
         ],
         "type": "object"
       },
@@ -2111,7 +2216,9 @@
               }
             },
             "required": [
-              "days_needed"
+              "days_needed",
+              "kwh_year",
+              "year"
             ],
             "type": "object"
           }
@@ -2173,7 +2280,9 @@
         "required": [
           "days",
           "days_used",
-          "exports"
+          "exports",
+          "rise",
+          "watts"
         ],
         "type": "object"
       },
@@ -2266,13 +2375,13 @@
           }
         },
         "required": [
-          "kwh",
           "cost",
           "cost_base",
-          "fixed",
           "estimated",
-          "kwh_without_price",
-          "hours"
+          "fixed",
+          "hours",
+          "kwh",
+          "kwh_without_price"
         ],
         "type": "object"
       },
@@ -2322,10 +2431,13 @@
           }
         },
         "required": [
+          "band",
+          "cost",
+          "cost_base",
           "from",
-          "to",
+          "kwh",
           "on_secs",
-          "kwh"
+          "to"
         ],
         "type": "object"
       },
@@ -2381,13 +2493,15 @@
           }
         },
         "required": [
-          "range",
+          "devices",
+          "first",
           "from",
-          "to",
-          "timezone",
           "min_watts",
+          "range",
+          "step_hours",
           "ticks",
-          "devices"
+          "timezone",
+          "to"
         ],
         "type": "object"
       },
@@ -2407,6 +2521,9 @@
                 ]
               }
             },
+            "required": [
+              "kwh"
+            ],
             "type": "object"
           }
         ]

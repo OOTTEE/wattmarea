@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Question } from "./Activations";
 import { advice } from "./advice";
 import { useAmounts } from "./Amounts";
-import { type DayPrice, type Energy, type Price, type PriceHistory, type Prices, api, fmt } from "./api";
+import { type BandedPrice, type Energy, type Price, type PriceHistory, type Prices, api, fmt } from "./api";
 import { bandName } from "./Chart";
 import { MeterWarnings, amounts } from "./Consumption";
 import { shift } from "./Period";
@@ -43,7 +43,7 @@ function Taxes({ price, etax, vat, included }: { price: Price; etax: number; vat
 
 /** Tomorrow's prices, only when needed for the advice: there are no cheap hours left today. */
 function useTomorrow(data: Prices | undefined) {
-  const [found, setFound] = useState<{ date: string; prices: DayPrice[] }>();
+  const [found, setFound] = useState<{ date: string; prices: BandedPrice[] }>();
   const at = data?.current?.starts_at;
   const date = data && shift(data.today.date, "day", 1);
   const needed = !!at && data.tariff !== "fixed" && !data.today.prices.some((p) => p.starts_at >= at && p.band === "low");
