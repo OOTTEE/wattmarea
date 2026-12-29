@@ -306,7 +306,8 @@ pub struct Bill {
 
 /// 2.0TD period according to its tolls and charges, in €/MWh. Red Eléctrica already accounts for
 /// holidays and zones, so no calendar is needed. In 2026 they are 97.55, 29.27 and 3.29.
-fn toll_period(toll: Decimal) -> usize {
+/// `tariff_hour_price`, in the database, has the same limits.
+pub fn toll_period(toll: Decimal) -> usize {
     if toll >= num(60, 0) {
         0
     } else if toll >= num(12, 0) {
@@ -574,10 +575,7 @@ pub async fn simulate(
     let (start, end) = (day_bounds(from, zone.tz).0, day_bounds(to, zone.tz).1);
     let rows: Vec<UsageRow> = sqlx::query_as(
         "SELECT e.hour, e.wh, e.estimated, p.price, p.toll FROM energy_hourly e
-         LEFT JOIN LATERAL (
-             SELECT avg(price_mwh) AS price, avg(toll_mwh) AS toll FROM prices
-             WHERE zone = e.zone AND starts_at >= e.hour AND starts_at < e.hour + interval '1 hour'
-         ) p ON true
+         CROSS JOIN LATERAL hour_price(e.user_id, e.zone, e.hour) p
          WHERE e.user_id = $1 AND e.hour >= $2 AND e.hour < $3",
     )
     .bind(user)
@@ -586,9 +584,11 @@ pub async fn simulate(
     .fetch_all(db)
     .await?;
     let prices: Vec<(DateTime<Utc>, Decimal, Option<Decimal>)> = sqlx::query_as(
-        "SELECT date_trunc('hour', starts_at), avg(price_mwh), avg(toll_mwh) FROM prices
-         WHERE zone = $1 AND starts_at >= $2 AND starts_at < $3 GROUP BY 1",
+        "SELECT h.hour, p.price, p.toll
+         FROM generate_series($3::timestamptz, $4::timestamptz - interval '1 hour', interval '1 hour') h(hour)
+         CROSS JOIN LATERAL hour_price($1, $2, h.hour) p WHERE p.price IS NOT NULL",
     )
+    .bind(user)
     .bind(zone.id)
     .bind(day_bounds(prices_from(from), zone.tz).0)
     .bind(end)

@@ -14,6 +14,7 @@ pub mod prices;
 pub mod ratelimit;
 pub mod shelly;
 pub mod standby;
+pub mod tariff;
 pub mod usage;
 
 use std::sync::Arc;

@@ -46,8 +46,24 @@ export interface Price {
   base_kwh: number;
 }
 export type Band = "low" | "mid" | "high";
-export type DayPrice = Price & { band: Band };
+/** Without a band if the price is fixed: there are no cheap or expensive hours. */
+export type DayPrice = Price & { band: Band | null };
+export type TariffKind = "pvpc" | "fixed" | "periods";
+/** Prices in €/kWh before taxes. Only the ones its kind uses. */
+export interface Tariff {
+  kind: TariffKind;
+  /** Missing if it has always been the PVPC. */
+  valid_from: string | null;
+  price_kwh?: number | null;
+  peak_kwh?: number | null;
+  flat_kwh?: number | null;
+  valley_kwh?: number | null;
+  today: string;
+  /** First day it can start. */
+  first: string;
+}
 export interface Prices {
+  tariff: TariffKind;
   timezone: string;
   electricity_tax_pct: number;
   vat_pct: number;
@@ -71,7 +87,7 @@ export interface PriceHistory {
     mean: Both;
     min: Both;
     max: Both;
-    band: Band;
+    band: Band | null;
     kwh: number | null;
     prices: (DayPrice & { kwh: number | null })[];
   }[];
@@ -204,6 +220,7 @@ export interface UsageSegment {
   /** Missing if there is no price. */
   cost: number | null;
   cost_base: number | null;
+  /** Missing if there is no price or if it is fixed. */
   band: Band | null;
 }
 export interface UsageTimeline {

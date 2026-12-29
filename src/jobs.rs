@@ -99,11 +99,15 @@ pub async fn refresh_prices(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<
     if tomorrow_published(now) {
         s.prices.ensure_day(today + Days::new(1)).await?;
     }
-    // Days with usage and no price, for example if the server was off.
+    // Days with usage and no price, for example if the server was off. With a tariff by periods the
+    // tolls are needed too, as far back as it goes.
     let missing: Vec<NaiveDate> = sqlx::query_scalar(
         "SELECT DISTINCT (e.hour AT TIME ZONE 'Europe/Madrid')::date AS day FROM energy_hourly e
-         WHERE e.hour > $1 - interval '62 days' AND e.hour <= $1 AND NOT EXISTS (
-             SELECT 1 FROM prices p WHERE p.zone = e.zone AND p.starts_at = e.hour)
+         CROSS JOIN LATERAL (SELECT EXISTS (
+             SELECT 1 FROM tariffs t WHERE t.user_id = e.user_id AND t.kind = 'periods') AS periods) t
+         WHERE (t.periods OR e.hour > $1 - interval '62 days') AND e.hour <= $1 AND NOT EXISTS (
+             SELECT 1 FROM prices p WHERE p.zone = e.zone AND p.starts_at = e.hour
+               AND (p.toll_mwh IS NOT NULL OR NOT t.periods))
          ORDER BY day DESC LIMIT 5",
     )
     .bind(now)

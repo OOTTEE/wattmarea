@@ -9,7 +9,9 @@ const LENGTH: Record<Range, number> = { "24h": 1, "1w": 7, "1m": 30, "3m": 91, "
 const LANE = 22;
 const AXIS = 22;
 /** The band also shows in the height: the more expensive, the taller. Color alone isn't enough. */
-const HEIGHT = { low: 6, mid: 11, high: 16, none: 6 };
+const HEIGHT = { low: 6, mid: 11, high: 16, none: 6, "fixed-price": 11 };
+/** Without a band, the price is either missing or always the same. */
+const look = (s: UsageSegment) => s.band ?? (s.cost === null ? "none" : "fixed-price");
 /** A short use has to be visible too. */
 const MIN_WIDTH = 2;
 /** With less average power in use, or fewer kWh each time, it is grouped with the other small ones, like lights. */
@@ -77,7 +79,7 @@ function when(s: UsageSegment, data: UsageTimeline) {
 }
 
 const bandText = (s: UsageSegment, data: UsageTimeline) =>
-  !s.band ? "Sin precio" : `${data.step_hours ? "Sobre todo, franja" : "Franja"} ${bandName(s.band).toLowerCase()}`;
+  !s.band ? (s.cost === null ? "Sin precio" : "Precio fijo") : `${data.step_hours ? "Sobre todo, franja" : "Franja"} ${bandName(s.band).toLowerCase()}`;
 
 /** One row per device, painted only when in use and with the color of the price band. */
 export function Timeline({ taxes }: { taxes: boolean }) {
@@ -195,7 +197,10 @@ export function Timeline({ taxes }: { taxes: boolean }) {
     data.step_hours
       ? time(iso, tz, { day: "numeric", month: "short", year: "numeric" })
       : time(iso, tz, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
-  const anyWithout = devices.some((d) => d.segments.some((s) => !s.band));
+  const anyMark = (ok: (s: UsageSegment) => boolean) => devices.some((d) => d.segments.some(ok));
+  const anyWithout = anyMark((s) => !s.band && s.cost === null);
+  const anyFixed = anyMark((s) => !s.band && s.cost !== null);
+  const anyBand = !anyFixed || anyMark((s) => !!s.band);
 
   return (
     <section className="panel timeline">
@@ -233,11 +238,16 @@ export function Timeline({ taxes }: { taxes: boolean }) {
       </div>
       {error && <p className="note bad">⚠ {error}</p>}
       <ul className="legend">
-        {BANDS.map(([band, name]) => (
+        {anyBand && BANDS.map(([band, name]) => (
           <li key={band}>
             <i className={`swatch step ${band}`} style={{ height: HEIGHT[band] }} /> {name}
           </li>
         ))}
+        {anyFixed && (
+          <li>
+            <i className="swatch step fixed-price" style={{ height: HEIGHT["fixed-price"] }} /> Precio fijo
+          </li>
+        )}
         {anyWithout && (
           <li>
             <i className="swatch none" /> Sin precio
@@ -313,9 +323,9 @@ export function Timeline({ taxes }: { taxes: boolean }) {
                     key={i}
                     x={Math.min(x(s.from), width - MIN_WIDTH)}
                     width={Math.max(MIN_WIDTH, x(s.to) - x(s.from))}
-                    y={LANE - 3 - HEIGHT[s.band ?? "none"]}
-                    height={HEIGHT[s.band ?? "none"]}
-                    className={`bar ${s.band ?? "none"} ${seg && !(active[0] === row && active[1] === i) ? "dim" : ""}`}
+                    y={LANE - 3 - HEIGHT[look(s)]}
+                    height={HEIGHT[look(s)]}
+                    className={`bar ${look(s)} ${seg && !(active[0] === row && active[1] === i) ? "dim" : ""}`}
                   />
                 ))}
               </svg>
@@ -367,7 +377,7 @@ export function Timeline({ taxes }: { taxes: boolean }) {
       {devices.length > 0 && unused && <p className="muted small">Sin uso en este periodo: {unused}.</p>}
       {unread && <p className="muted small">Sin lecturas en este periodo: {unread}.</p>}
       <p className="muted small">
-        Cuanto más alta la marca, más cara la hora. En uso: más de {data.min_watts} W de media.{" "}
+        {anyBand && "Cuanto más alta la marca, más cara la hora. "}En uso: más de {data.min_watts} W de media.{" "}
         {small.length > 0 && `Poco consumo: menos de ${SMALL_WATTS} W de media o de ${fmt.kwh(SMALL_KWH)} kWh cada vez, como las luces. `}
         {data.step_hours
           ? `Cada marca es ${data.step_hours === 24 ? "un día" : data.step_hours === 1 ? "una hora" : `un tramo de ${data.step_hours} horas`} con algún uso, y su color, la franja en la que más se gastó. `
@@ -397,7 +407,7 @@ export function Timeline({ taxes }: { taxes: boolean }) {
                   <td>{duration(s.on_secs)}</td>
                   <td>{fmt.kwh(s.kwh)}</td>
                   <td>{eur(s)}</td>
-                  <td>{s.band ? bandName(s.band) : "—"}</td>
+                  <td>{s.band ? bandName(s.band) : s.cost === null ? "—" : "Precio fijo"}</td>
                 </tr>
               )),
             )}

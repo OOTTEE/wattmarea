@@ -11,7 +11,8 @@ use uuid::Uuid;
 use crate::{
     assistant::{self, known},
     energy,
-    prices::{Band, PricePoint, Zone, bands, day_bounds},
+    prices::{Band, PricePoint, Zone, day_bounds},
+    tariff,
 };
 
 /// Average power from which it counts as in use. Below it is idle: clocks, indicator lights.
@@ -202,10 +203,10 @@ pub struct DeviceUsage {
 }
 
 /// Band of each hour, compared with the others in its day.
-fn hour_bands(prices: &[PricePoint], zone: &Zone) -> HashMap<DateTime<Utc>, Band> {
+fn hour_bands(prices: &[PricePoint], zone: &Zone) -> HashMap<DateTime<Utc>, Option<Band>> {
     prices
         .chunk_by(|a, b| zone.today(a.starts_at) == zone.today(b.starts_at))
-        .flat_map(|day| day.iter().map(|p| p.starts_at).zip(bands(day)))
+        .flat_map(|day| day.iter().map(|p| p.starts_at).zip(tariff::bands(day)))
         .collect()
 }
 
@@ -229,13 +230,13 @@ pub async fn hour_prices(
     to: DateTime<Utc>,
 ) -> sqlx::Result<HashMap<DateTime<Utc>, (Decimal, Decimal)>> {
     let rows: Vec<(DateTime<Utc>, Decimal, Decimal)> = sqlx::query_as(
-        "SELECT p.hour, p.price * coalesce(e.tax_factor,
+        "SELECT h.hour, p.price * coalesce(e.tax_factor,
                     (1 + u.electricity_tax_pct / 100) * (1 + u.vat_pct / 100)), p.price
-         FROM (SELECT zone, date_trunc('hour', starts_at) AS hour, avg(price_mwh) AS price FROM prices
-               WHERE starts_at > $2 - interval '1 hour' AND starts_at < $3 GROUP BY 1, 2) p
+         FROM generate_series(date_trunc('hour', $2::timestamptz), $3::timestamptz, interval '1 hour') h(hour)
          JOIN users u ON u.id = $1
-         LEFT JOIN energy_hourly e ON e.user_id = u.id AND e.hour = p.hour
-         WHERE p.zone = coalesce(e.zone, u.zone)",
+         LEFT JOIN energy_hourly e ON e.user_id = u.id AND e.hour = h.hour
+         CROSS JOIN LATERAL hour_price(u.id, coalesce(e.zone, u.zone), h.hour) p
+         WHERE h.hour < $3 AND p.price IS NOT NULL",
     )
     .bind(user)
     .bind(from)
@@ -323,7 +324,7 @@ pub async fn of(
                 wh,
                 cost,
                 cost_base,
-                band: band_of.get(&share.hour).copied(),
+                band: band_of.get(&share.hour).copied().flatten(),
             });
         }
     }
@@ -366,7 +367,14 @@ pub async fn of(
             .map(|s| {
                 let (wh, hour) = (known::wh(s), known::hour(s.from));
                 let (cost, cost_base) = price_wh(wh, price_of.get(&hour));
-                Piece { from: s.from, to: s.to, wh, cost, cost_base, band: band_of.get(&hour).copied() }
+                Piece {
+                    from: s.from,
+                    to: s.to,
+                    wh,
+                    cost,
+                    cost_base,
+                    band: band_of.get(&hour).copied().flatten(),
+                }
             })
             .collect();
         let name = match &k.meter {

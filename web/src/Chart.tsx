@@ -18,6 +18,8 @@ export interface Bar {
   extra?: string;
   current?: boolean;
   band?: Band;
+  /** A price that is always the same: neither a band nor the color of usage. */
+  fixed?: boolean;
   /** Another measure of the same moment, with its own scale. Missing if there is no data. */
   also?: number;
   /** Vertical line before the bar. */
@@ -207,7 +209,7 @@ export function BarChart(props: {
                 )}
                 <path
                   d={path(i, y(0), y(b.value))}
-                  className={`bar ${b.band ?? ""} ${active !== undefined && i !== active ? "dim" : ""}`}
+                  className={`bar ${b.band ?? (b.fixed ? "fixed-price" : "")} ${active !== undefined && i !== active ? "dim" : ""}`}
                 />
                 {i % every === 0 && b.label && (
                   <text x={x(i) + bw / 2} y={H - 6} textAnchor="middle">

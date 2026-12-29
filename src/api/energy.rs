@@ -16,7 +16,7 @@ use crate::{
     energy::{self, Total},
     error::{AppError, AppResult},
     prices::{Zone, day_bounds},
-    standby,
+    standby, tariff,
     usage::{self, Range},
 };
 
@@ -245,7 +245,7 @@ pub async fn standby(user: User, State(s): State<AppState>) -> AppResult<Json<Va
     let zone = user.zone();
     let now = Utc::now();
     let data = standby::of(&s.db, user.id, zone, now).await?;
-    let price = standby::mean_price(&s.db, zone, now).await?;
+    let price = standby::mean_price(&s.db, user.id, zone, now).await?;
     let year = data.watts.zip(price).map(|(w, p)| {
         let base = f64::try_from(p).unwrap_or_default() * standby::kwh_year(w);
         json!({ "cost": base * f64::try_from(user.factor()).unwrap_or(1.0), "cost_base": base })
@@ -283,7 +283,7 @@ pub async fn usage(
     }
     // An hour's band depends on the prices of its whole day.
     let days = (day_bounds(zone.today(from), zone.tz).0, day_bounds(zone.today(to), zone.tz).1);
-    let prices = s.prices.between(zone, days.0, days.1).await?;
+    let prices = tariff::prices(&s.db, &s.prices, &user, days.0, days.1, now).await?;
     Ok(Json(json!({
         "range": q.range,
         "from": from,

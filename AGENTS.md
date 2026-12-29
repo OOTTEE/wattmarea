@@ -72,6 +72,7 @@ Don't run two servers with the same configuration: they clash on Telegram and on
 | `src/jobs.rs` | Periodic jobs: prices, sending to Shelly, readings, notifications and cleanup |
 | `src/prices/` | Zones, day bounds, `PriceProvider` and PVPC |
 | `src/bill.rs` | Simulated bill; regulated prices are in the `regulated_prices` table |
+| `src/tariff.rs` | What each account pays: PVPC, fixed price or periods. The price of an hour comes from `hour_price`, in the database |
 | `src/shelly/` | Shelly cloud client |
 | `src/energy.rs`, `usage.rs`, `standby.rs` | Usage and cost, when each appliance is used, standby power |
 | `src/assistant/` | `detect` finds uses, `classify` names them, `known` allocates them, `fridge` estimates the fridge, `estimates` gives the usage of each one |
@@ -86,6 +87,7 @@ Don't run two servers with the same configuration: they clash on Telegram and on
 
 - **Migrations:** never change a published one, not even a comment: sqlx compares its checksum. Add `migrations/000N_name.sql`.
 - **Money:** prices, taxes and costs in `Decimal`. The history keeps the zone and taxes that applied at the time.
+- **Price of an hour:** always from `hour_price` (SQL), never by reading `prices` in a cost query: that is only the market, not what the account pays.
 - **PVPC:** it already includes the energy tolls and charges; don't add them again. Each year's regulated prices are a new row in `regulated_prices`, in a migration, without changing the earlier ones.
 - **Version:** it is only written in `Cargo.toml` and `release.sh` changes it. Every change that Wattmarea users will notice adds a line under "Unreleased" in `CHANGELOG.md`. Which number goes up is in `docs/development.md`.
 - **Image tags:** `stable` and `estable` are the same image. Don't remove `estable`: existing installations follow it.

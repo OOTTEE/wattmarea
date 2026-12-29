@@ -14,7 +14,8 @@ use crate::{
     account::User,
     energy,
     error::{AppError, AppResult},
-    prices::{FIRST_DAY, PricePoint, bands, bands_of, day_bounds, final_kwh},
+    prices::{FIRST_DAY, PricePoint, bands_of, day_bounds, final_kwh},
+    tariff::{self, Kind},
 };
 
 /// How long to wait for downloads before responding with what there is.
@@ -33,7 +34,7 @@ fn view(p: &PricePoint, factor: Decimal) -> Value {
 /// A day's prices, each with its band.
 fn list(day: &[PricePoint], factor: Decimal) -> Vec<Value> {
     day.iter()
-        .zip(bands(day))
+        .zip(tariff::bands(day))
         .map(|(p, band)| {
             let mut row = view(p, factor);
             row["band"] = json!(band);
@@ -47,12 +48,18 @@ pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Value>
     let now = Utc::now();
     let today = zone.today(now);
     let factor = user.factor();
+    let (from, to) = day_bounds(today, zone.tz);
+    let day = tariff::prices(&s.db, &s.prices, &user, from, to, now).await?;
+    let current = day.iter().rfind(|p| p.starts_at <= now);
+    let current = current.filter(|p| now < p.starts_at + TimeDelta::seconds(p.duration_secs.into()));
+    let kind = tariff::list(&s.db, user.id).await?.first().map_or(Kind::Pvpc, |t| t.kind);
     Ok(Json(json!({
+        "tariff": kind,
         "timezone": zone.tz.name(),
         "electricity_tax_pct": user.electricity_tax_pct,
         "vat_pct": user.vat_pct,
-        "current": s.prices.at(zone.id, now).await?.map(|p| view(&p, factor)),
-        "today": { "date": today, "prices": list(&s.prices.day(zone, today).await?, factor) },
+        "current": current.map(|p| view(p, factor)),
+        "today": { "date": today, "prices": list(&day, factor) },
     })))
 }
 
@@ -84,7 +91,8 @@ pub async fn history(
     Query(q): Query<HistoryQuery>,
 ) -> AppResult<Json<Value>> {
     let zone = user.zone();
-    let today = zone.today(Utc::now());
+    let now = Utc::now();
+    let today = zone.today(now);
     let last = today + Days::new(1);
     let date = q.date.unwrap_or(today);
     if date < FIRST_DAY || date > last {
@@ -105,7 +113,7 @@ pub async fn history(
     let load = async || -> AppResult<BTreeMap<NaiveDate, Vec<PricePoint>>> {
         let (a, b) = (day_bounds(from, zone.tz).0, day_bounds(to, zone.tz).0);
         let mut days: BTreeMap<NaiveDate, Vec<PricePoint>> = BTreeMap::new();
-        for p in s.prices.between(zone, a, b).await? {
+        for p in tariff::prices(&s.db, &s.prices, &user, a, b, now).await? {
             days.entry(zone.today(p.starts_at)).or_default().push(p);
         }
         Ok(days)
@@ -169,7 +177,7 @@ pub async fn history(
                 "min": both(values().min().unwrap_or_default()),
                 "max": both(values().max().unwrap_or_default()),
                 // Compared with the other days in the period.
-                "band": band,
+                "band": (!day.iter().all(tariff::is_fixed)).then_some(band),
                 "kwh": by_day.get(date),
                 "prices": if q.view == Span::Month { Vec::new() } else { priced(day, factor) },
             })

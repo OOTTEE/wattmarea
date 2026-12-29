@@ -115,6 +115,10 @@ impl PriceProvider for ApiDatos {
         "apidatos"
     }
 
+    fn splits_tolls(&self) -> bool {
+        false
+    }
+
     async fn fetch_day(&self, date: NaiveDate) -> anyhow::Result<Option<Vec<PricePoint>>> {
         let url = format!(
             "{}/es/datos/mercados/precios-mercados-tiempo-real?start_date={date}T00:00&end_date={date}T23:59&time_trunc=hour",

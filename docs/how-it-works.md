@@ -10,6 +10,20 @@ The details of the calculations, the data that is stored and how to extend it. T
 - The bands split the distance between the day's lowest and highest price into three equal parts. If every hour costs the same, they are all "medium".
 - The PVPC already includes the energy tolls and charges. It doesn't include contracted power, the social discount levy or the meter rental: «Coste completo» adds them.
 
+## Tariffs
+
+Each account has its tariff in `tariffs`, with the moment it starts. Without one, it is on the PVPC. `hour_price`, a function in the database, gives the price of each hour, and every cost is calculated with it:
+
+| Tariff | Price of an hour |
+|---|---|
+| PVPC | The one Red Eléctrica publishes |
+| Fixed | Always the same |
+| Three periods | Peak, mid-peak or off-peak, according to the toll ESIOS publishes for that hour. It already accounts for weekends, national holidays, and Ceuta and Melilla |
+
+- **Changing the tariff** applies from the chosen day. If it is in the past, the days closed since then are calculated again; the earlier ones don't change.
+- **Without tolls the period isn't known.** The fallback source doesn't publish them: with three periods, that usage is left without a price, the screen says so and the day isn't closed. ESIOS is asked again every 10 minutes.
+- **With a fixed price** there are no cheap or expensive hours: no bands and no advice.
+
 ## Simulated bill
 
 `src/bill.rs` calculates the same lines as a PVPC (2.0TD) bill and rounds each one to the cent:

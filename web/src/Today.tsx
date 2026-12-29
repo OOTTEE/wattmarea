@@ -46,7 +46,7 @@ function useTomorrow(data: Prices | undefined) {
   const [found, setFound] = useState<{ date: string; prices: DayPrice[] }>();
   const at = data?.current?.starts_at;
   const date = data && shift(data.today.date, "day", 1);
-  const needed = !!at && !data.today.prices.some((p) => p.starts_at >= at && p.band === "low");
+  const needed = !!at && data.tariff !== "fixed" && !data.today.prices.some((p) => p.starts_at >= at && p.band === "low");
   useEffect(() => {
     if (!needed || !date || found?.date === date) return;
     let live = true;
@@ -71,7 +71,8 @@ export function Today() {
   const { timezone: tz, current } = data;
   const value = (p: Price) => (taxes ? p.price_kwh : p.base_kwh);
   const band = data.today.prices.find((p) => p.starts_at === current?.starts_at)?.band;
-  const tip = current && advice(data.today.prices, tomorrow, current.starts_at, value, tz);
+  const fixed = data.tariff === "fixed";
+  const tip = current && !fixed && advice(data.today.prices, tomorrow, current.starts_at, value, tz);
   const show = amounts(taxes, full);
   const month = new Date(`${data.today.date}T12:00:00Z`).toLocaleDateString("es-ES", { month: "long", timeZone: "UTC" });
   return (
@@ -89,6 +90,7 @@ export function Today() {
             <p className="muted">Todavía no hay precio para esta hora.</p>
           )}
           {tip && <p className="muted">{tip.detail}</p>}
+          {current && fixed && <p className="muted">Tu tarifa es de precio fijo: cuesta lo mismo a cualquier hora.</p>}
           {current && <Taxes price={current} etax={data.electricity_tax_pct} vat={data.vat_pct} included={taxes} />}
           {error && <p className="note bad">⚠ {error}</p>}
         </div>

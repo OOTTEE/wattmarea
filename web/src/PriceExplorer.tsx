@@ -209,7 +209,7 @@ export function PriceExplorer({ taxes, today, current }: { taxes: boolean; today
           <Prices {...{ data: ready, taxes, today, current, open, usage, brief: tab === "today" }} reference={reference.on ? reference.value : undefined}>
             {`${text.chart}, ${title(date, zoom)} (€/kWh, ${label})`}
           </Prices>
-          {text.note && <p className="muted small">{text.note}</p>}
+          {text.note && ready.days.some((d) => d.band) && <p className="muted small">{text.note}</p>}
           {taxes && ready.to.slice(0, 7) < today.slice(0, 7) && (
             <p className="muted small">
               Se aplican tus porcentajes de impuestos actuales. En esa fecha pudieron ser otros.
@@ -272,7 +272,8 @@ function Prices(props: {
           value: value(d.mean),
           extra: `${fmt.price(value(d.min))} a ${fmt.price(value(d.max))}`,
           also: d.kwh ?? undefined,
-          band: d.band,
+          band: d.band ?? undefined,
+          fixed: !d.band,
           current: d.date === props.today,
         }))
       : days.flatMap((d) => {
@@ -291,7 +292,8 @@ function Prices(props: {
               value: value(p),
               extra: `${fmt.price(p.price_kwh - p.base_kwh)} de impuestos`,
               also: p.kwh ?? undefined,
-              band: p.band,
+              band: p.band ?? undefined,
+              fixed: !p.band,
               current: p.starts_at === props.current,
               divider: !day && i === 0,
             };
@@ -299,6 +301,8 @@ function Prices(props: {
         });
   const sorted = [...bars].sort((a, b) => a.value - b.value);
   const mean = days.reduce((s, d) => s + value(d.mean), 0) / days.length;
+  // With a fixed price there is nothing cheaper or more expensive.
+  const flat = bars.every((b) => !b.band);
   const perHour = 3600 / (days[0]?.prices[0]?.duration_secs ?? 3600);
 
   const facts = (
@@ -338,7 +342,7 @@ function Prices(props: {
         legendRange={view !== "week"}
         onPick={day ? undefined : (i) => props.open(bars[i]!.date)}
       />
-      {props.brief ? (
+      {flat ? null : props.brief ? (
         <details>
           <summary>Hora más barata, más cara y media</summary>
           {facts}

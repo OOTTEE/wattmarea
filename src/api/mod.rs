@@ -6,6 +6,7 @@ mod energy;
 mod prices;
 mod settings;
 mod shelly;
+mod tariff;
 
 use axum::{
     Json, Router,
@@ -72,6 +73,7 @@ pub fn router(state: AppState) -> Router {
         .route("/prices", get(prices::get))
         .route("/prices/history", get(prices::history))
         .route("/bill", get(bill::get).put(bill::update))
+        .route("/tariff", get(tariff::get).put(tariff::update))
         .route("/energy", get(energy::get))
         .route("/energy/history", get(energy::history))
         .route("/energy/devices", get(energy::devices))

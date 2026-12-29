@@ -4,6 +4,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [se
 
 ## [Unreleased]
 
+### Added
+
+- Tariffs with a fixed price or with three periods, besides the PVPC. They are chosen in Ajustes, with the day they start.
+
 ### Changed
 
 - Regulated prices are stored in the database: a new year's prices can be added without updating Wattmarea. Bills don't change.

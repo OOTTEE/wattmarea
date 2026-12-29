@@ -115,11 +115,19 @@ pub async fn of(db: &PgPool, user: Uuid, zone: &Zone, now: DateTime<Utc>) -> any
 }
 
 /// Average price in €/kWh before taxes over the last 30 days. A constant load pays the simple average.
-pub async fn mean_price(db: &PgPool, zone: &Zone, now: DateTime<Utc>) -> sqlx::Result<Option<Decimal>> {
+pub async fn mean_price(
+    db: &PgPool,
+    user: Uuid,
+    zone: &Zone,
+    now: DateTime<Utc>,
+) -> sqlx::Result<Option<Decimal>> {
     sqlx::query_scalar(
-        "SELECT avg(price_mwh) / 1000 FROM prices
-         WHERE zone = $1 AND starts_at > $2 - interval '30 days' AND starts_at <= $2",
+        "SELECT avg(p.price) / 1000
+         FROM generate_series(date_trunc('hour', $3 - interval '30 days') + interval '1 hour', $3,
+                              interval '1 hour') h(hour)
+         CROSS JOIN LATERAL hour_price($1, $2, h.hour) p",
     )
+    .bind(user)
     .bind(zone.id)
     .bind(now)
     .fetch_one(db)

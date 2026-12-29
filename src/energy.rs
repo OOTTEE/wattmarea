@@ -210,10 +210,7 @@ pub async fn device_hours(
          ) x
          JOIN users u ON u.id = $1
          LEFT JOIN energy_hourly e ON e.user_id = $1 AND e.hour = x.hour
-         LEFT JOIN LATERAL (
-             SELECT avg(price_mwh) AS price FROM prices WHERE zone = coalesce(e.zone, u.zone)
-               AND starts_at >= x.hour AND starts_at < x.hour + interval '1 hour'
-         ) p ON true
+         CROSS JOIN LATERAL hour_price(u.id, coalesce(e.zone, u.zone), x.hour) p
          ORDER BY x.hour",
     )
     .bind(user)
@@ -236,10 +233,7 @@ async fn fetch_hours(
                 round(e.wh::numeric / 1000000 * p.price * e.tax_factor, 6) AS cost,
                 round(e.wh::numeric / 1000000 * p.price, 6) AS cost_base
          FROM energy_hourly e
-         LEFT JOIN LATERAL (
-             SELECT avg(price_mwh) AS price FROM prices
-             WHERE zone = e.zone AND starts_at >= e.hour AND starts_at < e.hour + interval '1 hour'
-         ) p ON true
+         CROSS JOIN LATERAL hour_price(e.user_id, e.zone, e.hour) p
          WHERE e.user_id = $1 AND e.hour >= $2 AND e.hour < $3
            AND ($4::text IS NULL OR NOT EXISTS (
                SELECT 1 FROM energy_daily d WHERE d.user_id = $1 AND d.day = (e.hour AT TIME ZONE $4)::date))
@@ -355,10 +349,9 @@ pub async fn close_days(db: &PgPool, zone: &Zone, now: DateTime<Utc>) -> anyhow:
                 sum(round(h.wh::numeric / 1000000 * h.price, 6)),
                 count(*), bool_or(h.estimated)
          FROM (
-             SELECT e.*, (e.hour AT TIME ZONE $2)::date AS day,
-                    (SELECT avg(p.price_mwh) FROM prices p WHERE p.zone = e.zone
-                       AND p.starts_at >= e.hour AND p.starts_at < e.hour + interval '1 hour') AS price
+             SELECT e.*, (e.hour AT TIME ZONE $2)::date AS day, p.price
              FROM energy_hourly e JOIN users u ON u.id = e.user_id
+             CROSS JOIN LATERAL hour_price(e.user_id, e.zone, e.hour) p
              WHERE u.zone = $1 AND e.hour < $3 AND NOT EXISTS (
                  SELECT 1 FROM energy_daily c
                  WHERE c.user_id = e.user_id AND c.day = (e.hour AT TIME ZONE $2)::date)

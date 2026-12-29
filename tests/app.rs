@@ -21,7 +21,10 @@ use wattmarea::{
     crypto, energy, jobs,
     meters::Reading,
     notify,
-    prices::{PricePoint, PriceProvider, PriceService, ZONES, day_bounds, pvpc::Esios},
+    prices::{
+        PricePoint, PriceProvider, PriceService, ZONES, Zone, day_bounds,
+        pvpc::{Esios, parse_esios},
+    },
 };
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
@@ -249,6 +252,7 @@ async fn private_routes_need_login(db: PgPool) {
         "/api/prices/history?view=day",
         "/api/energy",
         "/api/bill",
+        "/api/tariff",
         "/api/shelly",
         "/api/channels",
         "/api/assistant",
@@ -856,6 +860,9 @@ impl PriceProvider for Backup {
     fn name(&self) -> &'static str {
         "backup"
     }
+    fn splits_tolls(&self) -> bool {
+        false
+    }
     async fn fetch_day(&self, date: NaiveDate) -> anyhow::Result<Option<Vec<PricePoint>>> {
         let (from, _) = day_bounds(date, ZONES[0].tz);
         Ok(Some(
@@ -884,6 +891,9 @@ async fn falls_back_when_esios_is_down(db: PgPool) {
     let service = PriceService::new(db, vec![Box::new(primary), Box::new(Backup)]);
     assert!(service.ensure_day(day(24)).await.unwrap());
     assert_eq!(service.day(&ZONES[0], day(24)).await.unwrap()[0].source, "backup");
+    // It keeps asking ESIOS, the one that splits the tolls.
+    assert!(service.ensure_day(day(24)).await.unwrap());
+    assert_eq!(esios.received_requests().await.unwrap().len(), 2);
 }
 
 /// Account with a 1000 W main meter and a 400 W plug. Each reading raises the counters by 100 and 40 Wh.
@@ -1982,6 +1992,176 @@ async fn regulated_prices_come_from_the_database(db: PgPool) {
     let c = Contract::load(&db, ana).await.unwrap();
     assert!(!c.outdated(january.1));
     assert_eq!(c.reference_rates(january.0).peak_kw_year, Decimal::from(36));
+}
+
+/// Stores a real day from ESIOS, with its tolls.
+async fn seed_esios(s: &AppState, date: NaiveDate) {
+    let path = format!("{}/tests/fixtures/esios-{date}.json", env!("CARGO_MANIFEST_DIR"));
+    let body = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    s.prices.store(&parse_esios(date, &body).unwrap().unwrap()).await.unwrap();
+}
+
+async fn put_tariff(app: &Router, cookie: &str, body: Value) -> StatusCode {
+    call(app, Method::PUT, "/api/tariff", cookie, body).await.status
+}
+
+#[sqlx::test]
+async fn a_tariff_counts_from_its_day_and_only_for_its_account(db: PgPool) {
+    let s = state(db.clone(), None, None);
+    let app = api::router(s.clone());
+    let (ana, luis) = (user(&db, "ana@example.com").await, user(&db, "luis@example.com").await);
+    let (ca, cl) = (login(&app, "ana@example.com").await, login(&app, "luis@example.com").await);
+    let zone = &ZONES[0];
+    for d in [21, 22, 23] {
+        seed_prices(&s, day(d)).await;
+    }
+    for u in [ana, luis] {
+        add_hours(&db, u, at(20, 23, 0, 0), 72).await;
+    }
+    let costs = async |u| -> Vec<Decimal> {
+        let days = energy::days(&db, u, zone, day(21), day(24)).await.unwrap();
+        days.values().map(|t| t.cost).collect()
+    };
+    let closed = async || -> i64 {
+        jobs::close_days(&s, at(24, 9, 0, 0)).await.unwrap();
+        sqlx::query_scalar("SELECT count(*) FROM energy_daily").fetch_one(&db).await.unwrap()
+    };
+    // 24 hours from 100 to 123 €/MWh, with taxes.
+    let pvpc = Decimal::new(32112, 4);
+    assert_eq!(costs(ana).await, [pvpc; 3]);
+    assert_eq!(closed().await, 6);
+    let get = async |c: &str| call(&app, Method::GET, "/api/tariff", c, Value::Null).await.body;
+    assert_eq!((&get(&ca).await["kind"], &get(&ca).await["valid_from"]), (&json!("pvpc"), &Value::Null));
+
+    let fixed = |price: f64, from: &str| json!({"kind": "fixed", "price_kwh": price, "valid_from": from});
+    for bad in [
+        fixed(12.0, "2026-12-22"),
+        fixed(-0.1, "2026-12-22"),
+        fixed(0.12, "2999-01-01"),
+        fixed(0.12, "2020-01-01"),
+        json!({"kind": "fixed", "valid_from": "2026-12-22"}),
+        json!({"kind": "periods", "price_kwh": 0.1, "peak_kwh": 0.2, "valid_from": "2026-12-22"}),
+    ] {
+        assert_eq!(put_tariff(&app, &ca, bad.clone()).await, 400, "{bad}");
+    }
+    assert_eq!(put_tariff(&app, "", fixed(0.12, "2026-12-22")).await, 401);
+    assert_eq!(put_tariff(&app, &ca, fixed(0.12, "2026-12-22")).await, 204);
+    // 24 kWh × 0.12 € × 1.2 in taxes. The day before stays closed as it was.
+    let flat = Decimal::new(3456, 3);
+    assert_eq!(costs(ana).await, [pvpc, flat, flat]);
+    assert_eq!(closed().await, 6);
+    assert_eq!(costs(ana).await, [pvpc, flat, flat], "closing gives the same");
+    assert_eq!(costs(luis).await, [pvpc; 3]);
+    assert_eq!(get(&cl).await["kind"], "pvpc");
+    let mine = get(&ca).await;
+    assert_eq!((&mine["price_kwh"], &mine["valid_from"]), (&json!(0.12), &json!("2026-12-22")));
+
+    // Back to the PVPC: the days in between keep the fixed price.
+    assert_eq!(put_tariff(&app, &ca, json!({"kind": "pvpc", "valid_from": "2026-12-23"})).await, 204);
+    assert_eq!(costs(ana).await, [pvpc, flat, pvpc]);
+
+    // A fixed price doesn't need the market's, and has no cheap hours.
+    sqlx::query("DELETE FROM prices").execute(&db).await.unwrap();
+    let past = async |c: &str| {
+        let uri = "/api/prices/history?view=day&date=2026-12-22";
+        call(&app, Method::GET, uri, c, Value::Null).await.body
+    };
+    let r = past(&ca).await;
+    let hours = r["days"][0]["prices"].as_array().unwrap();
+    assert_eq!((hours.len(), &r["missing"], &r["days"][0]["band"]), (24, &json!(0), &Value::Null));
+    assert!(hours.iter().all(|h| h["base_kwh"] == 0.12 && h["band"].is_null()));
+}
+
+#[sqlx::test]
+async fn periods_follow_the_official_calendar(db: PgPool) {
+    let s = state(db.clone(), None, None);
+    let app = api::router(s.clone());
+    let ana = user(&db, "ana@example.com").await;
+    let ca = login(&app, "ana@example.com").await;
+    let periods = json!({"kind": "periods", "valid_from": "2026-01-01",
+                         "peak_kwh": 0.2, "flat_kwh": 0.15, "valley_kwh": 0.1});
+    assert_eq!(put_tariff(&app, &ca, periods).await, 204);
+    // A working Thursday, a Sunday with 25 hours, one with 23 and a national holiday on a Monday.
+    let dates = [day(24), date(2026, 10, 25), date(2026, 3, 29), date(2026, 10, 12)];
+    for d in dates {
+        seed_esios(&s, d).await;
+    }
+    let prices = async |zone: &'static Zone, d: NaiveDate| -> String {
+        let (from, to) = day_bounds(d, zone.tz);
+        let rows: Vec<Decimal> = sqlx::query_scalar(
+            "SELECT p.price FROM generate_series($3::timestamptz, $4 - interval '1 hour', interval '1 hour') h
+             CROSS JOIN LATERAL hour_price($1, $2, h) p ORDER BY h",
+        )
+        .bind(ana)
+        .bind(zone.id)
+        .bind(from)
+        .bind(to)
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        let name = |p: &Decimal| match p.normalize().to_string().as_str() {
+            "200" => 'P',
+            "150" => 'F',
+            "100" => 'V',
+            other => panic!("{other}"),
+        };
+        rows.iter().map(name).collect()
+    };
+    assert_eq!(prices(&ZONES[0], dates[0]).await, "VVVVVVVVFFPPPPFFFFPPPPFF");
+    assert_eq!(prices(&ZONES[1], dates[0]).await, "VVVVVVVVFFFPPPPFFFFPPPPF", "Ceuta and Melilla");
+    for (d, n) in [(dates[1], 25), (dates[2], 23), (dates[3], 24)] {
+        assert_eq!(prices(&ZONES[0], d).await, "V".repeat(n), "{d}");
+    }
+
+    // The database and the bill draw the lines at the same tolls.
+    for toll in ["97.55", "60", "59.99", "12", "11.99", "3.29", "0"] {
+        let toll: Decimal = toll.parse().unwrap();
+        sqlx::query("UPDATE prices SET toll_mwh = $1").bind(toll).execute(&db).await.unwrap();
+        let name = ['P', 'F', 'V'][bill::toll_period(toll)];
+        assert_eq!(prices(&ZONES[0], dates[0]).await, name.to_string().repeat(24), "{toll}");
+    }
+
+    // Without tolls the period isn't known: the usage is left without a price and the day open.
+    let zone = &ZONES[0];
+    add_hours(&db, ana, day_bounds(day(24), zone.tz).0, 24).await;
+    sqlx::query("UPDATE prices SET toll_mwh = NULL").execute(&db).await.unwrap();
+    let total = async || energy::days(&db, ana, zone, day(24), day(25)).await.unwrap()[&day(24)].clone();
+    let t = total().await;
+    assert_eq!((t.cost, t.kwh_without_price), (Decimal::ZERO, 24.0));
+    assert_eq!(energy::close_days(&db, zone, at(26, 9, 0, 0)).await.unwrap(), 0);
+    // 8 peak, 8 mid-peak and 8 off-peak hours of 1 kWh, with taxes.
+    seed_esios(&s, day(24)).await;
+    assert_eq!(total().await.cost, Decimal::new(432, 2));
+    assert_eq!(energy::close_days(&db, zone, at(26, 9, 0, 0)).await.unwrap(), 1);
+}
+
+#[sqlx::test]
+async fn days_with_a_clock_change_cost_each_hour_once(db: PgPool) {
+    let s = state(db.clone(), None, None);
+    let app = api::router(s.clone());
+    let ana = user(&db, "ana@example.com").await;
+    let ca = login(&app, "ana@example.com").await;
+    let zone = &ZONES[0];
+    let days = [(date(2026, 3, 29), 23), (date(2026, 10, 25), 25)];
+    let mut expected = Vec::new();
+    for (d, n) in days {
+        seed_esios(&s, d).await;
+        add_hours(&db, ana, day_bounds(d, zone.tz).0, n).await;
+        let sum: Decimal = s.prices.day(zone, d).await.unwrap().iter().map(|p| p.price_mwh).sum();
+        expected.push(sum / Decimal::ONE_THOUSAND);
+    }
+    let base = async |d: NaiveDate| {
+        let t = energy::days(&db, ana, zone, d, d + chrono::Days::new(1)).await.unwrap()[&d].clone();
+        (t.hours, t.cost_base)
+    };
+    for ((d, n), sum) in days.into_iter().zip(expected) {
+        assert_eq!(base(d).await, (n.into(), sum), "{d}");
+    }
+    let fixed = json!({"kind": "fixed", "price_kwh": 0.1, "valid_from": "2026-01-01"});
+    assert_eq!(put_tariff(&app, &ca, fixed).await, 204);
+    for (d, n) in days {
+        assert_eq!(base(d).await, (n.into(), Decimal::new(n.into(), 1)), "{d}");
+    }
 }
 
 fn date(y: i32, m: u32, d: u32) -> NaiveDate {
