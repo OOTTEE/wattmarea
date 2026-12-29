@@ -7,6 +7,7 @@ use chrono_tz::Tz;
 use rust_decimal::Decimal;
 use serde::Serialize;
 use sqlx::PgPool;
+use utoipa::ToSchema;
 
 pub const ZONES: &[Zone] = &[
     Zone { id: "ES-PCB", name: "España: Península y Baleares", tz: Tz::Europe__Madrid },
@@ -42,10 +43,20 @@ pub struct PricePoint {
     pub source: String,
 }
 
+impl PricePoint {
+    pub fn ends_at(&self) -> DateTime<Utc> {
+        self.starts_at + TimeDelta::seconds(self.duration_secs.into())
+    }
+}
+
 /// A country's price source. To add another: implement this and extend `ZONES`.
 #[async_trait]
 pub trait PriceProvider: Send + Sync {
     fn name(&self) -> &'static str;
+    /// Says which part of each price are tolls and charges.
+    fn splits_tolls(&self) -> bool {
+        true
+    }
     /// `None` if the day isn't published yet.
     async fn fetch_day(&self, date: NaiveDate) -> anyhow::Result<Option<Vec<PricePoint>>>;
 }
@@ -73,7 +84,7 @@ pub fn final_kwh(price_mwh: Decimal, factor: Decimal) -> Decimal {
 }
 
 /// Band of a price within its day.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Band {
     Low,
@@ -190,8 +201,13 @@ impl PriceService {
     /// Downloads the day if any zone is missing it. Returns whether it is now complete.
     pub async fn ensure_day(&self, date: NaiveDate) -> anyhow::Result<bool> {
         for provider in &self.providers {
-            if self.all_complete(date).await? && !self.lacks_tolls(date).await? {
-                return Ok(true);
+            if self.all_complete(date).await? {
+                if !self.lacks_tolls(date).await? {
+                    return Ok(true);
+                }
+                if !provider.splits_tolls() {
+                    continue;
+                }
             }
             match provider.fetch_day(date).await {
                 Ok(Some(points)) => {
@@ -235,12 +251,12 @@ impl PriceService {
         Ok(true)
     }
 
-    /// Stored from ESIOS before that column existed. The fallback source never splits them.
+    /// Stored before that column existed, or from the fallback source while ESIOS was down.
     async fn lacks_tolls(&self, date: NaiveDate) -> anyhow::Result<bool> {
         let (from, to) = day_bounds(date, ZONES[0].tz);
         Ok(sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM prices WHERE starts_at >= $1 AND starts_at < $2
-                              AND source = 'esios' AND toll_mwh IS NULL)",
+                              AND toll_mwh IS NULL)",
         )
         .bind(from)
         .bind(to)

@@ -6,25 +6,45 @@ use axum::{
 };
 use chrono::{DateTime, Datelike, Days, Months, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use uuid::Uuid;
+use utoipa::{IntoParams, ToSchema};
 
-use super::User;
+use super::openapi::Appliance;
 use crate::{
     AppState,
-    assistant::{
-        self, fridge,
-        known::{self, Hours, Known},
-    },
+    account::User,
+    assistant::{self, estimates::estimates},
     bill::Contract,
-    energy::{self, HourCost, Total},
+    energy::{self, Total},
     error::{AppError, AppResult},
     prices::{Zone, day_bounds},
-    standby,
+    standby, tariff,
     usage::{self, Range},
 };
 
-pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Value>> {
+#[derive(Serialize, ToSchema)]
+pub struct Energy {
+    power: Option<Power>,
+    today: Total,
+    month: Total,
+    /// The contract data is there: the fixed part is known.
+    contract: bool,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct Power {
+    at: DateTime<Utc>,
+    watts: f64,
+}
+
+/// Current power, and usage and cost for today and this month.
+#[utoipa::path(
+    get,
+    path = "/energy",
+    operation_id = "get_energy",
+    tag = "Energy",
+    responses((status = 200, body = Energy)),
+)]
+pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Energy>> {
     let zone = user.zone();
     let today = zone.today(Utc::now());
     let month = today.with_day(1).expect("day 1 exists");
@@ -32,27 +52,39 @@ pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Value>
     let contract = Contract::load(&s.db, user.id).await?;
     contract.add_fixed(&mut days);
     let last = energy::last_power(&s.db, user.id).await?;
-    Ok(Json(json!({
-        "power": last.map(|(at, w)| json!({ "at": at, "watts": w })),
-        "today": days.get(&today).cloned().unwrap_or_default(),
-        "month": Total::sum(days.values()),
-        // Without it the fixed part isn't known.
-        "contract": contract.configured(),
-    })))
+    Ok(Json(Energy {
+        power: last.map(|(at, watts)| Power { at, watts }),
+        today: days.get(&today).cloned().unwrap_or_default(),
+        month: Total::sum(days.values()),
+        contract: contract.configured(),
+    }))
 }
 
-#[derive(Deserialize, Serialize, Clone, Copy, PartialEq)]
+#[derive(Deserialize, Serialize, Clone, Copy, PartialEq, ToSchema)]
 #[serde(rename_all = "lowercase")]
-enum View {
+#[schema(as = EnergyView)]
+pub enum View {
     Day,
     Month,
     Year,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, IntoParams)]
 pub struct HistoryQuery {
     view: View,
     date: Option<NaiveDate>,
+}
+
+/// Data shared by the responses about a period.
+#[derive(Serialize, ToSchema)]
+pub struct PeriodInfo {
+    view: View,
+    date: NaiveDate,
+    today: NaiveDate,
+    /// First day with usage.
+    first: Option<NaiveDate>,
+    timezone: &'static str,
+    total: Total,
 }
 
 /// Requested period: days `[from, to)` in the account's zone.
@@ -95,28 +127,69 @@ impl Period {
         }
     }
 
-    /// Data shared by the responses.
-    async fn describe(&self, s: &AppState, user: &User, out: &mut Value) -> AppResult<()> {
+    async fn info(&self, s: &AppState, user: &User, total: Total) -> AppResult<PeriodInfo> {
         let zone = user.zone();
         let first = energy::first_hour(&s.db, user.id).await?;
-        out["view"] = json!(self.view);
-        out["date"] = json!(self.date);
-        out["today"] = json!(self.today);
-        out["first"] = json!(first.map(|h| h.with_timezone(&zone.tz).date_naive()));
-        out["timezone"] = json!(zone.tz.name());
-        Ok(())
+        Ok(PeriodInfo {
+            view: self.view,
+            date: self.date,
+            today: self.today,
+            first: first.map(|h| h.with_timezone(&zone.tz).date_naive()),
+            timezone: zone.tz.name(),
+            total,
+        })
     }
 }
 
+#[derive(Serialize, ToSchema)]
+pub struct EnergyHistory {
+    #[serde(flatten)]
+    period: PeriodInfo,
+    #[serde(flatten)]
+    bars: Bars,
+}
+
+/// What the chart draws in each view.
+#[derive(Serialize, ToSchema)]
+#[serde(untagged)]
+#[schema(as = EnergyBars)]
+pub enum Bars {
+    Day { from: DateTime<Utc>, to: DateTime<Utc>, hours: Vec<HourTotal>, samples: Vec<(DateTime<Utc>, f64)> },
+    Month { days: Vec<DateTotal> },
+    Year { months: Vec<DateTotal> },
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct HourTotal {
+    at: DateTime<Utc>,
+    total: Total,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct DateTotal {
+    /// The day, or the first one of the month.
+    date: NaiveDate,
+    total: Total,
+}
+
+/// Usage and cost for a day, a month or a year.
+#[utoipa::path(
+    get,
+    path = "/energy/history",
+    operation_id = "get_energy_history",
+    tag = "Energy",
+    params(HistoryQuery),
+    responses((status = 200, body = EnergyHistory)),
+)]
 pub async fn history(
     user: User,
     State(s): State<AppState>,
     Query(q): Query<HistoryQuery>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<EnergyHistory>> {
     let zone = user.zone();
     let p = Period::new(&q, zone)?;
     let contract = Contract::load(&s.db, user.id).await?;
-    let mut out = match p.view {
+    let (bars, total) = match p.view {
         View::Day => {
             let (from, to) = p.bounds(zone);
             let hours = energy::hours(&s.db, user.id, from, to).await?;
@@ -124,134 +197,96 @@ pub async fn history(
             if !hours.is_empty() {
                 total.fixed = contract.fixed_day(p.from).unwrap_or_default();
             }
-            let samples: Vec<(DateTime<Utc>, f64)> = energy::samples(&s.db, user.id, from, to).await?;
-            json!({
-                "from": from,
-                "to": to,
-                "hours": hours.iter().map(|h| json!({
-                    "at": h.hour, "total": Total::of(std::slice::from_ref(h)),
-                })).collect::<Vec<_>>(),
-                "samples": samples,
-                "total": total,
-            })
+            let samples = energy::samples(&s.db, user.id, from, to).await?;
+            let hours = hours
+                .iter()
+                .map(|h| HourTotal { at: h.hour, total: Total::of(std::slice::from_ref(h)) })
+                .collect();
+            (Bars::Day { from, to, hours, samples }, total)
         }
         View::Month => {
             let mut days = energy::days(&s.db, user.id, zone, p.from, p.to).await?;
             contract.add_fixed(&mut days);
-            json!({
-                "days": days.iter().map(|(d, t)| json!({ "date": d, "total": t })).collect::<Vec<_>>(),
-                "total": Total::sum(days.values()),
-            })
+            let total = Total::sum(days.values());
+            (
+                Bars::Month {
+                    days: days.into_iter().map(|(date, total)| DateTotal { date, total }).collect(),
+                },
+                total,
+            )
         }
         View::Year => {
             let mut days = energy::days(&s.db, user.id, zone, p.from, p.to).await?;
             contract.add_fixed(&mut days);
-            let months: Vec<_> = (0..12)
+            let months = (0..12)
                 .map(|m| p.from + Months::new(m))
                 .filter_map(|m| {
                     let mut of_month =
                         days.iter().filter(|(d, _)| d.month() == m.month()).map(|(_, t)| t).peekable();
                     of_month.peek()?;
-                    Some(json!({ "date": m, "total": Total::sum(of_month) }))
+                    Some(DateTotal { date: m, total: Total::sum(of_month) })
                 })
                 .collect();
-            json!({ "months": months, "total": Total::sum(days.values()) })
+            (Bars::Year { months }, Total::sum(days.values()))
         }
     };
-    p.describe(&s, &user, &mut out).await?;
-    Ok(Json(out))
+    Ok(Json(EnergyHistory { period: p.info(&s, &user, total).await?, bars }))
 }
 
-/// Appliances recognized by the assistant, with their usage in each hour.
-/// `measured` is what each excluded clamp measures; it is used to avoid counting too much.
-async fn estimates(
-    s: &AppState,
-    user: Uuid,
-    (from, to): (DateTime<Utc>, DateTime<Utc>),
-    measured: &[energy::DeviceHour],
-) -> AppResult<Vec<(Known, Vec<HourCost>)>> {
-    let house = energy::hours(&s.db, user, from, to).await?;
-    let mut list: Vec<(Known, Hours)> = known::known(&s.db, user, from, to)
-        .await?
-        .into_iter()
-        .map(|k| {
-            let h = k.hours();
-            (k, h)
-        })
-        .collect();
-    let fridge = fridge::hours(&s.db, user, house.iter().map(|h| h.hour), (from, to)).await?;
-    if !fridge.is_empty() {
-        let kind = fridge::KIND.into();
-        list.push((Known { kind, meter: None, uses: 0, spans: Vec::new() }, fridge));
-    }
-    if list.is_empty() {
-        return Ok(Vec::new());
-    }
-    // What is left to allocate: the home without its clamps, and each clamp separately.
-    let mut available: BTreeMap<Option<String>, Hours> = BTreeMap::new();
-    available.insert(None, house.iter().map(|h| (h.hour, h.wh)).collect());
-    for h in measured {
-        if let Some(wh) = available.get_mut(&None).and_then(|a| a.get_mut(&h.hour.hour)) {
-            *wh -= h.hour.wh;
-        }
-        let meter = Some(format!("{}:{}", h.shelly_id, h.channel));
-        *available.entry(meter).or_default().entry(h.hour.hour).or_default() += h.hour.wh;
-    }
-    let nothing = Hours::new();
-    let places: BTreeSet<Option<String>> =
-        list.iter().map(|(k, _)| k.meter.as_ref().map(|m| m.0.clone())).collect();
-    for place in places {
-        let mut parts: Vec<&mut Hours> = list
-            .iter_mut()
-            .filter(|(k, _)| k.meter.as_ref().map(|m| &m.0) == place.as_ref())
-            .map(|(_, h)| h)
-            .collect();
-        known::cap(&mut parts, available.get(&place).unwrap_or(&nothing));
-    }
-    let prices = usage::hour_prices(&s.db, user, from, to).await?;
-    Ok(list
-        .into_iter()
-        .map(|(k, hours)| {
-            let costs = hours.into_iter().map(|(hour, wh)| {
-                let (cost, cost_base) = usage::price_wh(wh, prices.get(&hour));
-                HourCost { hour, wh, estimated: true, cost, cost_base }
-            });
-            (k, costs.collect())
-        })
-        .collect())
+#[derive(Serialize, ToSchema)]
+pub struct DevicesUsage {
+    #[serde(flatten)]
+    period: PeriodInfo,
+    /// From most to least usage.
+    devices: Vec<DeviceUsage>,
+    rest: Total,
+    /// Every bar in the period.
+    slots: BTreeSet<String>,
 }
 
-/// Share of the home's usage known to belong to some appliance, since there are fast readings.
-pub async fn identified(s: &AppState, user: &User, now: DateTime<Utc>) -> AppResult<Option<Value>> {
-    let first: Option<DateTime<Utc>> = sqlx::query_scalar(
-        "SELECT min(f.taken_at) FROM power_fine f JOIN devices d ON d.id = f.device_id WHERE d.user_id = $1",
-    )
-    .bind(user.id)
-    .fetch_one(&s.db)
-    .await?;
-    let Some(from) = first.map(known::hour) else { return Ok(None) };
-    let total = Total::of(&energy::hours(&s.db, user.id, from, now).await?).kwh;
-    let measured = energy::device_hours(&s.db, user.id, from, now).await?;
-    let detected = estimates(s, user.id, (from, now), &measured).await?;
-    // From a clamp with several appliances, only what is recognized inside it counts.
-    let groups: BTreeSet<(String, i16)> = energy::devices(&s.db, user.id)
-        .await?
-        .into_iter()
-        .filter(|d| d.appliances.len() > 1)
-        .map(|d| (d.shelly_id, d.channel))
-        .collect();
-    let single = measured.iter().filter(|h| !groups.contains(&(h.shelly_id.clone(), h.channel)));
-    let wh = single.map(|h| h.hour.wh).sum::<f64>()
-        + detected.iter().flat_map(|(_, hours)| hours).map(|h| h.wh).sum::<f64>();
-    Ok((total > 0.0).then(|| json!({ "from": from, "kwh": (wh / 1000.0).min(total), "total_kwh": total })))
+#[derive(Serialize, ToSchema)]
+pub struct DeviceUsage {
+    id: String,
+    name: String,
+    #[schema(value_type = Vec<Appliance>)]
+    appliances: Vec<String>,
+    active: bool,
+    /// Only if it started measuring once the period had begun.
+    since: Option<DateTime<Utc>>,
+    /// Times it was used. Only in those recognized by the assistant: their usage is an estimate.
+    /// Zero: always running.
+    uses: Option<usize>,
+    /// Appliances recognized inside this clamp. They are already in its total.
+    parts: Vec<Part>,
+    power: Option<Power>,
+    total: Total,
+    /// Usage of each bar. Those without any are missing.
+    series: BTreeMap<String, Total>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[schema(as = DevicePart)]
+pub struct Part {
+    #[schema(value_type = Appliance)]
+    kind: String,
+    uses: usize,
+    total: Total,
 }
 
 /// Usage of each clamp excluded from the total, each recognized appliance and the rest of the home.
+#[utoipa::path(
+    get,
+    path = "/energy/devices",
+    operation_id = "get_energy_devices",
+    tag = "Energy",
+    params(HistoryQuery),
+    responses((status = 200, body = DevicesUsage)),
+)]
 pub async fn devices(
     user: User,
     State(s): State<AppState>,
     Query(q): Query<HistoryQuery>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<DevicesUsage>> {
     let zone = user.zone();
     let p = Period::new(&q, zone)?;
     let (from, to) = p.bounds(zone);
@@ -268,7 +303,7 @@ pub async fn devices(
         }
     };
     let hours = energy::device_hours(&s.db, user.id, from, to).await?;
-    let estimates = estimates(&s, user.id, (from, to), &hours).await?;
+    let estimates = estimates(&s.db, user.id, (from, to), &hours).await?;
     let mut measured = Total::default();
     let mut list = Vec::new();
     for (k, hours) in estimates.iter().filter(|(k, h)| k.meter.is_none() && !h.is_empty()) {
@@ -276,16 +311,23 @@ pub async fn devices(
         let mut series: BTreeMap<String, Total> = BTreeMap::new();
         hours.iter().for_each(|h| series.entry(p.bucket(h.hour, zone)).or_default().add(h));
         measured = Total::sum([&measured, &total]);
-        let value = json!({
-            "id": k.id(), "name": assistant::name(&k.kind), "appliances": [], "active": true,
-            "since": null, "power": null, "uses": k.uses, "parts": [], "total": total, "series": series,
+        list.push(DeviceUsage {
+            id: k.id(),
+            name: assistant::name(&k.kind).into(),
+            appliances: Vec::new(),
+            active: true,
+            since: None,
+            uses: Some(k.uses),
+            parts: Vec::new(),
+            power: None,
+            total,
+            series,
         });
-        list.push((total.kwh, value));
     }
     for d in energy::devices(&s.db, user.id).await? {
         let mut of_device = Total::default();
         let mut series: BTreeMap<String, Total> = BTreeMap::new();
-        for h in hours.iter().filter(|h| h.shelly_id == d.shelly_id && h.channel == d.channel) {
+        for h in hours.iter().filter(|h| h.external_id == d.external_id && h.channel == d.channel) {
             of_device.add(&h.hour);
             series.entry(p.bucket(h.hour.hour, zone)).or_default().add(&h.hour);
         }
@@ -294,70 +336,110 @@ pub async fn devices(
             continue;
         }
         measured = Total::sum([&measured, &of_device]);
-        let id = format!("{}:{}", d.shelly_id, d.channel);
+        let id = format!("{}:{}", d.external_id, d.channel);
         // They are already inside this clamp: shown, but not added.
-        let parts: Vec<Value> = estimates
+        let parts = estimates
             .iter()
             .filter(|(k, h)| !h.is_empty() && k.meter.as_ref().is_some_and(|m| m.0 == id))
-            .map(|(k, h)| json!({ "kind": k.kind, "uses": k.uses, "total": Total::of(h) }))
+            .map(|(k, h)| Part { kind: k.kind.clone(), uses: k.uses, total: Total::of(h) })
             .collect();
-        let value = json!({
-            "id": id,
-            // Only in those recognized by the assistant.
-            "uses": null,
-            "parts": parts,
-            "name": d.name,
-            "appliances": d.appliances,
-            "active": d.active,
-            // Only if it started measuring once the period had begun.
-            "since": d.since.filter(|t| *t > from),
-            "power": d.power_at.zip(d.power_w).map(|(at, w)| json!({ "at": at, "watts": w })),
-            "total": of_device,
-            "series": series,
+        list.push(DeviceUsage {
+            id,
+            name: d.name,
+            appliances: d.appliances,
+            active: d.active,
+            since: d.since.filter(|t| *t > from),
+            uses: None,
+            parts,
+            power: d.power_at.zip(d.power_w).map(|(at, watts)| Power { at, watts }),
+            total: of_device,
+            series,
         });
-        list.push((of_device.kwh, value));
     }
-    list.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let mut out = json!({
-        "devices": list.into_iter().map(|(_, v)| v).collect::<Vec<_>>(),
-        "rest": total.minus(&measured),
-        "total": total,
-        "slots": slots,
-    });
-    p.describe(&s, &user, &mut out).await?;
-    Ok(Json(out))
+    list.sort_by(|a, b| b.total.kwh.total_cmp(&a.total.kwh));
+    let rest = total.minus(&measured);
+    Ok(Json(DevicesUsage { period: p.info(&s, &user, total).await?, devices: list, rest, slots }))
+}
+
+#[derive(Serialize, ToSchema)]
+#[schema(as = Standby)]
+pub struct StandbyCost {
+    #[serde(flatten)]
+    power: standby::Standby,
+    kwh_year: Option<f64>,
+    year: Option<YearCost>,
+    /// Days with enough readings it takes to calculate it.
+    days_needed: usize,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct YearCost {
+    /// With taxes.
+    cost: f64,
+    cost_base: f64,
 }
 
 /// Standby power, with its cost at the recent average price.
-pub async fn standby(user: User, State(s): State<AppState>) -> AppResult<Json<Value>> {
+#[utoipa::path(
+    get,
+    path = "/energy/standby",
+    operation_id = "get_standby",
+    tag = "Energy",
+    responses((status = 200, body = StandbyCost)),
+)]
+pub async fn standby(user: User, State(s): State<AppState>) -> AppResult<Json<StandbyCost>> {
     let zone = user.zone();
     let now = Utc::now();
     let data = standby::of(&s.db, user.id, zone, now).await?;
-    let price = standby::mean_price(&s.db, zone, now).await?;
+    let price = standby::mean_price(&s.db, user.id, zone, now).await?;
     let year = data.watts.zip(price).map(|(w, p)| {
         let base = f64::try_from(p).unwrap_or_default() * standby::kwh_year(w);
-        json!({ "cost": base * f64::try_from(user.factor()).unwrap_or(1.0), "cost_base": base })
+        YearCost { cost: base * f64::try_from(user.factor()).unwrap_or(1.0), cost_base: base }
     });
-    let mut out = json!(data);
-    out["kwh_year"] = json!(data.watts.map(standby::kwh_year));
-    out["year"] = json!(year);
-    out["days_needed"] = json!(standby::TYPICAL_DAYS);
-    Ok(Json(out))
+    Ok(Json(StandbyCost {
+        kwh_year: data.watts.map(standby::kwh_year),
+        year,
+        days_needed: standby::TYPICAL_DAYS,
+        power: data,
+    }))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, IntoParams)]
 pub struct UsageQuery {
     range: Range,
     /// End of the period. Without it, now.
     to: Option<DateTime<Utc>>,
 }
 
+#[derive(Serialize, ToSchema)]
+pub struct UsageTimeline {
+    range: Range,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+    first: Option<DateTime<Utc>>,
+    timezone: &'static str,
+    /// Hours grouped by each mark. With no value, the stretches are exact.
+    step_hours: Option<u32>,
+    /// Power from which it counts as in use.
+    min_watts: f64,
+    ticks: Vec<DateTime<Utc>>,
+    devices: Vec<usage::DeviceUsage>,
+}
+
 /// When each excluded clamp was used, for the timeline.
+#[utoipa::path(
+    get,
+    path = "/energy/usage",
+    operation_id = "get_usage",
+    tag = "Energy",
+    params(UsageQuery),
+    responses((status = 200, body = UsageTimeline)),
+)]
 pub async fn usage(
     user: User,
     State(s): State<AppState>,
     Query(q): Query<UsageQuery>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<UsageTimeline>> {
     let zone = user.zone();
     let now = Utc::now();
     let to = q.to.unwrap_or(now).min(now);
@@ -371,16 +453,16 @@ pub async fn usage(
     }
     // An hour's band depends on the prices of its whole day.
     let days = (day_bounds(zone.today(from), zone.tz).0, day_bounds(zone.today(to), zone.tz).1);
-    let prices = s.prices.between(zone, days.0, days.1).await?;
-    Ok(Json(json!({
-        "range": q.range,
-        "from": from,
-        "to": to,
-        "first": energy::first_hour(&s.db, user.id).await?,
-        "timezone": zone.tz.name(),
-        "step_hours": q.range.step_hours(),
-        "min_watts": usage::MIN_WATTS,
-        "ticks": q.range.ticks(from, to, zone),
-        "devices": usage::of(&s.db, &prices, user.id, zone, q.range, from, to).await?,
-    })))
+    let prices = tariff::prices(&s.db, &s.prices, &user, days.0, days.1, now).await?;
+    Ok(Json(UsageTimeline {
+        range: q.range,
+        from,
+        to,
+        first: energy::first_hour(&s.db, user.id).await?,
+        timezone: zone.tz.name(),
+        step_hours: q.range.step_hours(),
+        min_watts: usage::MIN_WATTS,
+        ticks: q.range.ticks(from, to, zone),
+        devices: usage::of(&s.db, &prices, user.id, zone, q.range, from, to).await?,
+    }))
 }

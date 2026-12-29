@@ -4,6 +4,18 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [se
 
 ## [Unreleased]
 
+### Added
+
+- Tariffs with a fixed price or with three periods, besides the PVPC. They are chosen in Ajustes, with the day they start. Shelly, the price notices and the bot use the price of each account's tariff, and the simulated bill has its lines.
+
+### Changed
+
+- Regulated prices are stored in the database: a new year's prices can be added without updating Wattmarea. Bills don't change.
+
+### Fixed
+
+- An invalid request to the API always answers with an error in Spanish, instead of a technical text in English.
+
 ## [0.4.1] - 2026-12-28
 
 ### Fixed

@@ -1,4 +1,5 @@
 import { type Me, type Shelly, api, fmt } from "./api";
+import { EnergyTariff } from "./EnergyTariff";
 import { Assistant } from "./Assistant";
 import { Meters } from "./Meters";
 import { Recipients } from "./Recipients";
@@ -12,7 +13,7 @@ function Tariff({ me, reload }: { me: Me; reload: () => void }) {
     <section className="panel">
       <h2>Zona e impuestos</h2>
       <p className="muted">
-        El PVPC se publica sin impuestos. Pon los porcentajes de tu última factura: se usan en la web, en los avisos y
+        Los precios se guardan sin impuestos. Pon los porcentajes de tu última factura: se usan en la web, en los avisos y
         en Shelly.
       </p>
       <Form
@@ -123,6 +124,7 @@ export function Settings({ me, reloadMe, logout }: { me: Me; reloadMe: () => voi
       ) : (
         <section className="panel">{error ?? "Cargando Shelly…"}</section>
       )}
+      <EnergyTariff />
       <Tariff me={me} reload={reloadMe} />
       <section className="panel">
         <h2>Tu cuenta</h2>

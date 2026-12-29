@@ -75,9 +75,14 @@ secrets() {
 }
 
 web() {
-  if [[ ! -d web/node_modules || web/package-lock.json -nt web/node_modules/.package-lock.json ]]; then
-    npm --prefix web ci || return 1
-  fi
+  local dir
+  for dir in web web/openapi; do
+    if [[ ! -d $dir/node_modules || $dir/package-lock.json -nt $dir/node_modules/.package-lock.json ]]; then
+      npm --prefix "$dir" ci || return 1
+    fi
+  done
+  npm --prefix web/openapi run check ||
+    { echo "Update the types: npm --prefix web/openapi run generate"; return 1; }
   # Types only: leaves web/dist alone, as ./start.sh may be serving it.
   (cd web && npx --no-install tsc --noEmit)
 }

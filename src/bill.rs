@@ -1,6 +1,6 @@
-//! Simulation of the PVPC bill (2.0TD tariff), with the same lines and rounding.
+//! Simulation of the bill (2.0TD access tariff). On the PVPC, with the same lines and rounding as the real one.
 //!
-//! The hourly PVPC already includes the energy tolls and charges: here they are only split out to show them.
+//! Energy prices already include the tolls and charges: on the PVPC they are only split out to show them.
 
 use std::collections::BTreeMap;
 
@@ -8,16 +8,21 @@ use chrono::{DateTime, Datelike, Days, DurationRound, Months, NaiveDate, TimeDel
 use rust_decimal::{Decimal, RoundingStrategy::MidpointAwayFromZero};
 use serde::Serialize;
 use sqlx::PgPool;
+use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::{
+    account::zone_of,
+    api::openapi::LineKind,
     energy::Total,
     prices::{Zone, day_bounds},
+    tariff::{self, Kind, Tariff},
 };
 
-/// Regulated prices before taxes, from the day they apply.
+/// Regulated prices before taxes, from the day they apply. They are in `regulated_prices`.
+#[derive(Debug, Clone, sqlx::FromRow)]
 struct Reference {
-    from: NaiveDate,
+    valid_from: NaiveDate,
     /// Tolls and charges for contracted power, €/kW per year.
     peak_kw_year: Decimal,
     valley_kw_year: Decimal,
@@ -38,35 +43,8 @@ const fn date(y: i32, m: u32, d: u32) -> NaiveDate {
     NaiveDate::from_ymd_opt(y, m, d).unwrap()
 }
 
-/// For a new year, add an entry at the end with the values from the BOE (official gazette):
-/// tolls (CNMC resolution), charges and social discount (ministry orders).
-const REFERENCES: &[Reference] = &[
-    // BOE-A-2025-26348 and Orden TED/1524/2025.
-    Reference {
-        from: date(2026, 1, 1),
-        peak_kw_year: num(27_704413, 6),
-        valley_kw_year: num(725423, 6),
-        margin_kw_year: num(3_113, 3),
-        social_day: num(19121, 6),
-        meter_day: num(2663, 5),
-    },
-    // New social discount: Orden TED/634/2026.
-    Reference {
-        from: date(2026, 7, 1),
-        peak_kw_year: num(27_704413, 6),
-        valley_kw_year: num(725423, 6),
-        margin_kw_year: num(3_113, 3),
-        social_day: num(24688, 6),
-        meter_day: num(2663, 5),
-    },
-];
-
-/// The one in force that day. Before the first, the first; after the last, the last.
-fn reference(day: NaiveDate) -> &'static Reference {
-    REFERENCES.iter().rev().find(|r| r.from <= day).unwrap_or(&REFERENCES[0])
-}
-
-#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, Serialize, sqlx::FromRow, ToSchema)]
+#[schema(as = BillTerms)]
 pub struct Terms {
     pub valid_from: NaiveDate,
     pub power_peak_kw: Decimal,
@@ -79,7 +57,8 @@ pub struct Terms {
 }
 
 /// Prices for one day, already resolved.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+#[schema(as = BillRates)]
 pub struct Rates {
     pub power_peak_kw: Decimal,
     pub power_valley_kw: Decimal,
@@ -91,8 +70,7 @@ pub struct Rates {
 }
 
 impl Terms {
-    fn rates(&self, day: NaiveDate) -> Rates {
-        let r = reference(day);
+    fn rates(&self, r: &Reference) -> Rates {
         Rates {
             power_peak_kw: self.power_peak_kw,
             power_valley_kw: self.power_valley_kw,
@@ -110,20 +88,6 @@ impl Terms {
     }
 }
 
-/// Reference prices for a day, to show them next to the manual ones.
-pub fn reference_rates(day: NaiveDate) -> Rates {
-    let r = reference(day);
-    Rates {
-        power_peak_kw: Decimal::ZERO,
-        power_valley_kw: Decimal::ZERO,
-        peak_kw_year: r.peak_kw_year,
-        valley_kw_year: r.valley_kw_year,
-        margin_kw_year: r.margin_kw_year,
-        social_day: r.social_day,
-        meter_day: r.meter_day,
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Taxes {
     pub electricity_pct: Decimal,
@@ -137,6 +101,15 @@ pub struct Contract {
     taxes: Vec<(NaiveDate, Taxes)>,
     current: Taxes,
     cuts: Vec<NaiveDate>,
+    /// From oldest to newest, never empty.
+    references: Vec<Reference>,
+    /// From oldest to newest, with their first day. Before the first, the PVPC.
+    tariffs: Vec<(NaiveDate, Tariff)>,
+}
+
+/// What makes two tariffs charge the same. Without one, it is the PVPC.
+fn charges(t: Option<&Tariff>) -> (Kind, [Option<Decimal>; 4]) {
+    t.map_or((Kind::Pvpc, [None; 4]), |t| (t.kind, [t.price_kwh, t.peak_kwh, t.flat_kwh, t.valley_kwh]))
 }
 
 impl Contract {
@@ -151,8 +124,8 @@ impl Contract {
         .bind(user)
         .fetch_all(db)
         .await?;
-        let current: (Decimal, Decimal) =
-            sqlx::query_as("SELECT electricity_tax_pct, vat_pct FROM users WHERE id = $1")
+        let current: (Decimal, Decimal, String) =
+            sqlx::query_as("SELECT electricity_tax_pct, vat_pct, zone FROM users WHERE id = $1")
                 .bind(user)
                 .fetch_one(db)
                 .await?;
@@ -160,12 +133,25 @@ impl Contract {
             .bind(user)
             .fetch_all(db)
             .await?;
+        let references: Vec<Reference> = sqlx::query_as(
+            "SELECT valid_from, peak_kw_year, valley_kw_year, margin_kw_year, social_day, meter_day
+             FROM regulated_prices
+             WHERE country = (SELECT split_part(zone, '-', 1) FROM users WHERE id = $1) ORDER BY valid_from",
+        )
+        .bind(user)
+        .fetch_all(db)
+        .await?;
+        anyhow::ensure!(!references.is_empty(), "there are no regulated prices for the account's country");
+        let zone = zone_of(&current.2);
+        let tariffs = tariff::list(db, user).await?.into_iter().rev();
         let of = |electricity_pct, vat_pct| Taxes { electricity_pct, vat_pct };
         Ok(Self {
             terms,
             taxes: taxes.into_iter().map(|(d, e, v)| (d, of(e, v))).collect(),
             current: of(current.0, current.1),
             cuts,
+            references,
+            tariffs: tariffs.map(|t| (zone.today(t.starts_at), t)).collect(),
         })
     }
 
@@ -186,13 +172,66 @@ impl Contract {
         self.terms.iter().rev().find(|t| t.valid_from <= day).or(self.terms.first())
     }
 
+    /// The one in force that day. Before the first, the first; after the last, the last.
+    fn reference(&self, day: NaiveDate) -> &Reference {
+        self.references.iter().rev().find(|r| r.valid_from <= day).unwrap_or(&self.references[0])
+    }
+
+    fn tariff(&self, day: NaiveDate) -> Option<&Tariff> {
+        self.tariffs.iter().rev().find(|(d, _)| *d <= day).map(|(_, t)| t)
+    }
+
+    pub fn kind(&self, day: NaiveDate) -> Kind {
+        charges(self.tariff(day)).0
+    }
+
+    /// The tariffs of a period in order, each with the moment it starts to count. Never empty.
+    fn stretches(&self, from: NaiveDate, to: NaiveDate) -> Vec<(DateTime<Utc>, Option<&Tariff>)> {
+        let mut out = vec![(DateTime::<Utc>::MIN_UTC, self.tariff(from))];
+        for (_, t) in self.tariffs.iter().filter(|(d, _)| *d > from && *d <= to) {
+            if charges(out[out.len() - 1].1) != charges(Some(t)) {
+                out.push((t.starts_at, Some(t)));
+            }
+        }
+        out
+    }
+
+    /// The market contract's own price for power isn't known, and the regulated one is used.
+    fn guesses_power(&self, day: NaiveDate) -> bool {
+        self.kind(day) != Kind::Pvpc
+            && self.terms(day).is_some_and(|t| t.peak_kw_year.is_none() || t.valley_kw_year.is_none())
+    }
+
+    /// Reference prices for a day, to show them next to the manual ones.
+    pub fn reference_rates(&self, day: NaiveDate) -> Rates {
+        let r = self.reference(day);
+        Rates {
+            power_peak_kw: Decimal::ZERO,
+            power_valley_kw: Decimal::ZERO,
+            peak_kw_year: r.peak_kw_year,
+            valley_kw_year: r.valley_kw_year,
+            margin_kw_year: r.margin_kw_year,
+            social_day: r.social_day,
+            meter_day: r.meter_day,
+        }
+    }
+
+    fn rates(&self, day: NaiveDate) -> Option<Rates> {
+        let mut rates = self.terms(day)?.rates(self.reference(day));
+        // The retail margin belongs to the PVPC. Other contracts have it inside their prices.
+        if self.kind(day) != Kind::Pvpc {
+            rates.margin_kw_year = Decimal::ZERO;
+        }
+        Some(rates)
+    }
+
     fn taxes(&self, day: NaiveDate) -> Taxes {
         self.taxes.iter().rev().find(|(d, _)| *d <= day).map_or(self.current, |(_, t)| *t)
     }
 
     /// What is paid that day even if nothing is used, with taxes.
     pub fn fixed_day(&self, day: NaiveDate) -> Option<Decimal> {
-        let r = self.terms(day)?.rates(day);
+        let r = self.rates(day)?;
         let t = self.taxes(day);
         let year = days_in_year(day.year());
         let power = r.power_peak_kw * (r.peak_kw_year + r.margin_kw_year) / year
@@ -210,8 +249,8 @@ impl Contract {
 
     /// There are days after the last year with reference prices, and those are used.
     pub fn outdated(&self, to: NaiveDate) -> bool {
-        let last = REFERENCES[REFERENCES.len() - 1].from.year();
-        to.year() > last && self.terms(to).is_some_and(Terms::uses_reference)
+        self.references.last().is_some_and(|r| to.year() > r.valid_from.year())
+            && self.terms(to).is_some_and(Terms::uses_reference)
     }
 
     /// First and last day of the bill that contains `day`.
@@ -270,8 +309,14 @@ pub struct Slot {
 }
 
 /// One line of the breakdown: quantity × price (× days).
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// What a line of the bill can be. Without the PVPC, energy has its own lines.
+pub const LINE_KINDS: &[&str] =
+    &["peak", "flat", "valley", "margin", "market", "fixed", "peak_price", "flat_price", "valley_price"];
+
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+#[schema(as = BillLine)]
 pub struct Line {
+    #[schema(value_type = LineKind)]
     pub kind: &'static str,
     pub quantity: Option<Decimal>,
     pub price: Option<Decimal>,
@@ -279,14 +324,16 @@ pub struct Line {
     pub amount: Decimal,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[schema(as = BillTax)]
 pub struct Tax {
     pub pct: Decimal,
     pub base: Decimal,
     pub amount: Decimal,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[schema(as = BillTotals)]
 pub struct Bill {
     pub from: NaiveDate,
     pub to: NaiveDate,
@@ -298,6 +345,8 @@ pub struct Bill {
     pub kwh_without_price: Decimal,
     /// Usage whose tolls can't be split out: they are inside the energy cost.
     pub kwh_without_toll: Decimal,
+    /// Some day isn't on the PVPC and its price for power is missing: the regulated one is used.
+    pub guessed_power: bool,
     pub power: Decimal,
     pub power_lines: Vec<Line>,
     pub energy: Decimal,
@@ -313,7 +362,8 @@ pub struct Bill {
 
 /// 2.0TD period according to its tolls and charges, in €/MWh. Red Eléctrica already accounts for
 /// holidays and zones, so no calendar is needed. In 2026 they are 97.55, 29.27 and 3.29.
-fn toll_period(toll: Decimal) -> usize {
+/// `tariff_hour_price`, in the database, has the same limits.
+pub fn toll_period(toll: Decimal) -> usize {
     if toll >= num(60, 0) {
         0
     } else if toll >= num(12, 0) {
@@ -326,9 +376,9 @@ fn toll_period(toll: Decimal) -> usize {
 /// `None` if there is no contract data.
 pub fn bill(c: &Contract, from: NaiveDate, to: NaiveDate, slots: &[Slot]) -> Option<Bill> {
     // Runs of days with the same prices: a change halfway through the period goes on another line.
-    let mut runs: Vec<(Rates, i32, i64)> = Vec::new();
+    let mut runs: Vec<((Rates, bool), i32, i64)> = Vec::new();
     for day in from.iter_days().take_while(|d| *d <= to) {
-        let rates = c.terms(day)?.rates(day);
+        let rates = (c.rates(day)?, c.kind(day) == Kind::Pvpc);
         match runs.last_mut() {
             Some((r, year, n)) if *r == rates && *year == day.year() => *n += 1,
             _ => runs.push((rates, day.year(), 1)),
@@ -345,13 +395,14 @@ pub fn bill(c: &Contract, from: NaiveDate, to: NaiveDate, slots: &[Slot]) -> Opt
 
     let mut power_lines = Vec::new();
     let (mut social, mut meter) = (Decimal::ZERO, Decimal::ZERO);
-    for (r, year, days) in &runs {
+    for ((r, pvpc), year, days) in &runs {
         let share = Decimal::from(*days) / days_in_year(*year);
-        for (kind, kw, price) in [
+        let lines = [
             ("peak", r.power_peak_kw, r.peak_kw_year),
             ("valley", r.power_valley_kw, r.valley_kw_year),
             ("margin", r.power_peak_kw, r.margin_kw_year),
-        ] {
+        ];
+        for (kind, kw, price) in lines.into_iter().filter(|(kind, ..)| *pvpc || *kind != "margin") {
             power_lines.push(Line {
                 kind,
                 quantity: Some(kw),
@@ -365,8 +416,15 @@ pub fn bill(c: &Contract, from: NaiveDate, to: NaiveDate, slots: &[Slot]) -> Opt
     }
     let power: Decimal = power_lines.iter().map(|l| l.amount).sum();
 
-    let mut tolls = [(Decimal::ZERO, Decimal::ZERO); 3];
-    let (mut market, mut kwh, mut estimated) = (Decimal::ZERO, Decimal::ZERO, Decimal::ZERO);
+    // Each tariff has its own lines. `periods`: usage and its tolls, in peak, mid-peak and off-peak.
+    #[derive(Default)]
+    struct Energy {
+        periods: [(Decimal, Decimal); 3],
+        market: Decimal,
+    }
+    let stretches = c.stretches(from, to);
+    let mut sums: Vec<Energy> = stretches.iter().map(|_| Energy::default()).collect();
+    let (mut kwh, mut estimated) = (Decimal::ZERO, Decimal::ZERO);
     let (mut no_price, mut no_toll) = (Decimal::ZERO, Decimal::ZERO);
     for s in slots {
         kwh += s.kwh;
@@ -377,33 +435,58 @@ pub fn bill(c: &Contract, from: NaiveDate, to: NaiveDate, slots: &[Slot]) -> Opt
             no_price += s.kwh;
             continue;
         };
-        if let Some(toll) = s.toll {
-            let t = &mut tolls[toll_period(toll)];
+        let i = stretches.iter().rposition(|(start, _)| *start <= s.hour).unwrap_or(0);
+        let kind = charges(stretches[i].1).0;
+        let toll = s.toll.unwrap_or_default();
+        // With a fixed price the period doesn't matter: everything goes in the first one.
+        let period = if kind == Kind::Fixed { Some(0) } else { s.toll.map(toll_period) };
+        if let Some(period) = period {
+            let t = &mut sums[i].periods[period];
             t.0 += s.kwh;
             t.1 += s.kwh * toll / Decimal::ONE_THOUSAND;
         } else {
             no_toll += s.kwh;
         }
-        market += s.kwh * (price - s.toll.unwrap_or_default()) / Decimal::ONE_THOUSAND;
+        sums[i].market += s.kwh * (price - toll) / Decimal::ONE_THOUSAND;
     }
-    let mut energy_lines: Vec<Line> = ["peak", "flat", "valley"]
-        .into_iter()
-        .zip(tolls)
-        .map(|(kind, (kwh, amount))| Line {
+    let mut energy_lines: Vec<Line> = Vec::new();
+    for ((_, tariff), sum) in stretches.iter().zip(sums) {
+        let (kind, [fixed, peak, flat, valley]) = charges(*tariff);
+        let own = |kind, kwh: Decimal, price: Option<Decimal>| Line {
             kind,
             quantity: Some(kwh.round_dp(3)),
-            price: (!kwh.is_zero()).then(|| (amount / kwh).round_dp(6)),
+            price,
             days: None,
-            amount: cents(amount),
-        })
-        .collect();
-    energy_lines.push(Line {
-        kind: "market",
-        quantity: None,
-        price: None,
-        days: None,
-        amount: cents(market),
-    });
+            amount: cents(kwh * price.unwrap_or_default()),
+        };
+        let [p, f, v] = sum.periods;
+        match kind {
+            Kind::Fixed => energy_lines.push(own("fixed", p.0, fixed)),
+            Kind::Periods => energy_lines.extend([
+                own("peak_price", p.0, peak),
+                own("flat_price", f.0, flat),
+                own("valley_price", v.0, valley),
+            ]),
+            Kind::Pvpc => {
+                energy_lines.extend([("peak", p), ("flat", f), ("valley", v)].map(
+                    |(kind, (kwh, amount))| Line {
+                        kind,
+                        quantity: Some(kwh.round_dp(3)),
+                        price: (!kwh.is_zero()).then(|| (amount / kwh).round_dp(6)),
+                        days: None,
+                        amount: cents(amount),
+                    },
+                ));
+                energy_lines.push(Line {
+                    kind: "market",
+                    quantity: None,
+                    price: None,
+                    days: None,
+                    amount: cents(sum.market),
+                });
+            }
+        }
+    }
     let energy: Decimal = energy_lines.iter().map(|l| l.amount).sum();
 
     let surplus = Decimal::ZERO;
@@ -420,6 +503,7 @@ pub fn bill(c: &Contract, from: NaiveDate, to: NaiveDate, slots: &[Slot]) -> Opt
         estimated_kwh: estimated.round_dp(3),
         kwh_without_price: no_price.round_dp(3),
         kwh_without_toll: no_toll.round_dp(3),
+        guessed_power: from.iter_days().take_while(|d| *d <= to).any(|d| c.guesses_power(d)),
         power,
         power_lines,
         energy,
@@ -447,7 +531,10 @@ struct HourPrice {
 /// Everything needed to fill in a period.
 struct Known {
     usage: BTreeMap<DateTime<Utc>, Slot>,
+    /// What the account pays.
     prices: BTreeMap<DateTime<Utc>, HourPrice>,
+    /// The PVPC, whatever the tariff: unpublished hours are estimated from it.
+    market: BTreeMap<DateTime<Utc>, HourPrice>,
     /// First hour with usage in the whole account: it may be incomplete.
     first: Option<DateTime<Utc>>,
 }
@@ -480,15 +567,16 @@ impl Known {
         Some(sums.map(|(sum, k)| if k == 0 { total / Decimal::from(n) } else { sum / Decimal::from(k) }))
     }
 
-    /// Price of an unpublished hour: the average energy price at that hour, plus its toll.
-    fn guess(&self, zone: &Zone) -> impl Fn(DateTime<Utc>) -> Option<HourPrice> {
+    /// Price of an unpublished hour. On the PVPC, the average energy price at that hour plus its toll;
+    /// with periods, the one its usual toll belongs to. A fixed price is always known.
+    fn guess(&self, zone: &Zone, c: &Contract) -> impl Fn(DateTime<Utc>) -> Option<HourPrice> {
         let key = |t: DateTime<Utc>| {
             let local = t.with_timezone(&zone.tz);
             (matches!(local.weekday(), Weekday::Sat | Weekday::Sun), local.hour() as usize)
         };
         let mut energy = [(Decimal::ZERO, 0u32); 24];
         let mut tolls: BTreeMap<(bool, usize), Decimal> = BTreeMap::new();
-        for (t, p) in &self.prices {
+        for (t, p) in &self.market {
             let k = key(*t);
             let e = &mut energy[k.1];
             e.0 += p.price - p.toll.unwrap_or_default();
@@ -501,15 +589,27 @@ impl Known {
         }
         move |t| {
             let k = key(t);
-            let (sum, n) = energy[k.1];
             let toll = tolls.get(&k).copied();
+            let (kind, [_, own @ ..]) = charges(c.tariff(zone.today(t)));
+            if kind == Kind::Periods {
+                let price = own[toll_period(toll?)]? * Decimal::ONE_THOUSAND;
+                return Some(HourPrice { price, toll });
+            }
+            let (sum, n) = energy[k.1];
             (n > 0).then(|| HourPrice { price: sum / Decimal::from(n) + toll.unwrap_or_default(), toll })
         }
     }
 
-    fn fill(&self, zone: &Zone, from: DateTime<Utc>, to: DateTime<Utc>, now: DateTime<Utc>) -> Filled {
+    fn fill(
+        &self,
+        zone: &Zone,
+        c: &Contract,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> Filled {
         let usual = self.usual(zone, now);
-        let guess = self.guess(zone);
+        let guess = self.guess(zone, c);
         let last = self.usage.keys().next_back().copied();
         let this_hour = now.duration_trunc(TimeDelta::hours(1)).unwrap_or(now);
         let mut out =
@@ -549,7 +649,8 @@ pub fn prices_from(from: NaiveDate) -> NaiveDate {
     from - Days::new(14)
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, ToSchema)]
+#[schema(as = Bill)]
 pub struct Simulation {
     pub from: NaiveDate,
     pub to: NaiveDate,
@@ -566,6 +667,8 @@ pub struct Simulation {
 }
 
 /// Hour, Wh, whether it is estimated, price and toll.
+/// Hour, the account's price, toll and PVPC.
+type PriceRow = (DateTime<Utc>, Option<Decimal>, Option<Decimal>, Option<Decimal>);
 type UsageRow = (DateTime<Utc>, f64, bool, Option<Decimal>, Option<Decimal>);
 
 /// Simulates the bill that contains `day`. `None` if the contract data is missing.
@@ -581,10 +684,7 @@ pub async fn simulate(
     let (start, end) = (day_bounds(from, zone.tz).0, day_bounds(to, zone.tz).1);
     let rows: Vec<UsageRow> = sqlx::query_as(
         "SELECT e.hour, e.wh, e.estimated, p.price, p.toll FROM energy_hourly e
-         LEFT JOIN LATERAL (
-             SELECT avg(price_mwh) AS price, avg(toll_mwh) AS toll FROM prices
-             WHERE zone = e.zone AND starts_at >= e.hour AND starts_at < e.hour + interval '1 hour'
-         ) p ON true
+         CROSS JOIN LATERAL hour_price(e.user_id, e.zone, e.hour) p
          WHERE e.user_id = $1 AND e.hour >= $2 AND e.hour < $3",
     )
     .bind(user)
@@ -592,10 +692,13 @@ pub async fn simulate(
     .bind(end)
     .fetch_all(db)
     .await?;
-    let prices: Vec<(DateTime<Utc>, Decimal, Option<Decimal>)> = sqlx::query_as(
-        "SELECT date_trunc('hour', starts_at), avg(price_mwh), avg(toll_mwh) FROM prices
-         WHERE zone = $1 AND starts_at >= $2 AND starts_at < $3 GROUP BY 1",
+    let prices: Vec<PriceRow> = sqlx::query_as(
+        "SELECT h.hour, p.price, p.toll, m.price
+         FROM generate_series($3::timestamptz, $4::timestamptz - interval '1 hour', interval '1 hour') h(hour)
+         CROSS JOIN LATERAL hour_price($1, $2, h.hour) p
+         CROSS JOIN LATERAL tariff_hour_price(NULL, $2, h.hour) m",
     )
+    .bind(user)
     .bind(zone.id)
     .bind(day_bounds(prices_from(from), zone.tz).0)
     .bind(end)
@@ -607,10 +710,11 @@ pub async fn simulate(
     };
     let known = Known {
         usage: rows.into_iter().map(slot).collect(),
-        prices: prices.into_iter().map(|(t, price, toll)| (t, HourPrice { price, toll })).collect(),
+        prices: prices.iter().filter_map(|r| Some((r.0, HourPrice { price: r.1?, toll: r.2 }))).collect(),
+        market: prices.iter().filter_map(|r| Some((r.0, HourPrice { price: r.3?, toll: r.2 }))).collect(),
         first: crate::energy::first_hour(db, user).await?,
     };
-    let Filled { past, future, missing_hours, can_estimate } = known.fill(zone, start, end, now);
+    let Filled { past, future, missing_hours, can_estimate } = known.fill(zone, c, start, end, now);
     let today = zone.today(now);
     let closed = to < today;
     let Some(current) = bill(c, from, to.min(today).max(from), &past) else { return Ok(None) };
@@ -657,11 +761,131 @@ mod tests {
     }
     fn contract(terms: Vec<Terms>) -> Contract {
         let current = Taxes { electricity_pct: dec!(5.11269632), vat_pct: dec!(21) };
-        Contract { terms, taxes: Vec::new(), current, cuts: Vec::new() }
+        let reference = |valid_from, social_day| Reference {
+            valid_from,
+            peak_kw_year: dec!(27.704413),
+            valley_kw_year: dec!(0.725423),
+            margin_kw_year: dec!(3.113),
+            social_day,
+            meter_day: dec!(0.02663),
+        };
+        let references =
+            vec![reference(d(2026, 1, 1), dec!(0.019121)), reference(d(2026, 7, 1), dec!(0.024688))];
+        Contract { terms, taxes: Vec::new(), current, cuts: Vec::new(), references, tariffs: Vec::new() }
     }
     fn slot(kwh: Decimal, price: Decimal, toll: Decimal) -> Slot {
         let hour = Utc.with_ymd_and_hms(2026, 10, 5, 10, 0, 0).unwrap();
         Slot { hour, kwh, price: Some(price), toll: Some(toll), estimated: false }
+    }
+
+    fn tariff(
+        from: NaiveDate,
+        kind: Kind,
+        [price, peak, flat, valley]: [Option<Decimal>; 4],
+    ) -> (NaiveDate, Tariff) {
+        let starts_at = day_bounds(from, chrono_tz::Europe::Madrid).0;
+        let t =
+            Tariff { starts_at, kind, price_kwh: price, peak_kwh: peak, flat_kwh: flat, valley_kwh: valley };
+        (from, t)
+    }
+    fn fixed(from: NaiveDate, price: Decimal) -> (NaiveDate, Tariff) {
+        tariff(from, Kind::Fixed, [Some(price), None, None, None])
+    }
+    fn periods(from: NaiveDate) -> (NaiveDate, Tariff) {
+        tariff(from, Kind::Periods, [None, Some(dec!(0.21)), Some(dec!(0.15)), Some(dec!(0.09))])
+    }
+    fn lines(l: &[Line]) -> Vec<(&str, Decimal)> {
+        l.iter().map(|l| (l.kind, l.amount)).collect()
+    }
+
+    /// 180 kWh on a contract with its own price for power, by hand.
+    #[test]
+    fn other_tariffs_have_their_own_lines() {
+        let mut own = terms(d(2026, 1, 1), dec!(4.6));
+        (own.peak_kw_year, own.valley_kw_year) = (Some(dec!(36.5)), Some(dec!(3.65)));
+        // It only counts on the PVPC.
+        own.margin_kw_year = Some(dec!(5));
+        let mut c = contract(vec![own]);
+        let (from, to) = (d(2026, 10, 1), d(2026, 10, 30));
+
+        c.tariffs = vec![fixed(d(2026, 1, 1), dec!(0.12))];
+        // Without tolls it is the same: a fixed price doesn't need them.
+        let slots = [
+            slot(dec!(110), dec!(120), dec!(97.553)),
+            Slot { toll: None, ..slot(dec!(70), dec!(120), dec!(0)) },
+        ];
+        let b = bill(&c, from, to, &slots).unwrap();
+        // 4.6 kW × 36.5 and 3.65 €/kW per year × 30 ÷ 365 days.
+        assert_eq!(lines(&b.power_lines), [("peak", dec!(13.80)), ("valley", dec!(1.38))]);
+        assert_eq!(lines(&b.energy_lines), [("fixed", dec!(21.60))]);
+        assert_eq!(
+            (b.energy_lines[0].quantity, b.energy_lines[0].price),
+            (Some(dec!(180)), Some(dec!(0.12)))
+        );
+        assert_eq!((b.kwh_without_toll, b.guessed_power), (Decimal::ZERO, false));
+        // 15.18 + 21.60 + 0.74 = 37.52; + 1.92 in electricity tax + 0.80 for the meter = 40.24; + 8.45 VAT.
+        assert_eq!((b.electricity_tax.amount, b.vat.amount, b.total), (dec!(1.92), dec!(8.45), dec!(48.69)));
+        // «Coste completo» uses the same fixed part.
+        let days = c.fixed_day(from).unwrap() * dec!(30);
+        let empty = bill(&c, from, to, &[]).unwrap().total;
+        assert!((empty - days).abs() < dec!(0.03), "{empty} {days}");
+
+        c.tariffs = vec![periods(d(2026, 1, 1))];
+        let slots = [
+            slot(dec!(50), dec!(210), dec!(97.553)),
+            slot(dec!(60), dec!(150), dec!(29.267)),
+            slot(dec!(70), dec!(90), dec!(3.292)),
+        ];
+        let b = bill(&c, from, to, &slots).unwrap();
+        assert_eq!(
+            lines(&b.energy_lines),
+            [("peak_price", dec!(10.50)), ("flat_price", dec!(9.00)), ("valley_price", dec!(6.30))]
+        );
+        // 15.18 + 25.80 + 0.74 = 41.72; + 2.13 + 0.80 = 44.65; + 9.38.
+        assert_eq!(b.total, dec!(54.03));
+
+        // Without its own price for power, the regulated one is used and it is said.
+        c.terms = vec![terms(d(2026, 1, 1), dec!(4.6))];
+        let b = bill(&c, from, to, &slots).unwrap();
+        assert!(b.guessed_power);
+        assert_eq!(lines(&b.power_lines), [("peak", dec!(10.47)), ("valley", dec!(0.27))]);
+        c.tariffs.clear();
+        assert!(!bill(&c, from, to, &slots).unwrap().guessed_power);
+    }
+
+    #[test]
+    fn a_new_tariff_splits_the_bill() {
+        let mut c = contract(vec![terms(d(2026, 1, 1), dec!(4.6))]);
+        // Storing the same price again changes nothing.
+        c.tariffs = vec![
+            fixed(d(2026, 10, 11), dec!(0.1)),
+            fixed(d(2026, 10, 15), dec!(0.1)),
+            fixed(d(2026, 10, 21), dec!(0.2)),
+        ];
+        let at = |day, price| Slot {
+            hour: day_bounds(d(2026, 10, day), chrono_tz::Europe::Madrid).0,
+            ..slot(dec!(10), price, dec!(3))
+        };
+        let slots = [at(10, dec!(103)), at(11, dec!(100)), at(20, dec!(100)), at(21, dec!(200))];
+        let b = bill(&c, d(2026, 10, 1), d(2026, 10, 30), &slots).unwrap();
+        let zero = Decimal::ZERO;
+        assert_eq!(
+            lines(&b.energy_lines),
+            [
+                ("peak", zero),
+                ("flat", zero),
+                ("valley", dec!(0.03)),
+                ("market", dec!(1.00)),
+                ("fixed", dec!(2.00)),
+                ("fixed", dec!(2.00)),
+            ]
+        );
+        let power: Vec<_> = b.power_lines.iter().map(|l| (l.kind, l.days)).collect();
+        let (ten, twenty) = (Some(10), Some(20));
+        assert_eq!(
+            power,
+            [("peak", ten), ("valley", ten), ("margin", ten), ("peak", twenty), ("valley", twenty)]
+        );
     }
 
     /// Made-up usage; 2026 prices.
@@ -756,20 +980,31 @@ mod tests {
             0..8 => dec!(3),
             _ => dec!(29),
         };
-        let prices = hours(from, 72)
+        let prices: BTreeMap<_, _> = hours(from, 72)
             .map(|t| (t, HourPrice { price: dec!(100) + toll(t), toll: Some(toll(t)) }))
             .collect();
-        let known = Known { usage, prices, first: Some(first) };
-        let f = known.fill(zone, from, to, now);
+        let known = Known { usage, market: prices.clone(), prices, first: Some(first) };
+        let mut c = contract(Vec::new());
+        let f = known.fill(zone, &c, from, to, now);
         // The whole first day is missing; the single hour without a row is zero usage.
         assert_eq!((f.missing_hours, f.past.len(), f.future.len()), (24, 24 + 48, 7 * 24 - 73));
         assert!(f.past[..24].iter().all(|s| s.estimated && s.kwh == dec!(0.5)));
         let peak = f.future.iter().find(|s| s.hour == from + TimeDelta::hours(3 * 24 + 11)).unwrap();
         assert_eq!((peak.price, peak.toll), (Some(dec!(197)), Some(dec!(97))));
 
+        // With periods, each hour to come has the price of its own, not an average.
+        c.tariffs = vec![periods(d(2026, 10, 8))];
+        let f = known.fill(zone, &c, from, to, now);
+        let price = |h: i64| f.future.iter().find(|s| s.hour == from + TimeDelta::hours(h)).unwrap().price;
+        let day = 3 * 24;
+        assert_eq!(
+            [price(day + 5), price(day + 9), price(day + 11)],
+            [Some(dec!(90)), Some(dec!(150)), Some(dec!(210))]
+        );
+
         // With less than a day of readings, nothing is made up.
         let few = Known { usage: known.usage.into_iter().take(10).collect(), ..known };
-        let f = few.fill(zone, from, to, now);
+        let f = few.fill(zone, &c, from, to, now);
         assert!(!f.can_estimate && f.future.is_empty() && f.past.len() == 10);
     }
 }

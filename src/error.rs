@@ -1,9 +1,18 @@
 use axum::{
     Json,
-    http::StatusCode,
+    http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use serde_json::json;
+use serde::Serialize;
+use utoipa::ToSchema;
+
+/// Body of every error.
+#[derive(Serialize, ToSchema)]
+#[schema(as = Error)]
+pub struct ErrorBody {
+    /// For the user to read, in Spanish.
+    error: String,
+}
 
 #[derive(Debug)]
 pub enum AppError {
@@ -26,15 +35,38 @@ impl<E: Into<anyhow::Error>> From<E> for AppError {
     }
 }
 
+/// Errors from the framework (malformed body, invalid parameter, wrong method...) come as text in
+/// English. It gives them the format of the others; the technical detail doesn't reach the user.
+pub async fn uniform(res: Response) -> Response {
+    let status = res.status();
+    let json = HeaderValue::from_static("application/json");
+    let ours = res.headers().get(header::CONTENT_TYPE) == Some(&json);
+    if ours || !(status.is_client_error() || status.is_server_error()) {
+        return res;
+    }
+    let msg = match status {
+        StatusCode::METHOD_NOT_ALLOWED => "Esa acción no existe.",
+        StatusCode::PAYLOAD_TOO_LARGE => "Has enviado demasiados datos.",
+        s if s.is_client_error() => "Los datos enviados no son válidos. Revísalos.",
+        _ => INTERNAL,
+    };
+    let (mut parts, _) = res.into_parts();
+    parts.headers.remove(header::CONTENT_LENGTH);
+    parts.headers.remove(header::CONTENT_TYPE);
+    (parts, Json(ErrorBody { error: msg.into() })).into_response()
+}
+
+const INTERNAL: &str = "Error interno. Inténtalo de nuevo.";
+
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let (status, msg) = match self {
             Self::User(s, m) => (s, m),
             Self::Internal(e) => {
                 tracing::error!(error = format!("{e:#}"), "internal error");
-                (StatusCode::INTERNAL_SERVER_ERROR, "Error interno. Inténtalo de nuevo.".into())
+                (StatusCode::INTERNAL_SERVER_ERROR, INTERNAL.into())
             }
         };
-        (status, Json(json!({ "error": msg }))).into_response()
+        (status, Json(ErrorBody { error: msg })).into_response()
     }
 }

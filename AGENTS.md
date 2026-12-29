@@ -44,7 +44,7 @@ Done means: `./check.sh` passes, visual changes have been looked at, and the REA
 | Shelly, notifications, the bill or the assistant, as users see them | Wiki: Connect-Shelly, Notifications, Bill-and-assistant |
 | An error the user can see or fix | Wiki: Troubleshooting |
 | A calculation or its reason | `docs/how-it-works.md`, `docs/appliance-detection.md` |
-| Commands, checks or versions | `docs/development.md` |
+| Commands, checks, versions or how to add regulated prices | `docs/development.md` |
 | Something Wattmarea users will notice | `CHANGELOG.md`, under "Unreleased" |
 | A path in the map, a rule or this workflow | `AGENTS.md` |
 
@@ -67,25 +67,28 @@ Don't run two servers with the same configuration: they clash on Telegram and on
 | Path | Contents |
 |---|---|
 | `src/main.rs`, `lib.rs`, `config.rs` | Startup, `AppState` and environment variables |
-| `src/api/` | HTTP routes in `mod.rs`; one file per area |
+| `src/account.rs`, `meters.rs` | The account with its zone and taxes; what a meter reads, whichever source it comes from |
+| `src/api/` | HTTP routes in `mod.rs`; one file per area. `openapi.rs` generates `docs/openapi.json` from them |
 | `src/jobs.rs` | Periodic jobs: prices, sending to Shelly, readings, notifications and cleanup |
 | `src/prices/` | Zones, day bounds, `PriceProvider` and PVPC |
-| `src/bill.rs` | Simulated bill and regulated prices (`REFERENCES`) |
-| `src/shelly/` | Shelly cloud client |
+| `src/bill.rs` | Simulated bill; regulated prices are in the `regulated_prices` table |
+| `src/tariff.rs` | What each account pays: PVPC, fixed price or periods. The price of an hour comes from `hour_price`, in the database |
+| `src/shelly/` | Shelly cloud client. Each meter's origin and its key are in the `sources` table; `shelly_accounts` is only for sending the price |
 | `src/energy.rs`, `usage.rs`, `standby.rs` | Usage and cost, when each appliance is used, standby power |
-| `src/assistant/` | `detect` finds uses, `classify` names them, `known` allocates them, `fridge` estimates the fridge |
+| `src/assistant/` | `detect` finds uses, `classify` names them, `known` allocates them, `fridge` estimates the fridge, `estimates` gives the usage of each one |
 | `src/notify/`, `src/bot.rs` | Messages, PNG chart, email and Telegram; bot commands |
 | `migrations/` | Schema; applied at startup |
 | `.github/workflows/` | `check` on every push to `main` and pull request, including known vulnerabilities in dependencies; `publish` builds the image for x86 and ARM when a tag is pushed |
 | `.github/pull_request_template.md` | What each pull request tells, with the decision about the README and the Wiki |
 | `tests/app.rs` | Integration, with a real PostgreSQL and simulated services |
-| `web/src/` | React without a chart library; `api.ts` has the types and `ui.tsx` the shared pieces |
+| `web/src/` | React without a chart library; `api.gen.ts` has the response types, generated from `docs/openapi.json` by `web/openapi/`; `api.ts` calls the server and `ui.tsx` has the shared pieces |
 
 ## Rules that are never broken
 
 - **Migrations:** never change a published one, not even a comment: sqlx compares its checksum. Add `migrations/000N_name.sql`.
 - **Money:** prices, taxes and costs in `Decimal`. The history keeps the zone and taxes that applied at the time.
-- **PVPC:** it already includes the energy tolls and charges; don't add them again. Each year's regulated prices go at the end of `REFERENCES`, without changing the earlier ones.
+- **Price of an hour:** always from `hour_price` (SQL), never by reading `prices` in a cost query: that is only the market, not what the account pays.
+- **PVPC:** it already includes the energy tolls and charges; don't add them again. Each year's regulated prices are a new row in `regulated_prices`, in a migration, without changing the earlier ones.
 - **Version:** it is only written in `Cargo.toml` and `release.sh` changes it. Every change that Wattmarea users will notice adds a line under "Unreleased" in `CHANGELOG.md`. Which number goes up is in `docs/development.md`.
 - **Image tags:** `stable` and `estable` are the same image. Don't remove `estable`: existing installations follow it.
 - **Assistant:** if you change how it detects or classifies, raise `VERSION` in `src/assistant/mod.rs`.
@@ -94,7 +97,7 @@ Don't run two servers with the same configuration: they clash on Telegram and on
 - **Secrets:** the Shelly key and address are stored encrypted. They don't appear in responses, errors or logs.
 - **Shelly:** one tariff per minute at most, also after a restart. If it fails or rate-limits, wait longer each time.
 - **SQL:** fixed text with `$1` parameters; never build it from data.
-- **Errors:** `AppError::bad` for what the user reads; internal details go to the log and the web app gets a generic message.
+- **Errors:** `AppError::bad` for what the user reads; internal details go to the log and the web app gets a generic message. The framework's own errors go through `error::uniform`.
 - **Tests:** they don't call real services. Shelly and Telegram are simulated with `wiremock`; price responses are in `tests/fixtures/`.
 - **GitHub Actions:** GitHub runners only, never our own. Actions pinned to a commit and no application keys.
 - **Public repository:** no personal data, real readings or a home's schedule in code, tests, screenshots or commits.

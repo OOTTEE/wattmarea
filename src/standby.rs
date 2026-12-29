@@ -4,6 +4,7 @@ use chrono::{DateTime, Days, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use serde::Serialize;
 use sqlx::PgPool;
+use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::prices::{Zone, day_bounds};
@@ -21,19 +22,22 @@ const RISE_WATTS: f64 = 10.0;
 /// Earlier days needed to know what was normal.
 const RISE_MIN_BASE: usize = 5;
 
-#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow, ToSchema)]
+#[schema(as = StandbyDay)]
 pub struct Floor {
     pub date: NaiveDate,
     pub watts: f64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+#[schema(as = StandbyRise)]
 pub struct Rise {
     pub before: f64,
     pub now: f64,
 }
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Default, Serialize, ToSchema)]
+#[schema(as = StandbyPower)]
 pub struct Standby {
     /// Floor of each finished day with enough readings.
     pub days: Vec<Floor>,
@@ -115,11 +119,19 @@ pub async fn of(db: &PgPool, user: Uuid, zone: &Zone, now: DateTime<Utc>) -> any
 }
 
 /// Average price in €/kWh before taxes over the last 30 days. A constant load pays the simple average.
-pub async fn mean_price(db: &PgPool, zone: &Zone, now: DateTime<Utc>) -> sqlx::Result<Option<Decimal>> {
+pub async fn mean_price(
+    db: &PgPool,
+    user: Uuid,
+    zone: &Zone,
+    now: DateTime<Utc>,
+) -> sqlx::Result<Option<Decimal>> {
     sqlx::query_scalar(
-        "SELECT avg(price_mwh) / 1000 FROM prices
-         WHERE zone = $1 AND starts_at > $2 - interval '30 days' AND starts_at <= $2",
+        "SELECT avg(p.price) / 1000
+         FROM generate_series(date_trunc('hour', $3 - interval '30 days') + interval '1 hour', $3,
+                              interval '1 hour') h(hour)
+         CROSS JOIN LATERAL hour_price($1, $2, h.hour) p",
     )
+    .bind(user)
     .bind(zone.id)
     .bind(now)
     .fetch_one(db)

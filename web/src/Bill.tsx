@@ -3,6 +3,8 @@ import { type BillLine, type BillPage, type BillTotals, api, fmt } from "./api";
 import { shift } from "./Period";
 import { Field, Form, Note, Tabs, useAction, useLoad } from "./ui";
 
+type Names = Partial<Record<BillLine["kind"], string>>;
+
 const MINUTE = 60_000;
 const number = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 6 });
 const pct = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 8 });
@@ -15,13 +17,16 @@ const long = (date: string) =>
     timeZone: "UTC",
   });
 
-const POWER = { peak: "Punta", valley: "Valle", margin: "Margen de comercialización", flat: "", market: "" };
-const ENERGY = {
+const POWER: Names = { peak: "Punta", valley: "Valle", margin: "Margen de comercialización" };
+const ENERGY: Names = {
   peak: "Peajes y cargos, punta",
   flat: "Peajes y cargos, llano",
   valley: "Peajes y cargos, valle",
   market: "Coste de la energía",
-  margin: "",
+  fixed: "Energía a precio fijo",
+  peak_price: "Energía en punta",
+  flat_price: "Energía en llano",
+  valley_price: "Energía en valle",
 };
 
 export function Bill() {
@@ -37,8 +42,8 @@ export function Bill() {
         <section className="panel">
           <h2>Tu factura simulada</h2>
           <p>
-            Indica tu potencia contratada y verás cuánto llevas este mes y cuánto pagarás al cierre, con las mismas
-            líneas que tu factura del PVPC.
+            Indica tu potencia contratada y verás cuánto llevas este mes y cuánto pagarás al cierre
+            {data.tariff === "pvpc" && ", con las mismas líneas que tu factura del PVPC"}.
           </p>
         </section>
       )}
@@ -143,6 +148,12 @@ function Warnings({ data, bill }: { data: BillPage; bill: NonNullable<BillPage["
           los sepas, puedes ponerlos abajo.
         </p>
       )}
+      {bill.now.guessed_power && (
+        <p className="note">
+          ⚠ Falta el precio de la potencia de tu contrato: se usa el oficial. Ponlo abajo, en «Precios», con la fecha en que
+          empezó.
+        </p>
+      )}
       {unpriced > 0 && <p className="note">⚠ Faltan precios para {fmt.kwh(unpriced)} kWh: no están en el importe.</p>}
       {joined > 0 && (
         <p className="muted small">
@@ -154,7 +165,7 @@ function Warnings({ data, bill }: { data: BillPage; bill: NonNullable<BillPage["
 }
 
 function Breakdown({ b }: { b: BillTotals }) {
-  const line = (names: Record<BillLine["kind"], string>, unit: string, each: string) => (l: BillLine, i: number) => (
+  const line = (names: Names, unit: string, each: string) => (l: BillLine, i: number) => (
     <tr key={i} className="sub">
       <td>
         {names[l.kind]}
@@ -217,6 +228,8 @@ const PRICES = [
 function Terms({ data, reload }: { data: BillPage; reload: () => Promise<void> }) {
   const { busy, note, run } = useAction();
   const { terms, reference } = data;
+  const market = data.tariff !== "pvpc";
+  const prices = PRICES.filter(([k]) => !market || k !== "margin_kw_year");
   const optional = (d: FormData, k: string) => (d.get(k) ? Number(d.get(k)) : null);
   return (
     <section className="panel">
@@ -229,6 +242,8 @@ function Terms({ data, reload }: { data: BillPage; reload: () => Promise<void> }
               power_peak_kw: Number(d.get("power_peak_kw")),
               power_valley_kw: Number(d.get("power_valley_kw")),
               ...Object.fromEntries(PRICES.map(([k]) => [k, optional(d, k)])),
+              // Hidden, but the days on the PVPC still need it.
+              ...(market && { margin_kw_year: terms?.margin_kw_year ?? null }),
               valid_from: d.get("valid_from") || data.today,
               last_cut: d.get("last_cut") || null,
             });
@@ -260,14 +275,20 @@ function Terms({ data, reload }: { data: BillPage; reload: () => Promise<void> }
           defaultValue={data.last_cut ?? undefined}
           hint="El día final del «periodo de consumo». Los siguientes cortes se calculan cada mes. Vacío: meses naturales."
         />
-        <details open={PRICES.some(([k]) => terms?.[k] != null)}>
+        <details open={market || PRICES.some(([k]) => terms?.[k] != null)}>
           <summary>Precios: de referencia o propios</summary>
           <p className="muted">
-            Vacío usa el valor oficial, que ves en gris. Todos van sin impuestos. El precio de la energía y sus peajes
-            vienen cada día de Red Eléctrica.
+            Vacío usa el valor oficial, que ves en gris. Todos van sin impuestos.{" "}
+            {market ? (
+              <>
+                El precio de la energía es el de <a href="#/ajustes">tu tarifa</a>.
+              </>
+            ) : (
+              "El precio de la energía y sus peajes vienen cada día de Red Eléctrica."
+            )}
           </p>
           <div className="row">
-            {PRICES.map(([k, label]) => (
+            {prices.map(([k, label]) => (
               <Field
                 key={k}
                 label={label}

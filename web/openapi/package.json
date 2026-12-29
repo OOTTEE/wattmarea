@@ -1,0 +1,13 @@
+{
+  "name": "wattmarea-api-types",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "generate": "openapi-typescript ../../docs/openapi.json --root-types --root-types-no-schema-prefix -o ../src/api.gen.ts",
+    "check": "npm run generate -- --check"
+  },
+  "devDependencies": {
+    "openapi-typescript": "^7.13.0",
+    "typescript": "^5.9.3"
+  }
+}

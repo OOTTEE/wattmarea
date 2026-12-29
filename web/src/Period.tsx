@@ -1,9 +1,9 @@
 import { useState } from "react";
-import type { View, Zoom } from "./api";
+import type { EnergyView, PriceView } from "./api";
 import { Tabs } from "./ui";
 
 /** Adds periods to a YYYY-MM-DD date. For month and year it returns the 1st. */
-export function shift(date: string, view: View | Zoom, n: number) {
+export function shift(date: string, view: EnergyView | PriceView, n: number) {
   const d = new Date(`${date}T12:00:00Z`);
   if (view === "day" || view === "week") d.setUTCDate(d.getUTCDate() + n * (view === "week" ? 7 : 1));
   else {
@@ -14,12 +14,12 @@ export function shift(date: string, view: View | Zoom, n: number) {
   return d.toISOString().slice(0, 10);
 }
 const LENGTH = { day: 10, month: 7, year: 4 };
-const period = (date: string, view: View) => date.slice(0, LENGTH[view]);
+const period = (date: string, view: EnergyView) => date.slice(0, LENGTH[view]);
 
 /** Monday of a date's week. */
 export const monday = (date: string) => shift(date, "day", -((new Date(`${date}T12:00:00Z`).getUTCDay() + 6) % 7));
 
-export function title(date: string, view: View | Zoom) {
+export function title(date: string, view: EnergyView | PriceView) {
   if (view === "week") {
     const from = monday(date);
     return new Intl.DateTimeFormat("es-ES", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }).formatRange(
@@ -27,7 +27,7 @@ export function title(date: string, view: View | Zoom) {
       new Date(`${shift(from, "day", 6)}T12:00:00Z`),
     );
   }
-  const options: Record<View, Intl.DateTimeFormatOptions> = {
+  const options: Record<EnergyView, Intl.DateTimeFormatOptions> = {
     day: { weekday: "long", day: "numeric", month: "long", year: "numeric" },
     month: { month: "long", year: "numeric" },
     year: { year: "numeric" },
@@ -37,7 +37,7 @@ export function title(date: string, view: View | Zoom) {
 
 /** Chosen period. Without a date it is the current one, which the server decides in the account's zone. */
 export function usePeriod() {
-  const [view, setView] = useState<View>("month");
+  const [view, setView] = useState<EnergyView>("month");
   const [date, setDate] = useState<string>();
   return { view, setView, date, setDate, query: `view=${view}${date ? `&date=${date}` : ""}` };
 }

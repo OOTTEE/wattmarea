@@ -8,10 +8,11 @@ use std::{
 
 use anyhow::{Context, bail};
 use rust_decimal::Decimal;
-use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::{sync::Mutex, time::Instant};
 use url::Url;
+
+use crate::meters::Reading;
 
 pub struct ShellyClient {
     http: reqwest::Client,
@@ -20,17 +21,6 @@ pub struct ShellyClient {
     turns: Mutex<HashMap<String, Arc<Mutex<Instant>>>>,
     /// Keys only accepted by the classic route: avoids repeating the rejection on every reading.
     legacy_keys: Mutex<HashSet<String>>,
-}
-
-#[derive(Debug, Default, Clone, PartialEq, Serialize)]
-pub struct Reading {
-    pub channel: i16,
-    pub power_w: f64,
-    /// Accumulated imported energy.
-    pub total_wh: f64,
-    /// Apparent power. Not every model provides it.
-    pub apparent_va: Option<f64>,
-    pub voltage: Option<f64>,
 }
 
 /// Only https and *.shelly.cloud: keeps a user from pointing the server at other networks.

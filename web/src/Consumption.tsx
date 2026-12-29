@@ -1,5 +1,5 @@
 import { useAmounts } from "./Amounts";
-import { type History, type Shelly, type Total, fmt } from "./api";
+import { type EnergyHistory, type Shelly, type Total, fmt } from "./api";
 import { FixedSplit } from "./Bill";
 import { type Bar, BarChart } from "./Chart";
 import { Devices } from "./Devices";
@@ -58,7 +58,7 @@ export function Consumption() {
 }
 
 function HistoryPanel({ taxes, full, period }: { taxes: boolean; full: boolean; period: ReturnType<typeof usePeriod> }) {
-  const { data, error } = useLoad<History>(`/energy/history?${period.query}`, MINUTE);
+  const { data, error } = useLoad<EnergyHistory>(`/energy/history?${period.query}`, MINUTE);
   // When the view or date changes, the previous data stays on screen for a moment.
   const kind = data && ("hours" in data ? "day" : "days" in data ? "month" : "year");
   if (!data || !kind) return <section className="panel">{error ?? "Cargando histórico…"}</section>;

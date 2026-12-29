@@ -499,6 +499,12 @@ h3 {
 .swatch.high {
   background: var(--high);
 }
+.bar.fixed-price {
+  fill: var(--muted);
+}
+.swatch.fixed-price {
+  background: var(--muted);
+}
 .bar.none {
   fill: var(--muted);
 }

@@ -31,9 +31,38 @@ On each change, GitHub also looks for known vulnerabilities in the dependencies,
 
 `./check-shelly.sh` checks a Shelly key without storing it.
 
+## API
+
+[`openapi.json`](openapi.json) describes every route of the API: what it takes, what it returns, whether it needs a session and its errors. It is generated from the code and the server doesn't publish it. The web app's types, in `web/src/api.gen.ts`, come from that file. After changing a route, update both, or `./check.sh` will fail:
+
+```sh
+UPDATE_OPENAPI=1 cargo test --lib openapi
+npm --prefix web/openapi ci        # only the first time
+npm --prefix web/openapi run generate
+```
+
+`web/openapi` only has the generator, which still needs TypeScript 5; the web app uses a later one. The integration tests compare every response with the description.
+
 ## Propose a change
 
 Each change goes in its own branch and enters `main` through a pull request, merged with squash: one change, one commit. The template asks what was checked and whether the README or the Wiki need updating. Agents follow the steps in [AGENTS.md](../AGENTS.md#workflow-for-a-task).
+
+## Regulated prices
+
+They change every year, and sometimes halfway through. When the BOE publishes them, add a migration with a new row; never change the earlier ones, because past bills use them:
+
+```sql
+-- Made-up values: use the ones from the BOE, before taxes.
+INSERT INTO regulated_prices
+    (country, valid_from, peak_kw_year, valley_kw_year, margin_kw_year, social_day, meter_day, source)
+VALUES ('ES', '2030-01-01', 30, 1, 3, 0.02, 0.03, 'BOE-A-...')
+ON CONFLICT (country, valid_from) DO UPDATE SET
+    peak_kw_year = excluded.peak_kw_year, valley_kw_year = excluded.valley_kw_year,
+    margin_kw_year = excluded.margin_kw_year, social_day = excluded.social_day,
+    meter_day = excluded.meter_day, source = excluded.source;
+```
+
+The tolls are in a CNMC resolution; the charges and the social discount, in ministry orders. The same statement works directly on an installation's database, without waiting for a version or restarting. That is why the migration needs `ON CONFLICT`: the row may already be there.
 
 ## Versions
 

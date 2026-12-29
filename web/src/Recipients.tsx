@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { type Channels, type Recipient, api } from "./api";
+import { type Channels, type Invitation, type NewChannel, type Recipient, api } from "./api";
 import { Field, Form, Note, useAction, useLoad } from "./ui";
 
 const KIND = { email: "Mail", telegram: "Telegram" } as const;
@@ -25,6 +25,7 @@ export function Recipients() {
       <p className="muted">
         Cada persona recibe lo que elijas: los precios del día siguiente, cada noche, y el gasto de la casa del día
         anterior, a partir de las 8:00. Con el gasto llega también un aviso si sube el consumo fantasma.
+        Los días en que tu precio es el mismo a todas horas, los precios no se envían.
       </p>
       <ul className="people">
         {data.recipients.map((r) => (
@@ -47,7 +48,7 @@ export function Recipients() {
               })
             }
             invite={() =>
-              run(async () => invited(r.id, (await api<{ url: string | null }>("POST", `/channels/${r.id}/invite`)).url))
+              run(async () => invited(r.id, (await api<Invitation>("POST", `/channels/${r.id}/invite`)).url))
             }
             remove={() => {
               if (!confirm(`¿Quitar a ${r.name}? Para volver a añadirlo hará falta otra invitación.`)) return;
@@ -65,7 +66,7 @@ export function Recipients() {
           onSubmit={(d) =>
             run(async () => {
               try {
-                const res = await api<{ id: string; url?: string | null }>("POST", "/channels", {
+                const res = await api<NewChannel>("POST", "/channels", {
                   kind: chosen,
                   name: d.get("name"),
                   email: d.get("email"),

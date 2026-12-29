@@ -1,35 +1,68 @@
 use axum::{Json, extract::State, http::StatusCode};
 use chrono::Utc;
 use rust_decimal::Decimal;
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
-use super::User;
 use crate::{
     AppState,
+    account::User,
     error::{AppError, AppResult},
     jobs,
     prices::{ZONES, Zone},
 };
 
-pub async fn me(user: User) -> Json<Value> {
-    Json(json!({
-        "email": user.email,
-        "version": crate::VERSION,
-        "zone": user.zone,
-        "electricity_tax_pct": user.electricity_tax_pct,
-        "vat_pct": user.vat_pct,
-        "zones": ZONES.iter().map(|z| json!({ "id": z.id, "name": z.name })).collect::<Vec<_>>(),
-    }))
+#[derive(Serialize, ToSchema)]
+pub struct Me {
+    email: String,
+    /// Server version.
+    version: &'static str,
+    zone: String,
+    electricity_tax_pct: Decimal,
+    vat_pct: Decimal,
+    zones: Vec<ZoneName>,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, ToSchema)]
+pub struct ZoneName {
+    id: &'static str,
+    name: &'static str,
+}
+
+/// The account, its zone and its taxes.
+#[utoipa::path(
+    get,
+    path = "/me",
+    operation_id = "get_me",
+    tag = "Account",
+    responses((status = 200, body = Me)),
+)]
+pub async fn me(user: User) -> Json<Me> {
+    Json(Me {
+        email: user.email,
+        version: crate::VERSION,
+        zone: user.zone,
+        electricity_tax_pct: user.electricity_tax_pct,
+        vat_pct: user.vat_pct,
+        zones: ZONES.iter().map(|z| ZoneName { id: z.id, name: z.name }).collect(),
+    })
+}
+
+#[derive(Deserialize, ToSchema)]
 pub struct Settings {
     zone: String,
     electricity_tax_pct: Decimal,
     vat_pct: Decimal,
 }
 
+/// Changes the zone and the taxes. The old taxes apply until yesterday.
+#[utoipa::path(
+    put,
+    path = "/me",
+    operation_id = "update_me",
+    tag = "Account",
+    responses((status = 204)),
+)]
 pub async fn update(user: User, State(s): State<AppState>, Json(r): Json<Settings>) -> AppResult<StatusCode> {
     if Zone::find(&r.zone).is_none() {
         return Err(AppError::bad("La zona no existe."));

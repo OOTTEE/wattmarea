@@ -1,6 +1,8 @@
 //! Tests against a real PostgreSQL, with Shelly and Telegram simulated.
 //! They need DATABASE_URL; sqlx creates a temporary database per test.
 
+use std::sync::LazyLock;
+
 use axum::{
     Router,
     body::Body,
@@ -14,11 +16,18 @@ use sqlx::PgPool;
 use tower::ServiceExt;
 use uuid::Uuid;
 use wattmarea::{
-    AppState, api, assistant, bot,
+    AppState, api, assistant,
+    bill::{self, Contract},
+    bot,
     config::Config,
-    crypto, energy, jobs, notify,
-    prices::{PricePoint, PriceProvider, PriceService, ZONES, day_bounds, pvpc::Esios},
-    shelly::Reading,
+    crypto, energy, jobs,
+    meters::Reading,
+    notify,
+    prices::{
+        PricePoint, PriceProvider, PriceService, ZONES, Zone, day_bounds, final_kwh,
+        pvpc::{Esios, parse_esios},
+        tax_factor,
+    },
 };
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
@@ -63,6 +72,12 @@ async fn user(db: &PgPool, email: &str) -> Uuid {
         .execute(db)
         .await
         .unwrap();
+    // Without a key: it is only there for the meters that the tests add by hand.
+    sqlx::query("INSERT INTO sources (user_id, kind) VALUES ($1, 'shelly_cloud')")
+        .bind(id)
+        .execute(db)
+        .await
+        .unwrap();
     id
 }
 
@@ -72,7 +87,98 @@ struct Reply {
     body: Value,
 }
 
+static API: LazyLock<Value> = LazyLock::new(api::openapi::describe);
+
+/// What the description says that a route returns.
+fn described((method, uri): &(String, String), status: StatusCode) -> Option<&'static Value> {
+    let path = uri.split('?').next()?;
+    let same = |described: &str| {
+        let (a, b) = (described.split('/'), path.split('/'));
+        a.clone().count() == b.clone().count() && a.zip(b).all(|(a, b)| a == b || a == "{id}")
+    };
+    let paths = API["paths"].as_object()?;
+    // An exact one comes before one with an identifier.
+    let (_, operations) =
+        paths.get_key_value(path).or_else(|| paths.iter().find(|(described, _)| same(described)))?;
+    operations.get(method)?["responses"].get(status.as_str())?.pointer("/content/application~1json/schema")
+}
+
+/// The part of JSON Schema that the description uses. A field that isn't described is also an error.
+fn assert_fits(schema: &Value, v: &Value) -> Result<(), String> {
+    let mut known = Vec::new();
+    fits(schema, v, &mut known)?;
+    match v.as_object().and_then(|o| o.keys().find(|k| !known.contains(&k.as_str()))) {
+        Some(k) if !known.contains(&"*") => Err(format!("{k} isn't described")),
+        _ => Ok(()),
+    }
+}
+
+/// `known`: fields of `v` described so far, as several schemas can describe one object.
+fn fits<'a>(schema: &'a Value, v: &Value, known: &mut Vec<&'a str>) -> Result<(), String> {
+    if let Some(name) = schema["$ref"].as_str() {
+        return fits(described_schema(name), v, known);
+    }
+    for part in schema["allOf"].as_array().into_iter().flatten() {
+        fits(part, v, known)?;
+    }
+    if let Some(options) = schema["oneOf"].as_array() {
+        let mut errors = Vec::new();
+        let fitting = options.iter().find_map(|s| {
+            let mut found = Vec::new();
+            fits(s, v, &mut found).map_err(|e| errors.push(e)).ok().map(|()| found)
+        });
+        known.extend(fitting.ok_or_else(|| errors.join(" / "))?);
+    }
+    if let Some(types) = schema.get("type") {
+        let ok = |t: &Value| match t.as_str().unwrap() {
+            "null" => v.is_null(),
+            "string" => v.is_string(),
+            "boolean" => v.is_boolean(),
+            "integer" => v.is_i64() || v.is_u64(),
+            "number" => v.is_number(),
+            "array" => v.is_array(),
+            "object" => v.is_object(),
+            t => panic!("type {t}"),
+        };
+        if !types.as_array().map_or_else(|| ok(types), |t| t.iter().any(ok)) {
+            return Err(format!("{v} isn't {types}"));
+        }
+    }
+    if schema["enum"].as_array().is_some_and(|e| !e.contains(v)) {
+        return Err(format!("{v} isn't in {}", schema["enum"]));
+    }
+    for (i, item) in v.as_array().into_iter().flatten().enumerate() {
+        let schema = schema["prefixItems"].get(i).unwrap_or(&schema["items"]);
+        assert_fits(schema, item).map_err(|e| format!("[{i}] {e}"))?;
+    }
+    let Some(fields) = v.as_object() else { return Ok(()) };
+    if let Some(name) = schema["required"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|r| !fields.contains_key(r.as_str().unwrap()))
+    {
+        return Err(format!("{name} is missing"));
+    }
+    for (name, schema) in schema["properties"].as_object().into_iter().flatten() {
+        known.push(name);
+        if let Some(v) = fields.get(name) {
+            assert_fits(schema, v).map_err(|e| format!("{name}: {e}"))?;
+        }
+    }
+    if let Some(schema) = schema.get("additionalProperties") {
+        known.push("*");
+        fields.iter().try_for_each(|(k, v)| assert_fits(schema, v).map_err(|e| format!("{k}: {e}")))?;
+    }
+    Ok(())
+}
+
+fn described_schema(name: &str) -> &'static Value {
+    API.pointer(name.trim_start_matches('#')).unwrap()
+}
+
 async fn call(app: &Router, m: Method, uri: &str, cookie: &str, body: Value) -> Reply {
+    let operation = (m.as_str().to_lowercase(), uri.to_owned());
     let req = Request::builder()
         .method(m)
         .uri(uri)
@@ -82,9 +188,14 @@ async fn call(app: &Router, m: Method, uri: &str, cookie: &str, body: Value) -> 
         .unwrap();
     let res = app.clone().oneshot(req).await.unwrap();
     let status = res.status();
+    let described = described(&operation, status);
     let cookie = res.headers().get(header::SET_COOKIE).map(|c| c.to_str().unwrap().to_owned());
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
-    Reply { status, cookie, body: serde_json::from_slice(&bytes).unwrap_or(Value::Null) }
+    let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    if let Some(schema) = described {
+        assert_fits(schema, &body).unwrap_or_else(|e| panic!("{} {}: {e}", operation.0, operation.1));
+    }
+    Reply { status, cookie, body }
 }
 
 async fn login(app: &Router, email: &str) -> String {
@@ -191,20 +302,85 @@ async fn login_is_rate_limited_and_logout_ends_the_session(db: PgPool) {
 }
 
 #[sqlx::test]
-async fn private_routes_need_login(db: PgPool) {
-    let app = api::router(state(db, None, None));
-    for uri in [
-        "/api/me",
-        "/api/prices",
-        "/api/prices/history?view=day",
-        "/api/energy",
-        "/api/bill",
-        "/api/shelly",
-        "/api/channels",
-        "/api/assistant",
+async fn every_error_has_the_same_format(db: PgPool) {
+    let app = api::router(state(db.clone(), None, None));
+    user(&db, "ana@example.com").await;
+    let c = login(&app, "ana@example.com").await;
+    let id = Uuid::nil();
+    let settings = json!({"name": "Casa", "receives_prices": true, "receives_spending": true}).to_string();
+    let json_type = Some("application/json");
+    for (m, uri, kind, body, status) in [
+        (Method::PUT, "/api/me".to_owned(), json_type, "{no".to_owned(), 400),
+        (Method::PUT, "/api/me".into(), json_type, "{}".into(), 422),
+        (Method::PUT, "/api/me".into(), None, "{}".into(), 415),
+        (Method::PUT, "/api/me".into(), json_type, "x".repeat(40_000), 413),
+        (Method::PUT, "/api/channels/uno".into(), json_type, settings.clone(), 400),
+        (Method::GET, "/api/bill?date=ayer".into(), None, String::new(), 400),
+        (Method::GET, "/api/prices/history?view=siglo".into(), None, String::new(), 400),
+        (Method::PATCH, "/api/me".into(), None, String::new(), 405),
+        // Ours keep their own text.
+        (Method::GET, "/api/nada".into(), None, String::new(), 404),
+        (Method::GET, "/api/bill?date=1999-01-01".into(), None, String::new(), 400),
+        (Method::DELETE, format!("/api/channels/{id}"), None, String::new(), 404),
     ] {
-        assert_eq!(call(&app, Method::GET, uri, "", Value::Null).await.status, 401, "{uri}");
+        let mut req = Request::builder().method(&m).uri(&uri).header(header::COOKIE, &c);
+        if let Some(kind) = kind {
+            req = req.header(header::CONTENT_TYPE, kind);
+        }
+        // Real servers know the length; without it the limit is noticed while reading.
+        req = req.header(header::CONTENT_LENGTH, body.len());
+        let res = app.clone().oneshot(req.body(Body::from(body)).unwrap()).await.unwrap();
+        assert_eq!(res.status(), status, "{m} {uri}");
+        assert_eq!(res.headers()[header::CONTENT_TYPE], "application/json", "{m} {uri}");
+        assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store", "{m} {uri}");
+        assert_eq!(res.headers().contains_key(header::ALLOW), status == 405, "{m} {uri}");
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let text = body["error"].as_str().unwrap();
+        assert!(text.ends_with('.') && !text.contains("deserialize"), "{m} {uri}: {text}");
+        assert_eq!(body.as_object().unwrap().len(), 1);
+        match uri.as_str() {
+            "/api/nada" => assert_eq!(text, "No existe."),
+            "/api/bill?date=1999-01-01" => assert_eq!(text, "No hay factura de esa fecha."),
+            "/api/bill?date=ayer" => assert!(text.contains("no son válidos")),
+            _ => {}
+        }
     }
+}
+
+/// What the description says about each route is what the server does.
+#[sqlx::test]
+async fn described_routes_exist_and_ask_for_login(db: PgPool) {
+    let app = api::router(state(db, None, None));
+    let description = api::openapi::describe();
+    let mut public = Vec::new();
+    for (path, methods) in description["paths"].as_object().unwrap() {
+        let uri = path.replace("{id}", &Uuid::nil().to_string());
+        for (name, operation) in methods.as_object().unwrap() {
+            let method: Method = name.to_uppercase().parse().unwrap();
+            let status = call(&app, method, &uri, "", Value::Null).await.status;
+            let described = operation["responses"].get(status.as_str());
+            assert!(described.is_some(), "{name} {path}: {status}");
+            if operation.get("security").is_some() {
+                assert_ne!(status, 401, "{name} {path}");
+                public.push(path.as_str());
+            } else {
+                assert_eq!(status, 401, "{name} {path}");
+            }
+        }
+    }
+    // Opening another one to everybody has to be on purpose.
+    let expected = [
+        "/api/auth/forgot",
+        "/api/auth/login",
+        "/api/auth/logout",
+        "/api/auth/register",
+        "/api/auth/reset",
+        "/api/auth/verify",
+        "/api/recipients/confirm",
+        "/api/recipients/leave",
+    ];
+    assert_eq!(public, expected);
 }
 
 #[sqlx::test]
@@ -294,7 +470,7 @@ async fn meter_setup_and_consumption_stay_private(db: PgPool) {
     let s = state(db.clone(), Some(&shelly.uri()), None);
     let app = api::router(s.clone());
     let ana = user(&db, "ana@example.com").await;
-    user(&db, "luis@example.com").await;
+    let luis = user(&db, "luis@example.com").await;
     let (ca, cl) = (login(&app, "ana@example.com").await, login(&app, "luis@example.com").await);
 
     let mut body = json!({"server": "shelly-21-eu.shelly.cloud", "auth_key": "clave", "device_id": "abc", "name": "General"});
@@ -322,7 +498,40 @@ async fn meter_setup_and_consumption_stay_private(db: PgPool) {
     assert_eq!(call(&app, Method::DELETE, &uri, &cl, Value::Null).await.status, 404);
     assert_eq!(call(&app, Method::PUT, &uri, &cl, json!({"name": "x"})).await.status, 404);
     assert_eq!(call(&app, Method::PUT, &uri, &ca, json!({"name": "Casa"})).await.status, 204);
-    let _ = ana;
+
+    // Ana's key works for her without typing it again, and for nobody else.
+    let saved = json!({"device_id": "abc"});
+    let test = async |c: &str| call(&app, Method::POST, "/api/shelly/meters/test", c, saved.clone()).await;
+    assert_eq!(test(&ca).await.status, 200);
+    let r = test(&cl).await;
+    assert_eq!(
+        (r.status.as_u16(), &r.body["error"]),
+        (400, &json!("Faltan el servidor y la clave de Shelly."))
+    );
+    assert_eq!(status.body["server"], "shelly-21-eu.shelly.cloud");
+    assert_eq!(other.body["server"], Value::Null);
+    // Not even by mistake can a meter of Luis's use Ana's source: the database refuses it.
+    let crossed = sqlx::query(
+        "INSERT INTO devices (user_id, source_id, external_id, channel)
+         SELECT u.id, s.id, 'abc', 0 FROM users u, sources s WHERE u.id = $1 AND s.user_id = $2",
+    );
+    assert!(crossed.bind(luis).bind(ana).execute(&db).await.is_err());
+
+    // Without meters the key is deleted, but the source and the readings stay.
+    assert_eq!(call(&app, Method::DELETE, &uri, &ca, Value::Null).await.status, 204);
+    assert_eq!(test(&ca).await.status, 400);
+    let left: (bool, i64) = sqlx::query_as(
+        "SELECT s.auth_key_enc IS NULL AND s.server IS NULL,
+                (SELECT count(*) FROM energy_samples e JOIN devices d ON d.id = e.device_id WHERE d.source_id = s.id)
+         FROM sources s WHERE s.user_id = $1",
+    )
+    .bind(ana)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert!(left.0 && left.1 > 0, "{left:?}");
+    // An account can still be deleted whole.
+    sqlx::query("DELETE FROM users WHERE id = $1").bind(ana).execute(&db).await.unwrap();
 }
 
 #[sqlx::test]
@@ -356,7 +565,7 @@ async fn cost_uses_the_price_of_each_hour(db: PgPool) {
     let s = state(db.clone(), None, None);
     let u = user(&db, "a@example.com").await;
     let dev: Uuid = sqlx::query_scalar(
-        "INSERT INTO devices (user_id, shelly_id, channel) VALUES ($1, 'abc', 0) RETURNING id",
+        "INSERT INTO devices (user_id, source_id, external_id, channel) VALUES ($1, (SELECT id FROM sources WHERE user_id = $1), 'abc', 0) RETURNING id",
     )
     .bind(u)
     .fetch_one(&db)
@@ -574,7 +783,7 @@ async fn add_hours(db: &PgPool, user: Uuid, from: DateTime<Utc>, n: i32) {
 
 async fn add_meter(db: &PgPool, user: Uuid, sample: DateTime<Utc>) {
     sqlx::query(
-        "WITH d AS (INSERT INTO devices (user_id, shelly_id, channel) VALUES ($1, 'abc', 0) RETURNING id)
+        "WITH d AS (INSERT INTO devices (user_id, source_id, external_id, channel) VALUES ($1, (SELECT id FROM sources WHERE user_id = $1), 'abc', 0) RETURNING id)
          INSERT INTO energy_samples SELECT id, $2, 1, 250 FROM d",
     )
     .bind(user)
@@ -806,6 +1015,9 @@ impl PriceProvider for Backup {
     fn name(&self) -> &'static str {
         "backup"
     }
+    fn splits_tolls(&self) -> bool {
+        false
+    }
     async fn fetch_day(&self, date: NaiveDate) -> anyhow::Result<Option<Vec<PricePoint>>> {
         let (from, _) = day_bounds(date, ZONES[0].tz);
         Ok(Some(
@@ -834,6 +1046,9 @@ async fn falls_back_when_esios_is_down(db: PgPool) {
     let service = PriceService::new(db, vec![Box::new(primary), Box::new(Backup)]);
     assert!(service.ensure_day(day(24)).await.unwrap());
     assert_eq!(service.day(&ZONES[0], day(24)).await.unwrap()[0].source, "backup");
+    // It keeps asking ESIOS, the one that splits the tolls.
+    assert!(service.ensure_day(day(24)).await.unwrap());
+    assert_eq!(esios.received_requests().await.unwrap().len(), 2);
 }
 
 /// Account with a 1000 W main meter and a 400 W plug. Each reading raises the counters by 100 and 40 Wh.
@@ -901,7 +1116,7 @@ async fn an_unplugged_sub_meter_breaks_nothing(db: PgPool) {
     seed_prices(&s, day(23)).await;
     add_hours(&db, u, at(22, 23, 0, 0), 24).await;
     add_meter(&db, u, at(24, 0, 5, 0)).await;
-    sqlx::query("INSERT INTO devices (user_id, shelly_id, channel, role) VALUES ($1, 'enchufe', 0, 'sub')")
+    sqlx::query("INSERT INTO devices (user_id, source_id, external_id, channel, role) VALUES ($1, (SELECT id FROM sources WHERE user_id = $1), 'enchufe', 0, 'sub')")
         .bind(u)
         .execute(&db)
         .await
@@ -1061,9 +1276,9 @@ async fn device_costs_match_the_house_on_a_25_hour_day(db: PgPool) {
     seed_prices(&s, date).await;
     // A clamp that counts the same as the home, and another that overcounts because of the time offset.
     sqlx::query(
-        "WITH d AS (INSERT INTO devices (user_id, shelly_id, channel, role)
-                    VALUES ($1, 'a', 0, 'sub'), ($1, 'b', 0, 'sub') RETURNING id, shelly_id)
-         INSERT INTO device_hourly SELECT d.id, hour, CASE shelly_id WHEN 'a' THEN wh ELSE 1 END
+        "WITH d AS (INSERT INTO devices (user_id, source_id, external_id, channel, role)
+                    VALUES ($1, (SELECT id FROM sources WHERE user_id = $1), 'a', 0, 'sub'), ($1, (SELECT id FROM sources WHERE user_id = $1), 'b', 0, 'sub') RETURNING id, external_id)
+         INSERT INTO device_hourly SELECT d.id, hour, CASE external_id WHEN 'a' THEN wh ELSE 1 END
          FROM d, energy_hourly",
     )
     .bind(u)
@@ -1089,8 +1304,8 @@ async fn standby_ignores_partial_days_and_warns_once(db: PgPool) {
     let now = Utc::now();
     let today = zone.today(now);
     let devices: Vec<Uuid> = sqlx::query_scalar(
-        "INSERT INTO devices (user_id, shelly_id, channel, role, created_at)
-         SELECT $1, 'em', n, CASE WHEN n < 2 THEN 'main' ELSE 'sub' END, '-infinity'
+        "INSERT INTO devices (user_id, source_id, external_id, channel, role, created_at)
+         SELECT $1, (SELECT id FROM sources WHERE user_id = $1), 'em', n, CASE WHEN n < 2 THEN 'main' ELSE 'sub' END, '-infinity'
          FROM generate_series(0, 2) n RETURNING id",
     )
     .bind(u)
@@ -1179,8 +1394,8 @@ async fn usage_shows_when_each_device_was_on(db: PgPool) {
     let date = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
     seed_prices(&s, date).await; // They rise every hour: 8 cheap, 8 medium and 8 expensive.
     let ids: Vec<Uuid> = sqlx::query_scalar(
-        "INSERT INTO devices (user_id, shelly_id, channel, role, name, created_at)
-         VALUES ($1, 'Horno', 0, 'sub', 'Horno', '-infinity'), ($1, 'casa', 0, 'main', 'Casa', '-infinity')
+        "INSERT INTO devices (user_id, source_id, external_id, channel, role, name, created_at)
+         VALUES ($1, (SELECT id FROM sources WHERE user_id = $1), 'Horno', 0, 'sub', 'Horno', '-infinity'), ($1, (SELECT id FROM sources WHERE user_id = $1), 'casa', 0, 'main', 'Casa', '-infinity')
          RETURNING id",
     )
     .bind(u)
@@ -1271,7 +1486,7 @@ async fn assistant_home(db: &PgPool) -> (MockServer, AppState, Router, Uuid, Uui
     let u = user(db, "a@example.com").await;
     let cookie = login(&app, "a@example.com").await;
     let main: Uuid = sqlx::query_scalar(
-        "INSERT INTO devices (user_id, shelly_id, channel, name) VALUES ($1, 'x', 0, 'General') RETURNING id",
+        "INSERT INTO devices (user_id, source_id, external_id, channel, name) VALUES ($1, (SELECT id FROM sources WHERE user_id = $1), 'x', 0, 'General') RETURNING id",
     )
     .bind(u)
     .fetch_one(db)
@@ -1379,8 +1594,8 @@ async fn announced_cycle_becomes_an_example(db: PgPool) {
 async fn grouped_appliances_are_not_looked_for_in_the_house(db: PgPool) {
     let (_tg, s, _app, u, main, _) = assistant_home(&db).await;
     let group: Uuid = sqlx::query_scalar(
-        "INSERT INTO devices (user_id, shelly_id, channel, name, role, appliances)
-         VALUES ($1, 'x', 1, 'Cocina', 'sub', '{oven,microwave}') RETURNING id",
+        "INSERT INTO devices (user_id, source_id, external_id, channel, name, role, appliances)
+         VALUES ($1, (SELECT id FROM sources WHERE user_id = $1), 'x', 1, 'Cocina', 'sub', '{oven,microwave}') RETURNING id",
     )
     .bind(u)
     .fetch_one(&db)
@@ -1476,8 +1691,8 @@ async fn bot_handles_the_profile_menu_and_buttons(db: PgPool) {
 async fn detected_appliances_come_out_of_the_rest_of_the_house(db: PgPool) {
     let (_tg, s, app, u, main, cookie) = assistant_home(&db).await;
     let group: Uuid = sqlx::query_scalar(
-        "INSERT INTO devices (user_id, shelly_id, channel, name, role, appliances)
-         VALUES ($1, 'X', 1, 'Cocina', 'sub', '{oven,microwave}') RETURNING id",
+        "INSERT INTO devices (user_id, source_id, external_id, channel, name, role, appliances)
+         VALUES ($1, (SELECT id FROM sources WHERE user_id = $1), 'X', 1, 'Cocina', 'sub', '{oven,microwave}') RETURNING id",
     )
     .bind(u)
     .fetch_one(&db)
@@ -1686,8 +1901,8 @@ async fn a_wash_is_followed_until_the_drum_stops(db: PgPool) {
         .await
         .unwrap();
     let clamp: Uuid = sqlx::query_scalar(
-        "INSERT INTO devices (user_id, shelly_id, channel, name, role, appliances)
-         VALUES ($1, 'x', 1, 'Lavadero', 'sub', '{dryer,microwave,oven}') RETURNING id",
+        "INSERT INTO devices (user_id, source_id, external_id, channel, name, role, appliances)
+         VALUES ($1, (SELECT id FROM sources WHERE user_id = $1), 'x', 1, 'Lavadero', 'sub', '{dryer,microwave,oven}') RETURNING id",
     )
     .bind(u)
     .fetch_one(&db)
@@ -1872,6 +2087,33 @@ async fn bill_adds_the_fixed_part_and_keeps_past_terms(db: PgPool) {
     assert_eq!(bill["now"]["vat"]["pct"], 21.0);
     let after = get(&ca, "/api/energy/history?view=day&date=2026-03-01").await;
     assert_eq!(after["total"]["fixed"], one);
+
+    // A fixed price from the 21st: its usage goes on its own line and the PVPC's margin stops there.
+    assert_eq!(r["tariff"], "pvpc");
+    let fixed = json!({"kind": "fixed", "price_kwh": 0.2, "valid_from": "2026-03-21"});
+    assert_eq!(put_tariff(&app, &ca, fixed).await, 204);
+    let r = get(&ca, march).await;
+    assert_eq!((&r["tariff"], &r["bill"]["now"]["guessed_power"]), (&json!("fixed"), &json!(true)));
+    let line = &r["bill"]["now"]["energy_lines"][4];
+    // Eleven days in March, one of them with 23 hours, and ten in April without readings, estimated.
+    assert_eq!(
+        (&line["kind"], &line["quantity"], &line["amount"]),
+        (&json!("fixed"), &json!(503.0), &json!(100.6))
+    );
+    let margins: Vec<_> = r["bill"]["now"]["power_lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|l| l["kind"] == "margin")
+        .map(|l| l["days"].clone())
+        .collect();
+    assert_eq!(margins, [json!(10)]);
+    // At closing, the hours to come cost the same.
+    let contract = bill::Contract::load(&db, ana).await.unwrap();
+    let now = Utc.with_ymd_and_hms(2026, 3, 25, 12, 0, 0).unwrap();
+    let sim = bill::simulate(&db, ana, &ZONES[0], &contract, date(2026, 3, 15), now).await.unwrap().unwrap();
+    let line = &sim.forecast.unwrap().energy_lines[4];
+    assert_eq!((line.kind, line.amount), ("fixed", Decimal::new(10060, 2)));
     // A nearby cut-off corrects the previous one; without a cut-off, calendar months.
     assert_eq!(put(with("last_cut", json!("2026-06-12"))).await, 204);
     let cuts = async || -> Vec<NaiveDate> {
@@ -1883,6 +2125,356 @@ async fn bill_adds_the_fixed_part_and_keeps_past_terms(db: PgPool) {
 
     let other = get(&cl, march).await;
     assert_eq!((&other["terms"], &other["first"]), (&Value::Null, &Value::Null));
+}
+
+#[sqlx::test]
+async fn regulated_prices_come_from_the_database(db: PgPool) {
+    let ana = user(&db, "ana@example.com").await;
+    sqlx::query("INSERT INTO bill_terms (user_id, valid_from, power_peak_kw, power_valley_kw) VALUES ($1, '2026-01-01', 4.6, 4.6)")
+        .bind(ana)
+        .execute(&db)
+        .await
+        .unwrap();
+    // Without usage: only the fixed part. In cents, to compare the exact amounts.
+    let bill = async |from, to| {
+        let c = Contract::load(&db, ana).await.unwrap();
+        let b = bill::bill(&c, from, to, &[]).unwrap();
+        let cents = |d: Decimal| (d * Decimal::ONE_HUNDRED).normalize().to_string();
+        let lines: Vec<_> = b.power_lines.iter().map(|l| cents(l.amount)).collect();
+        (lines.join(" "), cents(b.social), cents(b.meter))
+    };
+    let add = async |country: &str, from: NaiveDate, peak: i64| {
+        sqlx::query("INSERT INTO regulated_prices VALUES ($1, $2, $3, 1, 4, 0.03, 0.03, 'test')")
+            .bind(country)
+            .bind(from)
+            .bind(Decimal::from(peak))
+            .execute(&db)
+            .await
+            .unwrap();
+    };
+    let expected = |lines: &str, social: &str, meter: &str| (lines.into(), social.into(), meter.into());
+    let october = (date(2026, 10, 1), date(2026, 10, 31));
+    let january = (date(2027, 1, 1), date(2027, 1, 31));
+
+    // The amounts from when the prices were in the code. March has another social discount.
+    let old = expected("1082 28 122", "77", "83");
+    assert_eq!(bill(date(2026, 3, 1), date(2026, 3, 31)).await, expected("1082 28 122", "59", "83"));
+    assert_eq!(bill(october.0, october.1).await, old);
+    assert_eq!(bill(january.0, january.1).await, old, "without 2027 prices, the last ones apply");
+    assert!(Contract::load(&db, ana).await.unwrap().outdated(january.1));
+
+    // Another country's prices don't count.
+    add("PT", january.0, 99).await;
+    assert_eq!(bill(january.0, january.1).await, old);
+
+    // A new row applies from its day, without restarting, and leaves the past alone.
+    add("ES", january.0, 36).await;
+    assert_eq!(bill(january.0, january.1).await, expected("1406 39 156", "93", "93"));
+    assert_eq!(bill(october.0, october.1).await, old);
+    let c = Contract::load(&db, ana).await.unwrap();
+    assert!(!c.outdated(january.1));
+    assert_eq!(c.reference_rates(january.0).peak_kw_year, Decimal::from(36));
+}
+
+/// Stores a real day from ESIOS, with its tolls.
+async fn seed_esios(s: &AppState, date: NaiveDate) {
+    let path = format!("{}/tests/fixtures/esios-{date}.json", env!("CARGO_MANIFEST_DIR"));
+    let body = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    s.prices.store(&parse_esios(date, &body).unwrap().unwrap()).await.unwrap();
+}
+
+async fn put_tariff(app: &Router, cookie: &str, body: Value) -> StatusCode {
+    call(app, Method::PUT, "/api/tariff", cookie, body).await.status
+}
+
+#[sqlx::test]
+async fn a_tariff_counts_from_its_day_and_only_for_its_account(db: PgPool) {
+    let s = state(db.clone(), None, None);
+    let app = api::router(s.clone());
+    let (ana, luis) = (user(&db, "ana@example.com").await, user(&db, "luis@example.com").await);
+    let (ca, cl) = (login(&app, "ana@example.com").await, login(&app, "luis@example.com").await);
+    let zone = &ZONES[0];
+    for d in [21, 22, 23] {
+        seed_prices(&s, day(d)).await;
+    }
+    for u in [ana, luis] {
+        add_hours(&db, u, at(20, 23, 0, 0), 72).await;
+    }
+    let costs = async |u| -> Vec<Decimal> {
+        let days = energy::days(&db, u, zone, day(21), day(24)).await.unwrap();
+        days.values().map(|t| t.cost).collect()
+    };
+    let closed = async || -> i64 {
+        jobs::close_days(&s, at(24, 9, 0, 0)).await.unwrap();
+        sqlx::query_scalar("SELECT count(*) FROM energy_daily").fetch_one(&db).await.unwrap()
+    };
+    // 24 hours from 100 to 123 €/MWh, with taxes.
+    let pvpc = Decimal::new(32112, 4);
+    assert_eq!(costs(ana).await, [pvpc; 3]);
+    assert_eq!(closed().await, 6);
+    let get = async |c: &str| call(&app, Method::GET, "/api/tariff", c, Value::Null).await.body;
+    assert_eq!((&get(&ca).await["kind"], &get(&ca).await["valid_from"]), (&json!("pvpc"), &Value::Null));
+
+    let fixed = |price: f64, from: &str| json!({"kind": "fixed", "price_kwh": price, "valid_from": from});
+    for bad in [
+        fixed(12.0, "2026-12-22"),
+        fixed(-0.1, "2026-12-22"),
+        fixed(0.12, "2999-01-01"),
+        fixed(0.12, "2020-01-01"),
+        json!({"kind": "fixed", "valid_from": "2026-12-22"}),
+        json!({"kind": "periods", "price_kwh": 0.1, "peak_kwh": 0.2, "valid_from": "2026-12-22"}),
+    ] {
+        assert_eq!(put_tariff(&app, &ca, bad.clone()).await, 400, "{bad}");
+    }
+    assert_eq!(put_tariff(&app, "", fixed(0.12, "2026-12-22")).await, 401);
+    assert_eq!(put_tariff(&app, &ca, fixed(0.12, "2026-12-22")).await, 204);
+    // 24 kWh × 0.12 € × 1.2 in taxes. The day before stays closed as it was.
+    let flat = Decimal::new(3456, 3);
+    assert_eq!(costs(ana).await, [pvpc, flat, flat]);
+    assert_eq!(closed().await, 6);
+    assert_eq!(costs(ana).await, [pvpc, flat, flat], "closing gives the same");
+    assert_eq!(costs(luis).await, [pvpc; 3]);
+    assert_eq!(get(&cl).await["kind"], "pvpc");
+    let mine = get(&ca).await;
+    assert_eq!((&mine["price_kwh"], &mine["valid_from"]), (&json!(0.12), &json!("2026-12-22")));
+
+    // Back to the PVPC: the days in between keep the fixed price.
+    assert_eq!(put_tariff(&app, &ca, json!({"kind": "pvpc", "valid_from": "2026-12-23"})).await, 204);
+    assert_eq!(costs(ana).await, [pvpc, flat, pvpc]);
+
+    // A fixed price doesn't need the market's, and has no cheap hours.
+    sqlx::query("DELETE FROM prices").execute(&db).await.unwrap();
+    let past = async |c: &str| {
+        let uri = "/api/prices/history?view=day&date=2026-12-22";
+        call(&app, Method::GET, uri, c, Value::Null).await.body
+    };
+    let r = past(&ca).await;
+    let hours = r["days"][0]["prices"].as_array().unwrap();
+    assert_eq!((hours.len(), &r["missing"], &r["days"][0]["band"]), (24, &json!(0), &Value::Null));
+    assert!(hours.iter().all(|h| h["base_kwh"] == 0.12 && h["band"].is_null()));
+}
+
+#[sqlx::test]
+async fn periods_follow_the_official_calendar(db: PgPool) {
+    let s = state(db.clone(), None, None);
+    let app = api::router(s.clone());
+    let ana = user(&db, "ana@example.com").await;
+    let ca = login(&app, "ana@example.com").await;
+    let periods = json!({"kind": "periods", "valid_from": "2026-01-01",
+                         "peak_kwh": 0.2, "flat_kwh": 0.15, "valley_kwh": 0.1});
+    assert_eq!(put_tariff(&app, &ca, periods).await, 204);
+    // A working Thursday, a Sunday with 25 hours, one with 23 and a national holiday on a Monday.
+    let dates = [day(24), date(2026, 10, 25), date(2026, 3, 29), date(2026, 10, 12)];
+    for d in dates {
+        seed_esios(&s, d).await;
+    }
+    let prices = async |zone: &'static Zone, d: NaiveDate| -> String {
+        let (from, to) = day_bounds(d, zone.tz);
+        let rows: Vec<Decimal> = sqlx::query_scalar(
+            "SELECT p.price FROM generate_series($3::timestamptz, $4 - interval '1 hour', interval '1 hour') h
+             CROSS JOIN LATERAL hour_price($1, $2, h) p ORDER BY h",
+        )
+        .bind(ana)
+        .bind(zone.id)
+        .bind(from)
+        .bind(to)
+        .fetch_all(&db)
+        .await
+        .unwrap();
+        let name = |p: &Decimal| match p.normalize().to_string().as_str() {
+            "200" => 'P',
+            "150" => 'F',
+            "100" => 'V',
+            other => panic!("{other}"),
+        };
+        rows.iter().map(name).collect()
+    };
+    assert_eq!(prices(&ZONES[0], dates[0]).await, "VVVVVVVVFFPPPPFFFFPPPPFF");
+    assert_eq!(prices(&ZONES[1], dates[0]).await, "VVVVVVVVFFFPPPPFFFFPPPPF", "Ceuta and Melilla");
+    for (d, n) in [(dates[1], 25), (dates[2], 23), (dates[3], 24)] {
+        assert_eq!(prices(&ZONES[0], d).await, "V".repeat(n), "{d}");
+    }
+
+    // The database and the bill draw the lines at the same tolls.
+    for toll in ["97.55", "60", "59.99", "12", "11.99", "3.29", "0"] {
+        let toll: Decimal = toll.parse().unwrap();
+        sqlx::query("UPDATE prices SET toll_mwh = $1").bind(toll).execute(&db).await.unwrap();
+        let name = ['P', 'F', 'V'][bill::toll_period(toll)];
+        assert_eq!(prices(&ZONES[0], dates[0]).await, name.to_string().repeat(24), "{toll}");
+    }
+
+    // Without tolls the period isn't known: the usage is left without a price and the day open.
+    let zone = &ZONES[0];
+    add_hours(&db, ana, day_bounds(day(24), zone.tz).0, 24).await;
+    sqlx::query("UPDATE prices SET toll_mwh = NULL").execute(&db).await.unwrap();
+    let total = async || energy::days(&db, ana, zone, day(24), day(25)).await.unwrap()[&day(24)].clone();
+    let t = total().await;
+    assert_eq!((t.cost, t.kwh_without_price), (Decimal::ZERO, 24.0));
+    assert_eq!(energy::close_days(&db, zone, at(26, 9, 0, 0)).await.unwrap(), 0);
+    // 8 peak, 8 mid-peak and 8 off-peak hours of 1 kWh, with taxes.
+    seed_esios(&s, day(24)).await;
+    assert_eq!(total().await.cost, Decimal::new(432, 2));
+    assert_eq!(energy::close_days(&db, zone, at(26, 9, 0, 0)).await.unwrap(), 1);
+}
+
+#[sqlx::test]
+async fn shelly_gets_the_price_of_each_account(db: PgPool) {
+    let shelly = MockServer::start().await;
+    // Shelly answers with the price it has stored.
+    let echo = |r: &wiremock::Request| ResponseTemplate::new(200).set_body_bytes(r.body.clone());
+    Mock::given(method("POST")).respond_with(echo).mount(&shelly).await;
+    let s = state(db.clone(), Some(&shelly.uri()), None);
+    let app = api::router(s.clone());
+    seed_esios(&s, day(24)).await;
+    let sent = async || -> Vec<f64> {
+        let all = shelly.received_requests().await.unwrap();
+        let mut prices: Vec<f64> = all
+            .iter()
+            .map(|r| serde_json::from_slice::<Value>(&r.body).unwrap()["price"].as_f64().unwrap())
+            .collect();
+        prices.sort_by(f64::total_cmp);
+        prices
+    };
+    let mut cookies = Vec::new();
+    for (mail, tariff) in [
+        ("pvpc@example.com", json!({"kind": "pvpc", "valid_from": "2026-01-01"})),
+        ("fixed@example.com", json!({"kind": "fixed", "price_kwh": 1.0, "valid_from": "2026-01-01"})),
+        (
+            "periods@example.com",
+            json!({"kind": "periods", "valid_from": "2026-01-01",
+                   "peak_kwh": 2.0, "flat_kwh": 1.5, "valley_kwh": 0.01}),
+        ),
+    ] {
+        user(&db, mail).await;
+        let c = login(&app, mail).await;
+        assert_eq!(put_tariff(&app, &c, tariff).await, 204);
+        let r = call(&app, Method::PUT, "/api/shelly/tariff", &c, json!({ "url": TARIFF })).await;
+        assert_eq!(r.status, 204);
+        cookies.push(c);
+    }
+    // 11 h in Madrid on a working day: peak. With taxes.
+    let market = s.prices.at(ZONES[0].id, at(24, 10, 0, 0)).await.unwrap().unwrap().price_mwh;
+    let market =
+        f64::try_from(final_kwh(market, tax_factor(Decimal::new(511269632, 8), Decimal::from(21)))).unwrap();
+    jobs::push_tariffs(&s, at(24, 10, 0, 0)).await.unwrap();
+    let first = sent().await;
+    assert_eq!(first, [market, 1.27186, 2.54373]);
+    jobs::push_tariffs(&s, at(24, 10, 30, 0)).await.unwrap();
+    assert_eq!(sent().await.len(), 3, "once per hour");
+
+    // A new tariff is sent within the hour, but not within the minute.
+    let new = json!({"kind": "fixed", "price_kwh": 0.5, "valid_from": "2026-01-01"});
+    assert_eq!(put_tariff(&app, &cookies[1], new).await, 204);
+    jobs::push_tariffs(&s, at(24, 10, 0, 50)).await.unwrap();
+    assert_eq!(sent().await.len(), 3, "one per minute at most");
+    jobs::push_tariffs(&s, at(24, 10, 31, 0)).await.unwrap();
+    let after = sent().await;
+    assert_eq!((after.len(), after.contains(&0.63593)), (4, true));
+
+    // Without the market's price, only the fixed one is known.
+    sqlx::query("DELETE FROM prices").execute(&db).await.unwrap();
+    jobs::push_tariffs(&s, at(24, 11, 0, 0)).await.unwrap();
+    assert_eq!(sent().await.len(), 5);
+    let errors: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM shelly_accounts WHERE last_tariff_error = 'No hay precio para la hora actual'",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(errors, 2);
+}
+
+#[sqlx::test]
+async fn price_notices_and_the_bot_follow_the_tariff(db: PgPool) {
+    let s = state(db.clone(), None, None);
+    let app = api::router(s.clone());
+    let u = user(&db, "a@example.com").await;
+    let c = login(&app, "a@example.com").await;
+    sqlx::query("UPDATE notification_channels SET kind = 'telegram', address = '42' WHERE user_id = $1")
+        .bind(u)
+        .execute(&db)
+        .await
+        .unwrap();
+    // A working day, and a Sunday, all of it off-peak.
+    let sunday = date(2026, 10, 25);
+    seed_esios(&s, day(24)).await;
+    seed_esios(&s, sunday).await;
+    let notices = async |now| -> Vec<String> {
+        sqlx::query("DELETE FROM notification_outbox").execute(&db).await.unwrap();
+        jobs::enqueue_daily(&s, now).await.unwrap();
+        sqlx::query_scalar("SELECT body FROM notification_outbox").fetch_all(&db).await.unwrap()
+    };
+    let (eve, saturday) = (at(23, 19, 30, 0), day_bounds(sunday, ZONES[0].tz).0 - TimeDelta::hours(2));
+    let now = at(24, 10, 30, 0);
+    let ask = async |text| bot::answer(&s, "42", text, now).await.unwrap();
+
+    let periods = json!({"kind": "periods", "valid_from": "2026-01-01",
+                         "peak_kwh": 0.2, "flat_kwh": 0.15, "valley_kwh": 0.1});
+    assert_eq!(put_tariff(&app, &c, periods).await, 204);
+    let sent = notices(eve).await;
+    assert_eq!(sent.len(), 1);
+    assert!(!sent[0].contains("PVPC"), "{}", sent[0]);
+    assert!(
+        sent[0].ends_with(
+            "  00:00-08:00  0,1272 €/kWh\n  08:00-10:00  0,1908 €/kWh\n  10:00-14:00  0,2544 €/kWh\n  \
+             14:00-18:00  0,1908 €/kWh\n  18:00-22:00  0,2544 €/kWh\n  22:00-00:00  0,1908 €/kWh"
+        ),
+        "{}",
+        sent[0]
+    );
+    assert!(notices(saturday).await.is_empty(), "the same price all day");
+    let r = ask("/ahora").await.body;
+    assert!(r.contains("Ahora: 0,2544") && r.contains("0,1908 €/kWh a las 14:00"), "{r}");
+
+    // Without tolls the notice waits, instead of giving half a day.
+    sqlx::query("UPDATE prices SET toll_mwh = NULL WHERE starts_at = $1")
+        .bind(at(24, 12, 0, 0))
+        .execute(&db)
+        .await
+        .unwrap();
+    assert!(notices(eve).await.is_empty());
+
+    let fixed = json!({"kind": "fixed", "price_kwh": 0.1, "valid_from": "2026-01-01"});
+    assert_eq!(put_tariff(&app, &c, fixed).await, 204);
+    assert!(notices(eve).await.is_empty(), "a fixed price has nothing to tell");
+    let r = ask("/ahora").await.body;
+    assert!(r.contains("Ahora: 0,1272") && r.contains("lo mismo a cualquier hora"), "{r}");
+    assert!(!r.contains("Franja") && !r.contains("barato"), "{r}");
+    let r = ask("/hoy").await;
+    assert!(r.image.is_none() && r.body.contains("0,1272 €/kWh a cualquier hora"), "{}", r.body);
+
+    let pvpc = json!({"kind": "pvpc", "valid_from": "2026-01-01"});
+    assert_eq!(put_tariff(&app, &c, pvpc).await, 204);
+    assert!(notices(eve).await[0].contains("(PVPC)"));
+}
+
+#[sqlx::test]
+async fn days_with_a_clock_change_cost_each_hour_once(db: PgPool) {
+    let s = state(db.clone(), None, None);
+    let app = api::router(s.clone());
+    let ana = user(&db, "ana@example.com").await;
+    let ca = login(&app, "ana@example.com").await;
+    let zone = &ZONES[0];
+    let days = [(date(2026, 3, 29), 23), (date(2026, 10, 25), 25)];
+    let mut expected = Vec::new();
+    for (d, n) in days {
+        seed_esios(&s, d).await;
+        add_hours(&db, ana, day_bounds(d, zone.tz).0, n).await;
+        let sum: Decimal = s.prices.day(zone, d).await.unwrap().iter().map(|p| p.price_mwh).sum();
+        expected.push(sum / Decimal::ONE_THOUSAND);
+    }
+    let base = async |d: NaiveDate| {
+        let t = energy::days(&db, ana, zone, d, d + chrono::Days::new(1)).await.unwrap()[&d].clone();
+        (t.hours, t.cost_base)
+    };
+    for ((d, n), sum) in days.into_iter().zip(expected) {
+        assert_eq!(base(d).await, (n.into(), sum), "{d}");
+    }
+    let fixed = json!({"kind": "fixed", "price_kwh": 0.1, "valid_from": "2026-01-01"});
+    assert_eq!(put_tariff(&app, &ca, fixed).await, 204);
+    for (d, n) in days {
+        assert_eq!(base(d).await, (n.into(), Decimal::new(n.into(), 1)), "{d}");
+    }
 }
 
 fn date(y: i32, m: u32, d: u32) -> NaiveDate {
@@ -1931,8 +2523,8 @@ const OVEN: &[(i64, f64)] = &[
 
 async fn kitchen(db: &PgPool, user: Uuid) -> Uuid {
     sqlx::query_scalar(
-        "INSERT INTO devices (user_id, shelly_id, channel, name, role, appliances)
-         VALUES ($1, 'x', 1, 'Cocina', 'sub', '{dryer,oven,microwave}') RETURNING id",
+        "INSERT INTO devices (user_id, source_id, external_id, channel, name, role, appliances)
+         VALUES ($1, (SELECT id FROM sources WHERE user_id = $1), 'x', 1, 'Cocina', 'sub', '{dryer,oven,microwave}') RETURNING id",
     )
     .bind(user)
     .fetch_one(db)
@@ -2105,8 +2697,8 @@ async fn fridge_is_estimated_from_its_night_rhythm(db: PgPool) {
 
     // A clamp of its own replaces it from the day it is added.
     sqlx::query(
-        "INSERT INTO devices (user_id, shelly_id, channel, role, name, appliances, created_at)
-         VALUES ($1, 'n', 0, 'sub', 'Pinza', '{fridge}', $2)",
+        "INSERT INTO devices (user_id, source_id, external_id, channel, role, name, appliances, created_at)
+         VALUES ($1, (SELECT id FROM sources WHERE user_id = $1), 'n', 0, 'sub', 'Pinza', '{fridge}', $2)",
     )
     .bind(u)
     .bind(midnight(21))

@@ -15,6 +15,17 @@ updates:
     groups:
       npm:
         update-types: [minor, patch]
+  - package-ecosystem: npm
+    directory: /web/openapi
+    schedule:
+      interval: weekly
+    groups:
+      openapi:
+        update-types: [minor, patch]
+    ignore:
+      # openapi-typescript 7 needs TypeScript 5: that is why it has its own folder.
+      - dependency-name: typescript
+        update-types: [version-update:semver-major]
   - package-ecosystem: github-actions
     directory: /
     schedule:

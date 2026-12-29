@@ -5,22 +5,24 @@ use std::{
     time::Duration,
 };
 
-use chrono::{DateTime, Days, NaiveDate, NaiveTime, TimeDelta, Utc};
+use chrono::{DateTime, Days, DurationRound, NaiveDate, NaiveTime, TimeDelta, Utc};
 use chrono_tz::Tz;
 use rust_decimal::Decimal;
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use crate::{
-    AppState, assistant, bot, energy,
+    AppState,
+    account::User,
+    assistant, bot, energy,
+    meters::Reading,
     notify::{self, messages},
-    prices::{ZONES, Zone, day_bounds, final_kwh, tax_factor},
-    shelly::{self, Reading},
-    standby,
+    prices::{ZONES, day_bounds, final_kwh, tax_factor},
+    shelly, standby, tariff,
 };
 
-/// Shelly accounts read at the same time.
-const PARALLEL_ACCOUNTS: usize = 10;
+/// Sources read at the same time.
+const PARALLEL_SOURCES: usize = 10;
 const SUMMARY_TIME: NaiveTime = NaiveTime::from_hms_opt(8, 0, 0).unwrap();
 const SUMMARY_DEADLINE: NaiveTime = NaiveTime::from_hms_opt(12, 0, 0).unwrap();
 /// Retry of a failed push. The minimum Shelly accepts is one minute.
@@ -99,11 +101,15 @@ pub async fn refresh_prices(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<
     if tomorrow_published(now) {
         s.prices.ensure_day(today + Days::new(1)).await?;
     }
-    // Days with usage and no price, for example if the server was off.
+    // Days with usage and no price, for example if the server was off. With a tariff by periods the
+    // tolls are needed too, as far back as it goes.
     let missing: Vec<NaiveDate> = sqlx::query_scalar(
         "SELECT DISTINCT (e.hour AT TIME ZONE 'Europe/Madrid')::date AS day FROM energy_hourly e
-         WHERE e.hour > $1 - interval '62 days' AND e.hour <= $1 AND NOT EXISTS (
-             SELECT 1 FROM prices p WHERE p.zone = e.zone AND p.starts_at = e.hour)
+         CROSS JOIN LATERAL (SELECT EXISTS (
+             SELECT 1 FROM tariffs t WHERE t.user_id = e.user_id AND t.kind = 'periods') AS periods) t
+         WHERE (t.periods OR e.hour > $1 - interval '62 days') AND e.hour <= $1 AND NOT EXISTS (
+             SELECT 1 FROM prices p WHERE p.zone = e.zone AND p.starts_at = e.hour
+               AND (p.toll_mwh IS NOT NULL OR NOT t.periods))
          ORDER BY day DESC LIMIT 5",
     )
     .bind(now)
@@ -115,36 +121,51 @@ pub async fn refresh_prices(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<
     Ok(())
 }
 
+/// An account with the channels still waiting for tomorrow's prices.
+#[derive(sqlx::FromRow)]
+struct PriceAccount {
+    #[sqlx(flatten)]
+    user: User,
+    channels: Vec<Uuid>,
+}
+
+/// Tomorrow's prices, to whoever has them turned on, if some hours are cheaper than others.
 pub async fn enqueue_daily(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
     for zone in ZONES {
         let date = zone.today(now) + Days::new(1);
         if !s.prices.is_complete(zone, date).await? {
             continue;
         }
-        let channels: Vec<(Uuid, Decimal, Decimal)> = sqlx::query_as(
-            "SELECT c.id, u.electricity_tax_pct, u.vat_pct
+        let accounts: Vec<PriceAccount> = sqlx::query_as(
+            "SELECT u.id, u.email, u.zone, u.electricity_tax_pct, u.vat_pct, array_agg(c.id) AS channels
              FROM notification_channels c JOIN users u ON u.id = c.user_id
              WHERE c.verified_at IS NOT NULL AND c.receives_prices AND u.zone = $1 AND NOT EXISTS (
                  SELECT 1 FROM notification_outbox o
-                 WHERE o.channel_id = c.id AND o.kind = 'daily' AND o.ref_date = $2)",
+                 WHERE o.channel_id = c.id AND o.kind = 'daily' AND o.ref_date = $2)
+             GROUP BY u.id",
         )
         .bind(zone.id)
         .bind(date)
         .fetch_all(&s.db)
         .await?;
-        if channels.is_empty() {
-            continue;
-        }
-        let prices = s.prices.day(zone, date).await?;
-        // Same taxes, same message: the chart is drawn only once.
-        let mut ready: HashMap<Decimal, notify::Message> = HashMap::new();
-        for (channel, etax, vat) in channels {
-            let factor = tax_factor(etax, vat);
-            let msg = match ready.entry(factor) {
+        let (from, to) = day_bounds(date, zone.tz);
+        // Same prices and taxes, same message: the chart is drawn only once.
+        let mut ready: HashMap<(Decimal, Vec<Decimal>), notify::Message> = HashMap::new();
+        for a in accounts {
+            let prices = tariff::day(&s.db, &s.prices, &a.user, date, now).await?;
+            let covered: i64 = prices.iter().map(|p| p.duration_secs as i64).sum();
+            // With the same price all day there is nothing to tell. An incomplete day waits.
+            if covered != (to - from).num_seconds() || tariff::is_flat(&prices) {
+                continue;
+            }
+            let factor = a.user.factor();
+            let msg = match ready.entry((factor, prices.iter().map(|p| p.price_mwh).collect())) {
                 Entry::Occupied(e) => e.into_mut(),
                 Entry::Vacant(e) => e.insert(messages::day_prices(zone, date, &prices, factor).await),
             };
-            notify::enqueue(&s.db, channel, "daily", date, msg).await?;
+            for channel in a.channels {
+                notify::enqueue(&s.db, channel, "daily", date, msg).await?;
+            }
         }
     }
     Ok(())
@@ -227,41 +248,53 @@ struct TariffAccount {
     zone: String,
     electricity_tax_pct: Decimal,
     vat_pct: Decimal,
+    kind: String,
+    price: Decimal,
 }
 
 /// Sends the price to Shelly once per slot, never more than once a minute.
 pub async fn push_tariffs(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
     for zone in ZONES {
-        let Some(price) = s.prices.at(zone.id, now).await? else {
-            sqlx::query(
-                "UPDATE shelly_accounts a SET last_tariff_error = 'No hay precio para la hora actual'
-                 FROM users u WHERE u.id = a.user_id AND u.zone = $1 AND a.tariff_url_enc IS NOT NULL",
-            )
-            .bind(zone.id)
-            .execute(&s.db)
-            .await?;
-            continue;
-        };
+        let market = s.prices.at(zone.id, now).await?;
+        // Zones are whole hours away from UTC.
+        let hour = now.duration_trunc(TimeDelta::hours(1))?;
+        let slot = market.as_ref().map_or(hour, |p| p.starts_at);
+        let market = market.map(|p| p.price_mwh);
+        sqlx::query(
+            "UPDATE shelly_accounts a SET last_tariff_error = 'No hay precio para la hora actual'
+             FROM users u CROSS JOIN LATERAL hour_price(u.id, u.zone, $2) h
+             WHERE u.id = a.user_id AND u.zone = $1 AND a.tariff_url_enc IS NOT NULL
+               AND CASE h.kind WHEN 'pvpc' THEN $3 ELSE h.price END IS NULL",
+        )
+        .bind(zone.id)
+        .bind(hour)
+        .bind(market)
+        .execute(&s.db)
+        .await?;
         // Recording the attempt before sending guarantees the limit even if the process restarts.
         let accounts: Vec<TariffAccount> = sqlx::query_as(
             "UPDATE shelly_accounts a SET last_tariff_attempt_at = $2
-             FROM users u
+             FROM users u CROSS JOIN LATERAL hour_price(u.id, u.zone, $6) h
              WHERE u.id = a.user_id AND u.zone = $1 AND a.tariff_url_enc IS NOT NULL
+               AND CASE h.kind WHEN 'pvpc' THEN $7 ELSE h.price END IS NOT NULL
                AND a.last_tariff_slot IS DISTINCT FROM $3
                AND (a.last_tariff_attempt_at IS NULL OR a.last_tariff_attempt_at <=
                     CASE WHEN a.last_tariff_error IS NULL OR a.last_tariff_attempt_at < $3
                          THEN $4 ELSE $5 END)
-             RETURNING a.user_id, a.tariff_url_enc, u.zone, u.electricity_tax_pct, u.vat_pct",
+             RETURNING a.user_id, a.tariff_url_enc, u.zone, u.electricity_tax_pct, u.vat_pct, h.kind,
+                       CASE h.kind WHEN 'pvpc' THEN $7 ELSE h.price END AS price",
         )
         .bind(zone.id)
         .bind(now)
-        .bind(price.starts_at)
+        .bind(slot)
         .bind(now - TARIFF_MIN_GAP)
         .bind(now - TARIFF_RETRY)
+        .bind(hour)
+        .bind(market)
         .fetch_all(&s.db)
         .await?;
         for a in accounts {
-            let kwh = final_kwh(price.price_mwh, tax_factor(a.electricity_tax_pct, a.vat_pct));
+            let kwh = final_kwh(a.price, tax_factor(a.electricity_tax_pct, a.vat_pct));
             let result = async {
                 let url = s.cipher.decrypt(a.user_id, "tariff_url", &a.tariff_url_enc)?;
                 s.shelly.push_price(&shelly::parse_tariff_url(&url)?, kwh).await
@@ -273,17 +306,21 @@ pub async fn push_tariffs(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()
                     sqlx::query(
                         "UPDATE shelly_accounts a
                          SET last_tariff_slot = $2, last_tariff_price = $3, last_tariff_error = NULL
-                         FROM users u
+                         FROM users u CROSS JOIN LATERAL hour_price(u.id, u.zone, $8) h
                          WHERE a.user_id = $1 AND u.id = a.user_id AND a.tariff_url_enc = $4
-                           AND u.zone = $5 AND u.electricity_tax_pct = $6 AND u.vat_pct = $7",
+                           AND u.zone = $5 AND u.electricity_tax_pct = $6 AND u.vat_pct = $7
+                           AND h.kind = $9 AND (h.kind = 'pvpc' OR h.price = $10)",
                     )
                     .bind(a.user_id)
-                    .bind(price.starts_at)
+                    .bind(slot)
                     .bind(kwh)
                     .bind(&a.tariff_url_enc)
                     .bind(&a.zone)
                     .bind(a.electricity_tax_pct)
                     .bind(a.vat_pct)
+                    .bind(hour)
+                    .bind(&a.kind)
+                    .bind(a.price)
                     .execute(&s.db)
                     .await?;
                 }
@@ -301,30 +338,31 @@ pub async fn push_tariffs(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()
     Ok(())
 }
 
-/// A Shelly account with its active meters, in the same order in all three lists.
+/// A source with its active meters, in the same order in all three lists.
 #[derive(sqlx::FromRow)]
-struct MeterAccount {
+struct MeterSource {
+    id: Uuid,
     user_id: Uuid,
     server: String,
     auth_key_enc: Vec<u8>,
     ids: Vec<Uuid>,
-    shelly_ids: Vec<String>,
+    external_ids: Vec<String>,
     channels: Vec<i16>,
 }
 
-impl MeterAccount {
-    /// Reads every meter. Fails as a whole if the account fails; otherwise, each meter separately.
+impl MeterSource {
+    /// Reads every meter. Fails as a whole if the source fails; otherwise, each meter separately.
     async fn read(&self, s: &AppState) -> anyhow::Result<Vec<(Uuid, anyhow::Result<Reading>)>> {
         let key = s.cipher.decrypt(self.user_id, "auth_key", &self.auth_key_enc)?;
         // Several channels may belong to the same device: it is requested only once.
-        let mut devices: Vec<&str> = self.shelly_ids.iter().map(String::as_str).collect();
+        let mut devices: Vec<&str> = self.external_ids.iter().map(String::as_str).collect();
         devices.sort_unstable_by_key(|d| d.to_lowercase());
         devices.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
         let results = s.shelly.read_many(&self.server, &key, &devices).await?;
         Ok(self
             .ids
             .iter()
-            .zip(&self.shelly_ids)
+            .zip(&self.external_ids)
             .zip(&self.channels)
             .map(|((id, device), channel)| {
                 let i =
@@ -343,10 +381,10 @@ impl MeterAccount {
     }
 }
 
-/// Applies `job` to each account, several at a time. One that fails doesn't stop the others.
-async fn for_each_account<F, Fut>(s: &AppState, accounts: Vec<MeterAccount>, job: F) -> anyhow::Result<()>
+/// Applies `job` to each source, several at a time. One that fails doesn't stop the others.
+async fn for_each_source<F, Fut>(s: &AppState, sources: Vec<MeterSource>, job: F) -> anyhow::Result<()>
 where
-    F: Fn(AppState, MeterAccount) -> Fut,
+    F: Fn(AppState, MeterSource) -> Fut,
     Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
 {
     let mut first_error = Ok(());
@@ -358,8 +396,8 @@ where
         }
     };
     let mut running = JoinSet::new();
-    for a in accounts {
-        if running.len() >= PARALLEL_ACCOUNTS
+    for a in sources {
+        if running.len() >= PARALLEL_SOURCES
             && let Some(r) = running.join_next().await
         {
             keep(r);
@@ -373,16 +411,16 @@ where
 }
 
 pub async fn poll_meters(s: &AppState) -> anyhow::Result<()> {
-    let accounts: Vec<MeterAccount> = sqlx::query_as(
-        "SELECT a.user_id, a.server, a.auth_key_enc, array_agg(d.id ORDER BY d.id) AS ids,
-                array_agg(d.shelly_id ORDER BY d.id) AS shelly_ids,
+    let sources: Vec<MeterSource> = sqlx::query_as(
+        "SELECT a.id, a.user_id, a.server, a.auth_key_enc, array_agg(d.id ORDER BY d.id) AS ids,
+                array_agg(d.external_id ORDER BY d.id) AS external_ids,
                 array_agg(d.channel ORDER BY d.id) AS channels
-         FROM shelly_accounts a JOIN devices d ON d.user_id = a.user_id AND d.retired_at IS NULL
-         WHERE a.server IS NOT NULL AND a.auth_key_enc IS NOT NULL GROUP BY a.user_id",
+         FROM sources a JOIN devices d ON d.source_id = a.id AND d.retired_at IS NULL
+         WHERE a.kind = 'shelly_cloud' AND a.auth_key_enc IS NOT NULL GROUP BY a.id",
     )
     .fetch_all(&s.db)
     .await?;
-    for_each_account(s, accounts, |s, a| async move {
+    for_each_source(s, sources, |s, a| async move {
         let results = match a.read(&s).await {
             Ok(r) => r,
             Err(e) => a.ids.iter().map(|id| (*id, Err(anyhow::anyhow!("{e:#}")))).collect(),
@@ -415,30 +453,30 @@ pub async fn poll_meters(s: &AppState) -> anyhow::Result<()> {
 
 /// Power every 10 seconds, only in accounts with the assistant turned on.
 pub async fn poll_fine(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
-    let accounts: Vec<MeterAccount> = sqlx::query_as(
-        "SELECT a.user_id, a.server, a.auth_key_enc, array_agg(d.id ORDER BY d.id) AS ids,
-                array_agg(d.shelly_id ORDER BY d.id) AS shelly_ids,
+    let sources: Vec<MeterSource> = sqlx::query_as(
+        "SELECT a.id, a.user_id, a.server, a.auth_key_enc, array_agg(d.id ORDER BY d.id) AS ids,
+                array_agg(d.external_id ORDER BY d.id) AS external_ids,
                 array_agg(d.channel ORDER BY d.id) AS channels
-         FROM shelly_accounts a JOIN users u ON u.id = a.user_id AND u.assistant_enabled
-         JOIN devices d ON d.user_id = a.user_id AND d.retired_at IS NULL
-         WHERE a.server IS NOT NULL AND a.auth_key_enc IS NOT NULL
-           AND (a.fine_retry_at IS NULL OR a.fine_retry_at <= $1) GROUP BY a.user_id",
+         FROM sources a JOIN users u ON u.id = a.user_id AND u.assistant_enabled
+         JOIN devices d ON d.source_id = a.id AND d.retired_at IS NULL
+         WHERE a.kind = 'shelly_cloud' AND a.auth_key_enc IS NOT NULL
+           AND (a.retry_at IS NULL OR a.retry_at <= $1) GROUP BY a.id",
     )
     .bind(now)
     .fetch_all(&s.db)
     .await?;
-    for_each_account(s, accounts, move |s, a| async move {
+    for_each_source(s, sources, move |s, a| async move {
         let results = match a.read(&s).await {
             Ok(r) => r,
             Err(e) => {
                 // 20 s, 40 s, 80 s... up to 10 minutes.
                 tracing::warn!(user = %a.user_id, error = format!("{e:#}"), "fast reading failed");
                 sqlx::query(
-                    "UPDATE shelly_accounts SET fine_failures = fine_failures + 1,
-                       fine_retry_at = $2 + least(600, 20 * power(2, least(fine_failures, 10)))
-                                            * interval '1 second' WHERE user_id = $1",
+                    "UPDATE sources SET failures = failures + 1,
+                       retry_at = $2 + least(600, 20 * power(2, least(failures, 10)))
+                                       * interval '1 second' WHERE id = $1",
                 )
-                .bind(a.user_id)
+                .bind(a.id)
                 .bind(now)
                 .execute(&s.db)
                 .await?;
@@ -462,13 +500,10 @@ pub async fn poll_fine(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
             .execute(&s.db)
             .await?;
         }
-        sqlx::query(
-            "UPDATE shelly_accounts SET fine_failures = 0, fine_retry_at = NULL
-             WHERE user_id = $1 AND fine_failures > 0",
-        )
-        .bind(a.user_id)
-        .execute(&s.db)
-        .await?;
+        sqlx::query("UPDATE sources SET failures = 0, retry_at = NULL WHERE id = $1 AND failures > 0")
+            .bind(a.id)
+            .execute(&s.db)
+            .await?;
         Ok(())
     })
     .await
@@ -507,8 +542,4 @@ pub async fn invalidate_tariff(db: &sqlx::PgPool, user: Uuid) -> sqlx::Result<()
     .execute(db)
     .await?;
     Ok(())
-}
-
-pub fn zone_of(id: &str) -> &'static Zone {
-    Zone::find(id).unwrap_or(&ZONES[0])
 }

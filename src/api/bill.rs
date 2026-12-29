@@ -7,33 +7,61 @@ use axum::{
 };
 use chrono::{Days, NaiveDate, Utc};
 use rust_decimal::Decimal;
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use utoipa::{IntoParams, ToSchema};
 
-use super::User;
 use crate::{
     AppState,
-    bill::{self, Contract, SAME_CUT},
+    account::User,
+    bill::{self, Contract, Rates, SAME_CUT, Simulation, Terms},
     energy,
     error::{AppError, AppResult},
     prices::FIRST_DAY,
+    tariff::Kind,
 };
 
 const TEN_MINUTES: Duration = Duration::from_secs(600);
 /// How long to wait for the price download before responding with what there is.
 const PATIENCE: Duration = Duration::from_secs(25);
 
-#[derive(Deserialize)]
+#[derive(Deserialize, IntoParams)]
 pub struct BillQuery {
     /// Any day of the period. Without it, today.
     date: Option<NaiveDate>,
 }
 
+#[derive(Serialize, ToSchema)]
+pub struct BillPage {
+    today: NaiveDate,
+    /// First day with usage.
+    first: Option<NaiveDate>,
+    /// Contract data. A price with no value uses the reference one.
+    terms: Option<Terms>,
+    last_cut: Option<NaiveDate>,
+    /// Regulated prices, before taxes.
+    reference: Rates,
+    /// The year's regulated prices are missing.
+    outdated: bool,
+    /// Today's.
+    tariff: Kind,
+    /// Empty without contract data.
+    bill: Option<Simulation>,
+}
+
+/// Contract and simulated bill for the period of a day.
+#[utoipa::path(
+    get,
+    path = "/bill",
+    operation_id = "get_bill",
+    tag = "Bill",
+    params(BillQuery),
+    responses((status = 200, body = BillPage)),
+)]
 pub async fn get(
     user: User,
     State(s): State<AppState>,
     Query(q): Query<BillQuery>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<BillPage>> {
     let zone = user.zone();
     let now = Utc::now();
     let today = zone.today(now);
@@ -43,22 +71,23 @@ pub async fn get(
     }
     let contract = Contract::load(&s.db, user.id).await?;
     let first = energy::first_hour(&s.db, user.id).await?;
-    let mut out = json!({
-        "today": today,
-        "first": first.map(|h| zone.today(h)),
-        "terms": contract.latest(),
-        "last_cut": contract.last_cut(),
-        "reference": bill::reference_rates(today),
-        "outdated": false,
-        "bill": null,
-    });
+    let mut out = BillPage {
+        today,
+        first: first.map(|h| zone.today(h)),
+        terms: contract.latest().cloned(),
+        last_cut: contract.last_cut(),
+        reference: contract.reference_rates(today),
+        outdated: false,
+        tariff: contract.kind(today),
+        bill: None,
+    };
     if contract.configured() {
         let (from, to) = contract.period(day);
         let needed: Vec<NaiveDate> =
             bill::prices_from(from).max(FIRST_DAY).iter_days().take_while(|d| *d <= to.min(today)).collect();
         load_prices(&s, &user, &needed).await?;
-        out["outdated"] = json!(contract.outdated(to));
-        out["bill"] = json!(bill::simulate(&s.db, user.id, zone, &contract, day, now).await?);
+        out.outdated = contract.outdated(to);
+        out.bill = bill::simulate(&s.db, user.id, zone, &contract, day, now).await?;
     }
     Ok(Json(out))
 }
@@ -81,7 +110,7 @@ async fn load_prices(s: &AppState, user: &User, days: &[NaiveDate]) -> AppResult
     Ok(())
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, ToSchema)]
 pub struct NewTerms {
     valid_from: NaiveDate,
     power_peak_kw: Decimal,
@@ -95,9 +124,17 @@ pub struct NewTerms {
     last_cut: Option<NaiveDate>,
 }
 
+/// Stores the contracted power and its prices from a day on.
+#[utoipa::path(
+    put,
+    path = "/bill",
+    operation_id = "update_bill_terms",
+    tag = "Bill",
+    responses((status = 204)),
+)]
 pub async fn update(user: User, State(s): State<AppState>, Json(r): Json<NewTerms>) -> AppResult<StatusCode> {
     let today = user.zone().today(Utc::now());
-    // The PVPC only allows up to 10 kW; some margin in case it changes.
+    // The 2.0TD access tariff reaches 15 kW; the PVPC, 10.
     let power = Decimal::new(1, 1)..=Decimal::from(15);
     if !power.contains(&r.power_peak_kw) || !power.contains(&r.power_valley_kw) {
         return Err(AppError::bad("La potencia debe estar entre 0,1 y 15 kW."));

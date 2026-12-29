@@ -2,6 +2,7 @@
 
 pub mod classify;
 pub mod detect;
+pub mod estimates;
 pub mod fridge;
 pub mod known;
 
@@ -11,10 +12,12 @@ use anyhow::Context;
 use chrono::{DateTime, NaiveTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, types::Json};
+use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::{
     AppState,
+    api::openapi::{Appliance, Guess},
     prices::{Zone, day_bounds},
 };
 use classify::{Features, LIKELY, SURE, UNKNOWN};
@@ -54,7 +57,8 @@ const EXPIRY: TimeDelta = TimeDelta::hours(24);
 /// How long to wait for the cycle announced with /perfilar.
 const PROFILE: TimeDelta = TimeDelta::hours(6);
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, ToSchema)]
+#[schema(as = Heat)]
 pub struct Span {
     pub from: DateTime<Utc>,
     pub to: DateTime<Utc>,
@@ -66,7 +70,7 @@ pub struct Span {
 
 pub type Guesses = Vec<(String, f64)>;
 
-#[derive(Debug, Clone, sqlx::FromRow, Serialize)]
+#[derive(Debug, Clone, sqlx::FromRow, Serialize, ToSchema)]
 pub struct Activation {
     pub id: Uuid,
     /// Clamp where it was seen, if it isn't the main one.
@@ -76,8 +80,13 @@ pub struct Activation {
     pub running: bool,
     pub cut: bool,
     pub wh: f64,
+    #[schema(value_type = Vec<Span>)]
     pub heats: Json<Vec<Span>>,
+    /// From most to least likely.
+    #[schema(value_type = Vec<(Guess, f64)>)]
     pub guesses: Json<Guesses>,
+    /// What a person said.
+    #[schema(value_type = Option<Appliance>)]
     pub label: Option<String>,
 }
 
@@ -562,7 +571,8 @@ const READY_ANSWERS: i64 = 20;
 const READY_SURE: i64 = 5;
 
 /// How much is left before it stops being in testing.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, ToSchema)]
+#[schema(as = AssistantProgress)]
 pub struct Progress {
     pub answered: i64,
     pub answered_needed: i64,
@@ -624,7 +634,7 @@ pub async fn ask(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
     .fetch_all(&s.db)
     .await?;
     for p in people {
-        let zone = crate::jobs::zone_of(&p.zone);
+        let zone = crate::account::zone_of(&p.zone);
         let time = now.with_timezone(&zone.tz).time();
         if time < ASK_FROM || time >= ASK_UNTIL {
             continue;
@@ -791,7 +801,7 @@ pub async fn press(
             .bind(id)
             .fetch_one(&mut *tx)
             .await?;
-            let hour = started.with_timezone(&crate::jobs::zone_of(&zone).tz).format("%H:%M");
+            let hour = started.with_timezone(&crate::account::zone_of(&zone).tz).format("%H:%M");
             if kind == "more" {
                 return Ok(Some(Reply {
                     text: format!("¿Qué era lo de las {hour}?"),

@@ -6,19 +6,23 @@ use axum::{
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use utoipa::ToSchema;
 use uuid::Uuid;
 
-use super::User;
+use super::{Created, openapi::Appliance};
 use crate::{
-    AppState, energy,
+    AppState,
+    account::User,
+    energy,
     error::{AppError, AppResult},
     jobs,
-    shelly::{MAX_DEVICES, Reading, parse_auth_key, parse_server, parse_tariff_url},
+    meters::{APPLIANCES, Reading},
+    shelly::{MAX_DEVICES, parse_auth_key, parse_server, parse_tariff_url},
 };
 
 /// Connection state. It never includes the key or the tariff URL.
-#[derive(Default, Serialize, sqlx::FromRow)]
+#[derive(Default, Serialize, sqlx::FromRow, ToSchema)]
+#[schema(as = Shelly)]
 pub struct Status {
     tariff_configured: bool,
     last_tariff_slot: Option<DateTime<Utc>>,
@@ -30,12 +34,13 @@ pub struct Status {
     meters: Vec<Meter>,
 }
 
-#[derive(Serialize, sqlx::FromRow)]
+#[derive(Serialize, sqlx::FromRow, ToSchema)]
 struct Meter {
     id: Uuid,
     name: String,
     /// Doesn't add to the home's total: it measures a line another clamp already counts.
     excluded: bool,
+    #[schema(value_type = Vec<Appliance>)]
     appliances: Vec<String>,
     device_id: String,
     channel: i16,
@@ -45,16 +50,26 @@ struct Meter {
     last_poll_error: Option<String>,
 }
 
+/// State of the connection with Shelly and its meters.
+#[utoipa::path(
+    get,
+    path = "/shelly",
+    operation_id = "get_shelly",
+    tag = "Shelly",
+    responses((status = 200, body = Status)),
+)]
 pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Status>> {
-    let status: Option<Status> = sqlx::query_as(
-        "SELECT tariff_url_enc IS NOT NULL AS tariff_configured, last_tariff_slot, last_tariff_price,
-                last_tariff_error, server FROM shelly_accounts WHERE user_id = $1",
+    let status: Status = sqlx::query_as(
+        "SELECT a.tariff_url_enc IS NOT NULL AS tariff_configured, a.last_tariff_slot, a.last_tariff_price,
+                a.last_tariff_error, c.server
+         FROM users u LEFT JOIN shelly_accounts a ON a.user_id = u.id
+         LEFT JOIN sources c ON c.user_id = u.id AND c.kind = 'shelly_cloud' WHERE u.id = $1",
     )
     .bind(user.id)
-    .fetch_optional(&s.db)
+    .fetch_one(&s.db)
     .await?;
     let meters = sqlx::query_as(
-        "SELECT id, name, role = 'sub' AS excluded, appliances, shelly_id AS device_id, channel,
+        "SELECT id, name, role = 'sub' AS excluded, appliances, external_id AS device_id, channel,
                 last_poll_at, last_poll_error,
                 (SELECT power_w FROM energy_samples WHERE device_id = d.id ORDER BY taken_at DESC LIMIT 1) AS power_w
          FROM devices d WHERE user_id = $1 AND retired_at IS NULL ORDER BY role, name, id",
@@ -62,14 +77,23 @@ pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Status
     .bind(user.id)
     .fetch_all(&s.db)
     .await?;
-    Ok(Json(Status { meters, ..status.unwrap_or_default() }))
+    Ok(Json(Status { meters, ..status }))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, ToSchema)]
+#[schema(as = ShellyTariff)]
 pub struct Tariff {
     url: String,
 }
 
+/// Stores the address the price is sent to.
+#[utoipa::path(
+    put,
+    path = "/shelly/tariff",
+    operation_id = "update_shelly_tariff",
+    tag = "Shelly",
+    responses((status = 204)),
+)]
 pub async fn put_tariff(
     user: User,
     State(s): State<AppState>,
@@ -90,6 +114,14 @@ pub async fn put_tariff(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Stops sending the price and deletes the address.
+#[utoipa::path(
+    delete,
+    path = "/shelly/tariff",
+    operation_id = "delete_shelly_tariff",
+    tag = "Shelly",
+    responses((status = 204)),
+)]
 pub async fn delete_tariff(user: User, State(s): State<AppState>) -> AppResult<StatusCode> {
     sqlx::query(
         "UPDATE shelly_accounts SET tariff_url_enc = NULL, last_tariff_slot = NULL,
@@ -102,7 +134,7 @@ pub async fn delete_tariff(user: User, State(s): State<AppState>) -> AppResult<S
 }
 
 /// Without a server or key, the account's existing ones are used.
-#[derive(Deserialize)]
+#[derive(Deserialize, ToSchema)]
 pub struct MeterAccess {
     #[serde(default)]
     server: String,
@@ -122,8 +154,8 @@ impl MeterAccess {
     async fn read(&self, s: &AppState, user: Uuid) -> AppResult<Access> {
         let (server, key) = if self.server.trim().is_empty() && self.auth_key.trim().is_empty() {
             let saved: Option<(String, Vec<u8>)> = sqlx::query_as(
-                "SELECT server, auth_key_enc FROM shelly_accounts
-                 WHERE user_id = $1 AND server IS NOT NULL AND auth_key_enc IS NOT NULL",
+                "SELECT server, auth_key_enc FROM sources
+                 WHERE user_id = $1 AND kind = 'shelly_cloud' AND auth_key_enc IS NOT NULL",
             )
             .bind(user)
             .fetch_optional(&s.db)
@@ -147,6 +179,14 @@ impl MeterAccess {
     }
 }
 
+/// Reads every channel of a device without storing anything.
+#[utoipa::path(
+    post,
+    path = "/shelly/meters/test",
+    operation_id = "test_meter",
+    tag = "Shelly",
+    responses((status = 200, body = Vec<Reading>)),
+)]
 pub async fn test_meter(
     user: User,
     State(s): State<AppState>,
@@ -155,27 +195,14 @@ pub async fn test_meter(
     Ok(Json(r.read(&s, user.id).await?.readings))
 }
 
-const APPLIANCES: &[&str] = &[
-    "washer",
-    "dryer",
-    "dishwasher",
-    "oven",
-    "hob",
-    "microwave",
-    "hair_dryer",
-    "fridge",
-    "water_heater",
-    "air",
-    "other",
-];
-
-#[derive(Deserialize)]
+#[derive(Deserialize, ToSchema)]
 pub struct MeterSettings {
     name: String,
     /// If not given, the clamp adds to the installation's total.
     #[serde(default)]
     excluded: bool,
     #[serde(default)]
+    #[schema(value_type = Vec<Appliance>)]
     appliances: Vec<String>,
 }
 
@@ -199,7 +226,7 @@ impl MeterSettings {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, ToSchema)]
 pub struct MeterNew {
     #[serde(flatten)]
     access: MeterAccess,
@@ -216,11 +243,19 @@ fn meter_name(raw: &str) -> AppResult<&str> {
     Ok(name)
 }
 
+/// Adds a meter after reading it.
+#[utoipa::path(
+    post,
+    path = "/shelly/meters",
+    operation_id = "add_meter",
+    tag = "Shelly",
+    responses((status = 200, body = Created)),
+)]
 pub async fn add_meter(
     user: User,
     State(s): State<AppState>,
     Json(r): Json<MeterNew>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<Created>> {
     let (name, appliances) = r.settings.check()?;
     let a = r.access.read(&s, user.id).await?;
     let reading = a
@@ -241,20 +276,21 @@ pub async fn add_meter(
     if count >= MAX_DEVICES as i64 {
         return Err(AppError::bad(format!("Hay un máximo de {MAX_DEVICES} medidores.")));
     }
-    sqlx::query(
-        "INSERT INTO shelly_accounts (user_id, server, auth_key_enc) VALUES ($1, $2, $3)
-         ON CONFLICT (user_id) DO UPDATE SET server = excluded.server, auth_key_enc = excluded.auth_key_enc,
-           fine_failures = 0, fine_retry_at = NULL",
+    let source: Uuid = sqlx::query_scalar(
+        "INSERT INTO sources (user_id, kind, server, auth_key_enc) VALUES ($1, 'shelly_cloud', $2, $3)
+         ON CONFLICT (user_id, kind) DO UPDATE SET server = excluded.server,
+           auth_key_enc = excluded.auth_key_enc, failures = 0, retry_at = NULL RETURNING id",
     )
     .bind(user.id)
     .bind(&a.server)
     .bind(enc)
-    .execute(&mut *tx)
+    .fetch_one(&mut *tx)
     .await?;
     let id: Option<Uuid> = sqlx::query_scalar(
-        "INSERT INTO devices (user_id, shelly_id, channel, name, role, appliances, created_at, last_poll_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $7)
-         ON CONFLICT (user_id, lower(shelly_id), channel) WHERE retired_at IS NULL DO NOTHING RETURNING id",
+        "INSERT INTO devices (user_id, source_id, external_id, channel, name, role, appliances,
+                              created_at, last_poll_at)
+         VALUES ($1, $8, $2, $3, $4, $5, $6, $7, $7)
+         ON CONFLICT (user_id, lower(external_id), channel) WHERE retired_at IS NULL DO NOTHING RETURNING id",
     )
     .bind(user.id)
     .bind(&a.device)
@@ -263,15 +299,25 @@ pub async fn add_meter(
     .bind(r.settings.role())
     .bind(appliances)
     .bind(now)
+    .bind(source)
     .fetch_optional(&mut *tx)
     .await?;
     let id = id.ok_or_else(|| AppError::bad("Ese canal ya está añadido."))?;
     tx.commit().await?;
     // The check has already read the counter: it serves as the first baseline.
     energy::record(&s.db, user.id, id, now, reading).await?;
-    Ok(Json(json!({ "id": id })))
+    Ok(Json(Created { id }))
 }
 
+/// Changes a meter's name, appliances and whether it adds to the total.
+#[utoipa::path(
+    put,
+    path = "/shelly/meters/{id}",
+    operation_id = "update_meter",
+    tag = "Shelly",
+    params(("id" = Uuid, Path, description = "Meter")),
+    responses((status = 204), (status = 404)),
+)]
 pub async fn update_meter(
     user: User,
     State(s): State<AppState>,
@@ -303,9 +349,9 @@ pub async fn update_meter(
     .await?;
     if let Some(previous) = previous {
         sqlx::query(
-            "INSERT INTO devices (user_id, shelly_id, channel, name, role, appliances, created_at,
-                                  last_poll_at, last_poll_error)
-             SELECT user_id, shelly_id, channel, name, $2, appliances, now(), last_poll_at, last_poll_error
+            "INSERT INTO devices (user_id, source_id, external_id, channel, name, role, appliances,
+                                  created_at, last_poll_at, last_poll_error)
+             SELECT user_id, source_id, external_id, channel, name, $2, appliances, now(), last_poll_at, last_poll_error
              FROM devices WHERE id = $1",
         )
         .bind(previous)
@@ -325,6 +371,14 @@ fn found(rows: u64) -> AppResult<StatusCode> {
 }
 
 /// Retires the meter and keeps its readings. With the last one, the key is deleted too.
+#[utoipa::path(
+    delete,
+    path = "/shelly/meters/{id}",
+    operation_id = "remove_meter",
+    tag = "Shelly",
+    params(("id" = Uuid, Path, description = "Meter")),
+    responses((status = 204), (status = 404)),
+)]
 pub async fn remove_meter(
     user: User,
     State(s): State<AppState>,
@@ -340,8 +394,8 @@ pub async fn remove_meter(
     .execute(&mut *tx)
     .await?;
     sqlx::query(
-        "UPDATE shelly_accounts SET server = NULL, auth_key_enc = NULL WHERE user_id = $1
-           AND NOT EXISTS (SELECT 1 FROM devices WHERE user_id = $1 AND retired_at IS NULL)",
+        "UPDATE sources c SET server = NULL, auth_key_enc = NULL WHERE user_id = $1
+           AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.source_id = c.id AND d.retired_at IS NULL)",
     )
     .bind(user.id)
     .execute(&mut *tx)

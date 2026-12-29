@@ -1,0 +1,5318 @@
+{
+  "components": {
+    "schemas": {
+      "Activation": {
+        "properties": {
+          "cut": {
+            "type": "boolean"
+          },
+          "ended_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "guesses": {
+            "description": "From most to least likely.",
+            "items": {
+              "items": false,
+              "prefixItems": [
+                {
+                  "enum": [
+                    "washer",
+                    "dryer",
+                    "dishwasher",
+                    "oven",
+                    "hob",
+                    "microwave",
+                    "hair_dryer",
+                    "fridge",
+                    "water_heater",
+                    "air",
+                    "other",
+                    "unknown"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "format": "double",
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            },
+            "type": "array"
+          },
+          "heats": {
+            "items": {
+              "$ref": "#/components/schemas/Heat"
+            },
+            "type": "array"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "label": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Appliance",
+                "description": "What a person said."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meter": {
+            "description": "Clamp where it was seen, if it isn't the main one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "wh": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "cut",
+          "ended_at",
+          "guesses",
+          "heats",
+          "id",
+          "label",
+          "meter",
+          "running",
+          "started_at",
+          "wh"
+        ],
+        "type": "object"
+      },
+      "Activations": {
+        "properties": {
+          "activations": {
+            "items": {
+              "$ref": "#/components/schemas/Activation"
+            },
+            "type": "array"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "hits": {
+            "description": "Accuracy on what already has an answer.",
+            "items": {
+              "$ref": "#/components/schemas/Hits"
+            },
+            "type": "array"
+          },
+          "identified": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Identified",
+                "description": "Usage with a name since there are fast readings."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "known": {
+            "items": {
+              "$ref": "#/components/schemas/Appliance"
+            },
+            "type": "array"
+          },
+          "likely": {
+            "format": "double",
+            "type": "number"
+          },
+          "progress": {
+            "$ref": "#/components/schemas/AssistantProgress",
+            "description": "What is left before it stops being in testing."
+          },
+          "sure": {
+            "description": "Probability from which it is assigned automatically.",
+            "format": "double",
+            "type": "number"
+          },
+          "timezone": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "activations",
+          "enabled",
+          "hits",
+          "identified",
+          "known",
+          "likely",
+          "progress",
+          "sure",
+          "timezone"
+        ],
+        "type": "object"
+      },
+      "Amounts": {
+        "description": "In €/kWh.",
+        "properties": {
+          "base_kwh": {
+            "description": "Before taxes.",
+            "format": "double",
+            "type": "number"
+          },
+          "price_kwh": {
+            "description": "With taxes.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "base_kwh",
+          "price_kwh"
+        ],
+        "type": "object"
+      },
+      "Appliance": {
+        "enum": [
+          "washer",
+          "dryer",
+          "dishwasher",
+          "oven",
+          "hob",
+          "microwave",
+          "hair_dryer",
+          "fridge",
+          "water_heater",
+          "air",
+          "other"
+        ],
+        "type": "string"
+      },
+      "AssistantProgress": {
+        "description": "How much is left before it stops being in testing.",
+        "properties": {
+          "answered": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "answered_needed": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "sure": {
+            "description": "Of the answered ones, those that would have been assigned automatically, and how many were right.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "sure_needed": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "sure_right": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "answered",
+          "answered_needed",
+          "ready",
+          "sure",
+          "sure_needed",
+          "sure_right"
+        ],
+        "type": "object"
+      },
+      "AssistantStatus": {
+        "properties": {
+          "appliances": {
+            "description": "Appliances in the home. Empty: all the known ones.",
+            "items": {
+              "$ref": "#/components/schemas/Appliance"
+            },
+            "type": "array"
+          },
+          "channel": {
+            "description": "Telegram chat that is asked.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "known": {
+            "items": {
+              "$ref": "#/components/schemas/Appliance"
+            },
+            "type": "array"
+          },
+          "people": {
+            "description": "Who can be asked.",
+            "items": {
+              "$ref": "#/components/schemas/Person"
+            },
+            "type": "array"
+          },
+          "readings": {
+            "$ref": "#/components/schemas/Readings"
+          },
+          "ready": {
+            "description": "No longer in testing.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "appliances",
+          "channel",
+          "enabled",
+          "known",
+          "people",
+          "readings",
+          "ready"
+        ],
+        "type": "object"
+      },
+      "AssistantUpdate": {
+        "properties": {
+          "appliances": {
+            "description": "Appliances in the home. With no value they don't change; empty means all known ones.",
+            "items": {
+              "$ref": "#/components/schemas/Appliance"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "channel": {
+            "description": "Telegram chat to ask. With no value it doesn't change; empty means nobody.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "type": "object"
+      },
+      "Band": {
+        "description": "Band of a price within its day.",
+        "enum": [
+          "low",
+          "mid",
+          "high"
+        ],
+        "type": "string"
+      },
+      "BandedPrice": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Price"
+          },
+          {
+            "properties": {
+              "band": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Band",
+                    "description": "Empty if the price is fixed: there are no cheap or expensive hours."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "band"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "Bill": {
+        "properties": {
+          "closed": {
+            "description": "The period has ended.",
+            "type": "boolean"
+          },
+          "filled": {
+            "description": "They were filled in with the average usage.",
+            "type": "boolean"
+          },
+          "forecast": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BillTotals",
+                "description": "At closing. Missing if it has ended or if there is no usage to start from yet."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "from": {
+            "format": "date",
+            "type": "string"
+          },
+          "missing_hours": {
+            "description": "Past hours without readings.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "now": {
+            "$ref": "#/components/schemas/BillTotals",
+            "description": "Until today, or complete if it has ended."
+          },
+          "to": {
+            "format": "date",
+            "type": "string"
+          }
+        },
+        "required": [
+          "closed",
+          "filled",
+          "forecast",
+          "from",
+          "missing_hours",
+          "now",
+          "to"
+        ],
+        "type": "object"
+      },
+      "BillLine": {
+        "properties": {
+          "amount": {
+            "format": "double",
+            "type": "number"
+          },
+          "days": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/LineKind"
+          },
+          "price": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "quantity": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "amount",
+          "days",
+          "kind",
+          "price",
+          "quantity"
+        ],
+        "type": "object"
+      },
+      "BillPage": {
+        "properties": {
+          "bill": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Bill",
+                "description": "Empty without contract data."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "first": {
+            "description": "First day with usage.",
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_cut": {
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "outdated": {
+            "description": "The year's regulated prices are missing.",
+            "type": "boolean"
+          },
+          "reference": {
+            "$ref": "#/components/schemas/BillRates",
+            "description": "Regulated prices, before taxes."
+          },
+          "tariff": {
+            "$ref": "#/components/schemas/TariffKind",
+            "description": "Today's."
+          },
+          "terms": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BillTerms",
+                "description": "Contract data. A price with no value uses the reference one."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "today": {
+            "format": "date",
+            "type": "string"
+          }
+        },
+        "required": [
+          "bill",
+          "first",
+          "last_cut",
+          "outdated",
+          "reference",
+          "tariff",
+          "terms",
+          "today"
+        ],
+        "type": "object"
+      },
+      "BillRates": {
+        "description": "Prices for one day, already resolved.",
+        "properties": {
+          "margin_kw_year": {
+            "format": "double",
+            "type": "number"
+          },
+          "meter_day": {
+            "format": "double",
+            "type": "number"
+          },
+          "peak_kw_year": {
+            "format": "double",
+            "type": "number"
+          },
+          "power_peak_kw": {
+            "format": "double",
+            "type": "number"
+          },
+          "power_valley_kw": {
+            "format": "double",
+            "type": "number"
+          },
+          "social_day": {
+            "format": "double",
+            "type": "number"
+          },
+          "valley_kw_year": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "margin_kw_year",
+          "meter_day",
+          "peak_kw_year",
+          "power_peak_kw",
+          "power_valley_kw",
+          "social_day",
+          "valley_kw_year"
+        ],
+        "type": "object"
+      },
+      "BillTax": {
+        "properties": {
+          "amount": {
+            "format": "double",
+            "type": "number"
+          },
+          "base": {
+            "format": "double",
+            "type": "number"
+          },
+          "pct": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "amount",
+          "base",
+          "pct"
+        ],
+        "type": "object"
+      },
+      "BillTerms": {
+        "properties": {
+          "margin_kw_year": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "meter_day": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "peak_kw_year": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "power_peak_kw": {
+            "format": "double",
+            "type": "number"
+          },
+          "power_valley_kw": {
+            "format": "double",
+            "type": "number"
+          },
+          "social_day": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "valid_from": {
+            "format": "date",
+            "type": "string"
+          },
+          "valley_kw_year": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "margin_kw_year",
+          "meter_day",
+          "peak_kw_year",
+          "power_peak_kw",
+          "power_valley_kw",
+          "social_day",
+          "valid_from",
+          "valley_kw_year"
+        ],
+        "type": "object"
+      },
+      "BillTotals": {
+        "properties": {
+          "days": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "electricity_tax": {
+            "$ref": "#/components/schemas/BillTax"
+          },
+          "energy": {
+            "format": "double",
+            "type": "number"
+          },
+          "energy_lines": {
+            "items": {
+              "$ref": "#/components/schemas/BillLine"
+            },
+            "type": "array"
+          },
+          "estimated_kwh": {
+            "description": "Part of `kwh` that wasn't measured.",
+            "format": "double",
+            "type": "number"
+          },
+          "from": {
+            "format": "date",
+            "type": "string"
+          },
+          "guessed_power": {
+            "description": "Some day isn't on the PVPC and its price for power is missing: the regulated one is used.",
+            "type": "boolean"
+          },
+          "kwh": {
+            "format": "double",
+            "type": "number"
+          },
+          "kwh_without_price": {
+            "description": "Usage without a price: it isn't in the amount.",
+            "format": "double",
+            "type": "number"
+          },
+          "kwh_without_toll": {
+            "description": "Usage whose tolls can't be split out: they are inside the energy cost.",
+            "format": "double",
+            "type": "number"
+          },
+          "meter": {
+            "format": "double",
+            "type": "number"
+          },
+          "power": {
+            "format": "double",
+            "type": "number"
+          },
+          "power_lines": {
+            "items": {
+              "$ref": "#/components/schemas/BillLine"
+            },
+            "type": "array"
+          },
+          "social": {
+            "format": "double",
+            "type": "number"
+          },
+          "surplus": {
+            "description": "Without solar panels there is no surplus; it is shown because the bill has the line.",
+            "format": "double",
+            "type": "number"
+          },
+          "to": {
+            "format": "date",
+            "type": "string"
+          },
+          "total": {
+            "format": "double",
+            "type": "number"
+          },
+          "vat": {
+            "$ref": "#/components/schemas/BillTax"
+          }
+        },
+        "required": [
+          "days",
+          "electricity_tax",
+          "energy",
+          "energy_lines",
+          "estimated_kwh",
+          "from",
+          "guessed_power",
+          "kwh",
+          "kwh_without_price",
+          "kwh_without_toll",
+          "meter",
+          "power",
+          "power_lines",
+          "social",
+          "surplus",
+          "to",
+          "total",
+          "vat"
+        ],
+        "type": "object"
+      },
+      "Channels": {
+        "properties": {
+          "max": {
+            "description": "How many there can be.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "recipients": {
+            "items": {
+              "$ref": "#/components/schemas/Recipient"
+            },
+            "type": "array"
+          },
+          "telegram_available": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "max",
+          "recipients",
+          "telegram_available"
+        ],
+        "type": "object"
+      },
+      "Created": {
+        "description": "What was just created.",
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "Credentials": {
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "email",
+          "password"
+        ],
+        "type": "object"
+      },
+      "CurrentTariff": {
+        "properties": {
+          "first": {
+            "description": "First day it can start.",
+            "format": "date",
+            "type": "string"
+          },
+          "flat_kwh": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/TariffKind"
+          },
+          "peak_kwh": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "price_kwh": {
+            "description": "Prices in €/kWh before taxes. Only the ones its kind uses have a value.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "starts_at": {
+            "description": "Missing if it has always been the PVPC, like the prices.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "today": {
+            "format": "date",
+            "type": "string"
+          },
+          "valid_from": {
+            "description": "Empty if it has always been the PVPC.",
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "valley_kwh": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "first",
+          "kind",
+          "today",
+          "valid_from"
+        ],
+        "type": "object"
+      },
+      "DateTotal": {
+        "properties": {
+          "date": {
+            "description": "The day, or the first one of the month.",
+            "format": "date",
+            "type": "string"
+          },
+          "total": {
+            "$ref": "#/components/schemas/Total"
+          }
+        },
+        "required": [
+          "date",
+          "total"
+        ],
+        "type": "object"
+      },
+      "DevicePart": {
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/Appliance"
+          },
+          "total": {
+            "$ref": "#/components/schemas/Total"
+          },
+          "uses": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "total",
+          "uses"
+        ],
+        "type": "object"
+      },
+      "DeviceTimeline": {
+        "properties": {
+          "cost": {
+            "description": "Without the hours that have no price.",
+            "format": "double",
+            "type": "number"
+          },
+          "cost_base": {
+            "format": "double",
+            "type": "number"
+          },
+          "detected": {
+            "description": "Recognized by the assistant, not measured by its own clamp.",
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kwh": {
+            "format": "double",
+            "type": "number"
+          },
+          "measured": {
+            "description": "Periods with readings. Outside them it isn't known whether it was used.",
+            "items": {
+              "items": false,
+              "prefixItems": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "format": "date-time",
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "on_secs": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "segments": {
+            "items": {
+              "$ref": "#/components/schemas/UsageSegment"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "cost",
+          "cost_base",
+          "detected",
+          "id",
+          "kwh",
+          "measured",
+          "name",
+          "on_secs",
+          "segments"
+        ],
+        "type": "object"
+      },
+      "DeviceUsage": {
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "appliances": {
+            "items": {
+              "$ref": "#/components/schemas/Appliance"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "parts": {
+            "description": "Appliances recognized inside this clamp. They are already in its total.",
+            "items": {
+              "$ref": "#/components/schemas/DevicePart"
+            },
+            "type": "array"
+          },
+          "power": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Power"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "series": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Total"
+            },
+            "description": "Usage of each bar. Those without any are missing.",
+            "propertyNames": {
+              "type": "string"
+            },
+            "type": "object"
+          },
+          "since": {
+            "description": "Only if it started measuring once the period had begun.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "total": {
+            "$ref": "#/components/schemas/Total"
+          },
+          "uses": {
+            "description": "Times it was used. Only in those recognized by the assistant: their usage is an estimate.\nZero: always running.",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "active",
+          "appliances",
+          "id",
+          "name",
+          "parts",
+          "power",
+          "series",
+          "since",
+          "total",
+          "uses"
+        ],
+        "type": "object"
+      },
+      "DevicesUsage": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/PeriodInfo"
+          },
+          {
+            "properties": {
+              "devices": {
+                "description": "From most to least usage.",
+                "items": {
+                  "$ref": "#/components/schemas/DeviceUsage"
+                },
+                "type": "array"
+              },
+              "rest": {
+                "$ref": "#/components/schemas/Total"
+              },
+              "slots": {
+                "description": "Every bar in the period.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              }
+            },
+            "required": [
+              "devices",
+              "rest",
+              "slots"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "EmailOnly": {
+        "properties": {
+          "email": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "email"
+        ],
+        "type": "object"
+      },
+      "Energy": {
+        "properties": {
+          "contract": {
+            "description": "The contract data is there: the fixed part is known.",
+            "type": "boolean"
+          },
+          "month": {
+            "$ref": "#/components/schemas/Total"
+          },
+          "power": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Power"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "today": {
+            "$ref": "#/components/schemas/Total"
+          }
+        },
+        "required": [
+          "contract",
+          "month",
+          "power",
+          "today"
+        ],
+        "type": "object"
+      },
+      "EnergyBars": {
+        "description": "What the chart draws in each view.",
+        "oneOf": [
+          {
+            "properties": {
+              "from": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "hours": {
+                "items": {
+                  "$ref": "#/components/schemas/HourTotal"
+                },
+                "type": "array"
+              },
+              "samples": {
+                "items": {
+                  "items": false,
+                  "prefixItems": [
+                    {
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    {
+                      "format": "double",
+                      "type": "number"
+                    }
+                  ],
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "to": {
+                "format": "date-time",
+                "type": "string"
+              }
+            },
+            "required": [
+              "from",
+              "hours",
+              "samples",
+              "to"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "days": {
+                "items": {
+                  "$ref": "#/components/schemas/DateTotal"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "days"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "months": {
+                "items": {
+                  "$ref": "#/components/schemas/DateTotal"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "months"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "EnergyHistory": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/PeriodInfo"
+          },
+          {
+            "$ref": "#/components/schemas/EnergyBars"
+          }
+        ]
+      },
+      "EnergyView": {
+        "enum": [
+          "day",
+          "month",
+          "year"
+        ],
+        "type": "string"
+      },
+      "Error": {
+        "description": "Body of every error.",
+        "properties": {
+          "error": {
+            "description": "For the user to read, in Spanish.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "type": "object"
+      },
+      "Heat": {
+        "properties": {
+          "from": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "motor": {
+            "description": "Motor after heating, not a heating phase.",
+            "type": "boolean"
+          },
+          "to": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "watts": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "watts"
+        ],
+        "type": "object"
+      },
+      "Hits": {
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/Appliance"
+          },
+          "right": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "total": {
+            "format": "int64",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "right",
+          "total"
+        ],
+        "type": "object"
+      },
+      "HourTotal": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "total": {
+            "$ref": "#/components/schemas/Total"
+          }
+        },
+        "required": [
+          "at",
+          "total"
+        ],
+        "type": "object"
+      },
+      "Identified": {
+        "description": "Usage in kWh, from the first fast reading.",
+        "properties": {
+          "from": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "kwh": {
+            "format": "double",
+            "type": "number"
+          },
+          "total_kwh": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "from",
+          "kwh",
+          "total_kwh"
+        ],
+        "type": "object"
+      },
+      "Invitation": {
+        "properties": {
+          "url": {
+            "description": "Telegram link. Empty if the invitation went by email.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "type": "object"
+      },
+      "Label": {
+        "properties": {
+          "kind": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Appliance",
+                "description": "With no value, the answer is removed."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "LineKind": {
+        "enum": [
+          "peak",
+          "flat",
+          "valley",
+          "margin",
+          "market",
+          "fixed",
+          "peak_price",
+          "flat_price",
+          "valley_price"
+        ],
+        "type": "string"
+      },
+      "Me": {
+        "properties": {
+          "electricity_tax_pct": {
+            "format": "double",
+            "type": "number"
+          },
+          "email": {
+            "type": "string"
+          },
+          "vat_pct": {
+            "format": "double",
+            "type": "number"
+          },
+          "version": {
+            "description": "Server version.",
+            "type": "string"
+          },
+          "zone": {
+            "type": "string"
+          },
+          "zones": {
+            "items": {
+              "$ref": "#/components/schemas/ZoneName"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "electricity_tax_pct",
+          "email",
+          "vat_pct",
+          "version",
+          "zone",
+          "zones"
+        ],
+        "type": "object"
+      },
+      "Meter": {
+        "properties": {
+          "appliances": {
+            "items": {
+              "$ref": "#/components/schemas/Appliance"
+            },
+            "type": "array"
+          },
+          "channel": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "excluded": {
+            "description": "Doesn't add to the home's total: it measures a line another clamp already counts.",
+            "type": "boolean"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "last_poll_at": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_poll_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "power_w": {
+            "description": "Last power read. Negative if the clamp is reversed or power is exported to the grid.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "appliances",
+          "channel",
+          "device_id",
+          "excluded",
+          "id",
+          "last_poll_at",
+          "last_poll_error",
+          "name",
+          "power_w"
+        ],
+        "type": "object"
+      },
+      "MeterAccess": {
+        "description": "Without a server or key, the account's existing ones are used.",
+        "properties": {
+          "auth_key": {
+            "type": "string"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "server": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id"
+        ],
+        "type": "object"
+      },
+      "MeterNew": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/MeterAccess"
+          },
+          {
+            "$ref": "#/components/schemas/MeterSettings"
+          },
+          {
+            "properties": {
+              "channel": {
+                "format": "int32",
+                "type": "integer"
+              }
+            },
+            "required": [
+              "channel"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "MeterSettings": {
+        "properties": {
+          "appliances": {
+            "items": {
+              "$ref": "#/components/schemas/Appliance"
+            },
+            "type": "array"
+          },
+          "excluded": {
+            "description": "If not given, the clamp adds to the installation's total.",
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "NewChannel": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "url": {
+            "description": "Telegram link for the person to open. Empty if the invitation went by email, and missing if\nit wasn't needed.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "NewRecipient": {
+        "properties": {
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/RecipientKind"
+          },
+          "name": {
+            "type": "string"
+          },
+          "receives_prices": {
+            "type": "boolean"
+          },
+          "receives_spending": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "kind",
+          "name",
+          "receives_prices",
+          "receives_spending"
+        ],
+        "type": "object"
+      },
+      "NewTariff": {
+        "properties": {
+          "flat_kwh": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/TariffKind"
+          },
+          "peak_kwh": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "price_kwh": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "valid_from": {
+            "format": "date",
+            "type": "string"
+          },
+          "valley_kwh": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "valid_from"
+        ],
+        "type": "object"
+      },
+      "NewTerms": {
+        "properties": {
+          "last_cut": {
+            "description": "Last day of the last bill. Without it, calendar months.",
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "margin_kw_year": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "meter_day": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "peak_kw_year": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "power_peak_kw": {
+            "format": "double",
+            "type": "number"
+          },
+          "power_valley_kw": {
+            "format": "double",
+            "type": "number"
+          },
+          "social_day": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "valid_from": {
+            "format": "date",
+            "type": "string"
+          },
+          "valley_kw_year": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "valid_from",
+          "power_peak_kw",
+          "power_valley_kw"
+        ],
+        "type": "object"
+      },
+      "PasswordReset": {
+        "properties": {
+          "password": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "password"
+        ],
+        "type": "object"
+      },
+      "PeriodInfo": {
+        "description": "Data shared by the responses about a period.",
+        "properties": {
+          "date": {
+            "format": "date",
+            "type": "string"
+          },
+          "first": {
+            "description": "First day with usage.",
+            "format": "date",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "today": {
+            "format": "date",
+            "type": "string"
+          },
+          "total": {
+            "$ref": "#/components/schemas/Total"
+          },
+          "view": {
+            "$ref": "#/components/schemas/EnergyView"
+          }
+        },
+        "required": [
+          "date",
+          "first",
+          "timezone",
+          "today",
+          "total",
+          "view"
+        ],
+        "type": "object"
+      },
+      "Person": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "Power": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "watts": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "at",
+          "watts"
+        ],
+        "type": "object"
+      },
+      "Price": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Amounts"
+          },
+          {
+            "properties": {
+              "duration_secs": {
+                "format": "int32",
+                "type": "integer"
+              },
+              "starts_at": {
+                "format": "date-time",
+                "type": "string"
+              }
+            },
+            "required": [
+              "duration_secs",
+              "starts_at"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "PriceDay": {
+        "properties": {
+          "band": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Band",
+                "description": "Compared with the other days in the period. Empty if the price is fixed."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "date": {
+            "format": "date",
+            "type": "string"
+          },
+          "kwh": {
+            "description": "What the home used that day. Only in the month view.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "max": {
+            "$ref": "#/components/schemas/Amounts"
+          },
+          "mean": {
+            "$ref": "#/components/schemas/Amounts"
+          },
+          "min": {
+            "$ref": "#/components/schemas/Amounts"
+          },
+          "prices": {
+            "description": "Empty in the month view.",
+            "items": {
+              "$ref": "#/components/schemas/UsedPrice"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "band",
+          "date",
+          "kwh",
+          "max",
+          "mean",
+          "min",
+          "prices"
+        ],
+        "type": "object"
+      },
+      "PriceHistory": {
+        "properties": {
+          "days": {
+            "items": {
+              "$ref": "#/components/schemas/PriceDay"
+            },
+            "type": "array"
+          },
+          "first": {
+            "description": "First day with prices.",
+            "format": "date",
+            "type": "string"
+          },
+          "from": {
+            "format": "date",
+            "type": "string"
+          },
+          "missing": {
+            "description": "Days that could not be downloaded.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "to": {
+            "description": "Last day, included.",
+            "format": "date",
+            "type": "string"
+          },
+          "view": {
+            "$ref": "#/components/schemas/PriceView"
+          }
+        },
+        "required": [
+          "days",
+          "first",
+          "from",
+          "missing",
+          "timezone",
+          "to",
+          "view"
+        ],
+        "type": "object"
+      },
+      "PriceView": {
+        "enum": [
+          "day",
+          "week",
+          "month"
+        ],
+        "type": "string"
+      },
+      "Prices": {
+        "properties": {
+          "current": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Price"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "electricity_tax_pct": {
+            "format": "double",
+            "type": "number"
+          },
+          "tariff": {
+            "$ref": "#/components/schemas/TariffKind"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "today": {
+            "$ref": "#/components/schemas/Today"
+          },
+          "vat_pct": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "current",
+          "electricity_tax_pct",
+          "tariff",
+          "timezone",
+          "today",
+          "vat_pct"
+        ],
+        "type": "object"
+      },
+      "Range": {
+        "enum": [
+          "24h",
+          "1w",
+          "1m",
+          "3m",
+          "6m",
+          "1y"
+        ],
+        "type": "string"
+      },
+      "Reading": {
+        "properties": {
+          "apparent_va": {
+            "description": "Apparent power. Not every model provides it.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "channel": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "power_w": {
+            "format": "double",
+            "type": "number"
+          },
+          "total_wh": {
+            "description": "Accumulated imported energy.",
+            "format": "double",
+            "type": "number"
+          },
+          "voltage": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "apparent_va",
+          "channel",
+          "power_w",
+          "total_wh",
+          "voltage"
+        ],
+        "type": "object"
+      },
+      "Readings": {
+        "description": "Last 24 hours of the main meters.",
+        "properties": {
+          "changes": {
+            "description": "Changes it is based on.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "count": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "first": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "has_apparent": {
+            "type": "boolean"
+          },
+          "has_voltage": {
+            "type": "boolean"
+          },
+          "last": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "refresh_median": {
+            "description": "Seconds between new Shelly values with the home above 300 W: median and 90th percentile.\nBelow that, power barely changes and the figure would be misleading.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "refresh_p90": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "changes",
+          "count",
+          "first",
+          "has_apparent",
+          "has_voltage",
+          "last",
+          "refresh_median",
+          "refresh_p90"
+        ],
+        "type": "object"
+      },
+      "Recipient": {
+        "properties": {
+          "email": {
+            "description": "Email only: a chat's identifier means nothing to anyone.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/RecipientKind"
+          },
+          "name": {
+            "type": "string"
+          },
+          "receives_prices": {
+            "type": "boolean"
+          },
+          "receives_spending": {
+            "type": "boolean"
+          },
+          "verified": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "email",
+          "id",
+          "kind",
+          "name",
+          "receives_prices",
+          "receives_spending",
+          "verified"
+        ],
+        "type": "object"
+      },
+      "RecipientKind": {
+        "enum": [
+          "email",
+          "telegram"
+        ],
+        "type": "string"
+      },
+      "RecipientPreferences": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "receives_prices": {
+            "type": "boolean"
+          },
+          "receives_spending": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "receives_prices",
+          "receives_spending"
+        ],
+        "type": "object"
+      },
+      "Settings": {
+        "properties": {
+          "electricity_tax_pct": {
+            "format": "double",
+            "type": "number"
+          },
+          "vat_pct": {
+            "format": "double",
+            "type": "number"
+          },
+          "zone": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "zone",
+          "electricity_tax_pct",
+          "vat_pct"
+        ],
+        "type": "object"
+      },
+      "Shelly": {
+        "description": "Connection state. It never includes the key or the tariff URL.",
+        "properties": {
+          "last_tariff_error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_tariff_price": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "last_tariff_slot": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "meters": {
+            "items": {
+              "$ref": "#/components/schemas/Meter"
+            },
+            "type": "array"
+          },
+          "server": {
+            "description": "Server of the stored key, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tariff_configured": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "last_tariff_error",
+          "last_tariff_price",
+          "last_tariff_slot",
+          "meters",
+          "server",
+          "tariff_configured"
+        ],
+        "type": "object"
+      },
+      "ShellyTariff": {
+        "properties": {
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "type": "object"
+      },
+      "Standby": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/StandbyPower"
+          },
+          {
+            "properties": {
+              "days_needed": {
+                "description": "Days with enough readings it takes to calculate it.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "kwh_year": {
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "year": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/YearCost"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "days_needed",
+              "kwh_year",
+              "year"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "StandbyDay": {
+        "properties": {
+          "date": {
+            "format": "date",
+            "type": "string"
+          },
+          "watts": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "date",
+          "watts"
+        ],
+        "type": "object"
+      },
+      "StandbyPower": {
+        "properties": {
+          "days": {
+            "description": "Floor of each finished day with enough readings.",
+            "items": {
+              "$ref": "#/components/schemas/StandbyDay"
+            },
+            "type": "array"
+          },
+          "days_used": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "exports": {
+            "description": "The home exports to the grid: what the clamp measures is no longer what it uses.",
+            "type": "boolean"
+          },
+          "rise": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/StandbyRise"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "watts": {
+            "description": "Median of the last `days_used` days.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "days",
+          "days_used",
+          "exports",
+          "rise",
+          "watts"
+        ],
+        "type": "object"
+      },
+      "StandbyRise": {
+        "properties": {
+          "before": {
+            "format": "double",
+            "type": "number"
+          },
+          "now": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "before",
+          "now"
+        ],
+        "type": "object"
+      },
+      "TariffKind": {
+        "enum": [
+          "pvpc",
+          "fixed",
+          "periods"
+        ],
+        "type": "string"
+      },
+      "Today": {
+        "properties": {
+          "date": {
+            "format": "date",
+            "type": "string"
+          },
+          "prices": {
+            "items": {
+              "$ref": "#/components/schemas/BandedPrice"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "date",
+          "prices"
+        ],
+        "type": "object"
+      },
+      "TokenOnly": {
+        "properties": {
+          "token": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "type": "object"
+      },
+      "Total": {
+        "properties": {
+          "cost": {
+            "format": "double",
+            "type": "number"
+          },
+          "cost_base": {
+            "format": "double",
+            "type": "number"
+          },
+          "estimated": {
+            "type": "boolean"
+          },
+          "fixed": {
+            "description": "Contracted power, social discount and meter, with taxes. Not in `cost`; only in day totals.",
+            "format": "double",
+            "type": "number"
+          },
+          "hours": {
+            "description": "Hours with data.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "kwh": {
+            "format": "double",
+            "type": "number"
+          },
+          "kwh_without_price": {
+            "description": "Usage with no known price: not included in `cost`.",
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "cost",
+          "cost_base",
+          "estimated",
+          "fixed",
+          "hours",
+          "kwh",
+          "kwh_without_price"
+        ],
+        "type": "object"
+      },
+      "UsageSegment": {
+        "properties": {
+          "band": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Band",
+                "description": "Price band; in a grouped mark, the one where most was used."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cost": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "cost_base": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "from": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "kwh": {
+            "format": "double",
+            "type": "number"
+          },
+          "on_secs": {
+            "description": "Time in use. Less than `to - from` if the mark groups several hours.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "to": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "band",
+          "cost",
+          "cost_base",
+          "from",
+          "kwh",
+          "on_secs",
+          "to"
+        ],
+        "type": "object"
+      },
+      "UsageTimeline": {
+        "properties": {
+          "devices": {
+            "items": {
+              "$ref": "#/components/schemas/DeviceTimeline"
+            },
+            "type": "array"
+          },
+          "first": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "from": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "min_watts": {
+            "description": "Power from which it counts as in use.",
+            "format": "double",
+            "type": "number"
+          },
+          "range": {
+            "$ref": "#/components/schemas/Range"
+          },
+          "step_hours": {
+            "description": "Hours grouped by each mark. With no value, the stretches are exact.",
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "ticks": {
+            "items": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "to": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "devices",
+          "first",
+          "from",
+          "min_watts",
+          "range",
+          "step_hours",
+          "ticks",
+          "timezone",
+          "to"
+        ],
+        "type": "object"
+      },
+      "UsedPrice": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/BandedPrice"
+          },
+          {
+            "properties": {
+              "kwh": {
+                "description": "What the home used in that hour.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "kwh"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "YearCost": {
+        "properties": {
+          "cost": {
+            "description": "With taxes.",
+            "format": "double",
+            "type": "number"
+          },
+          "cost_base": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "cost",
+          "cost_base"
+        ],
+        "type": "object"
+      },
+      "ZoneName": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "session": {
+        "in": "cookie",
+        "name": "wattmarea_session",
+        "type": "apiKey"
+      }
+    }
+  },
+  "info": {
+    "description": "Prices, usage and bill of a home.",
+    "license": {
+      "name": "MIT Non-Commercial"
+    },
+    "title": "Wattmarea",
+    "version": "1"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/assistant": {
+      "delete": {
+        "operationId": "clear_assistant",
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Deletes what the assistant has stored. The usage history isn't touched.",
+        "tags": [
+          "Assistant"
+        ]
+      },
+      "get": {
+        "operationId": "get_assistant",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantStatus"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Assistant settings and the state of the fast readings.",
+        "tags": [
+          "Assistant"
+        ]
+      },
+      "put": {
+        "operationId": "update_assistant",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssistantUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Payload Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Turns the assistant on or off, with its appliances and who it asks.",
+        "tags": [
+          "Assistant"
+        ]
+      }
+    },
+    "/api/assistant/activations": {
+      "get": {
+        "operationId": "get_activations",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Activations"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Appliance uses over the last 14 days, and accuracy.",
+        "tags": [
+          "Assistant"
+        ]
+      }
+    },
+    "/api/assistant/activations/{id}": {
+      "put": {
+        "operationId": "label_activation",
+        "parameters": [
+          {
+            "description": "Appliance use",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Label"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Payload Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Says which appliance a use was.",
+        "tags": [
+          "Assistant"
+        ]
+      }
+    },
+    "/api/auth/forgot": {
+      "post": {
+        "operationId": "forgot_password",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmailOnly"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Payload Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {}
+        ],
+        "summary": "Asks for a link to change the password. It answers the same if the account does not exist.",
+        "tags": [
+          "Account"
+        ]
+      }
+    },
+    "/api/auth/login": {
+      "post": {
+        "operationId": "login",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Credentials"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Payload Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {}
+        ],
+        "summary": "Opens a session, in the `wattmarea_session` cookie.",
+        "tags": [
+          "Account"
+        ]
+      }
+    },
+    "/api/auth/logout": {
+      "post": {
+        "operationId": "logout",
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {}
+        ],
+        "summary": "Closes the session, if there is one.",
+        "tags": [
+          "Account"
+        ]
+      }
+    },
+    "/api/auth/register": {
+      "post": {
+        "operationId": "register",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Credentials"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Payload Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {}
+        ],
+        "summary": "Requests an account. The link that creates it goes by email.",
+        "tags": [
+          "Account"
+        ]
+      }
+    },
+    "/api/auth/reset": {
+      "post": {
+        "operationId": "reset_password",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordReset"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Payload Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {}
+        ],
+        "summary": "Changes the password with the token in the email and closes every session.",
+        "tags": [
+          "Account"
+        ]
+      }
+    },
+    "/api/auth/verify": {
+      "post": {
+        "operationId": "verify_account",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TokenOnly"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Payload Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {}
+        ],
+        "summary": "Creates the account with the token in the email.",
+        "tags": [
+          "Account"
+        ]
+      }
+    },
+    "/api/bill": {
+      "get": {
+        "operationId": "get_bill",
+        "parameters": [
+          {
+            "description": "Any day of the period. Without it, today.",
+            "in": "query",
+            "name": "date",
+            "required": false,
+            "schema": {
+              "format": "date",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillPage"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Contract and simulated bill for the period of a day.",
+        "tags": [
+          "Bill"
+        ]
+      },
+      "put": {
+        "operationId": "update_bill_terms",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewTerms"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Payload Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Stores the contracted power and its prices from a day on.",
+        "tags": [
+          "Bill"
+        ]
+      }
+    },
+    "/api/channels": {
+      "get": {
+        "operationId": "get_channels",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Channels"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Who receives the notifications.",
+        "tags": [
+          "Notifications"
+        ]
+      },
+      "post": {
+        "operationId": "add_channel",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewRecipient"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewChannel"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Payload Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          }
+        },
+        "summary": "Adds a recipient and invites them.",
+        "tags": [
+          "Notifications"
+        ]
+      }
+    },
+    "/api/channels/{id}": {
+      "delete": {
+        "operationId": "remove_channel",
+        "parameters": [
+          {
+            "description": "Recipient",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Removes a recipient.",
+        "tags": [
+          "Notifications"
+        ]
+      },
+      "put": {
+        "operationId": "update_channel",
+        "parameters": [
+          {
+            "description": "Recipient",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecipientPreferences"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Payload Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Changes the name of a recipient and what they receive.",
+        "tags": [
+          "Notifications"
+        ]
+      }
+    },
+    "/api/channels/{id}/invite": {
+      "post": {
+        "operationId": "invite_channel",
+        "parameters": [
+          {
+            "description": "Recipient",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Invitation"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          }
+        },
+        "summary": "Invites a recipient again.",
+        "tags": [
+          "Notifications"
+        ]
+      }
+    },
+    "/api/channels/{id}/test": {
+      "post": {
+        "operationId": "test_channel",
+        "parameters": [
+          {
+            "description": "Recipient",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          }
+        },
+        "summary": "Sends a test message.",
+        "tags": [
+          "Notifications"
+        ]
+      }
+    },
+    "/api/energy": {
+      "get": {
+        "operationId": "get_energy",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Energy"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Current power, and usage and cost for today and this month.",
+        "tags": [
+          "Energy"
+        ]
+      }
+    },
+    "/api/energy/devices": {
+      "get": {
+        "operationId": "get_energy_devices",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "view",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/EnergyView"
+            }
+          },
+          {
+            "in": "query",
+            "name": "date",
+            "required": false,
+            "schema": {
+              "format": "date",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DevicesUsage"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Usage of each clamp excluded from the total, each recognized appliance and the rest of the home.",
+        "tags": [
+          "Energy"
+        ]
+      }
+    },
+    "/api/energy/history": {
+      "get": {
+        "operationId": "get_energy_history",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "view",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/EnergyView"
+            }
+          },
+          {
+            "in": "query",
+            "name": "date",
+            "required": false,
+            "schema": {
+              "format": "date",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnergyHistory"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Usage and cost for a day, a month or a year.",
+        "tags": [
+          "Energy"
+        ]
+      }
+    },
+    "/api/energy/standby": {
+      "get": {
+        "operationId": "get_standby",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Standby"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Standby power, with its cost at the recent average price.",
+        "tags": [
+          "Energy"
+        ]
+      }
+    },
+    "/api/energy/usage": {
+      "get": {
+        "operationId": "get_usage",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "range",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Range"
+            }
+          },
+          {
+            "description": "End of the period. Without it, now.",
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "format": "date-time",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageTimeline"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "When each excluded clamp was used, for the timeline.",
+        "tags": [
+          "Energy"
+        ]
+      }
+    },
+    "/api/me": {
+      "get": {
+        "operationId": "get_me",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Me"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "The account, its zone and its taxes.",
+        "tags": [
+          "Account"
+        ]
+      },
+      "put": {
+        "operationId": "update_me",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Settings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Payload Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Changes the zone and the taxes. The old taxes apply until yesterday.",
+        "tags": [
+          "Account"
+        ]
+      }
+    },
+    "/api/prices": {
+      "get": {
+        "operationId": "get_prices",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Prices"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Today's prices and the current one.",
+        "tags": [
+          "Prices"
+        ]
+      }
+    },
+    "/api/prices/history": {
+      "get": {
+        "operationId": "get_price_history",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "view",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/PriceView"
+            }
+          },
+          {
+            "in": "query",
+            "name": "date",
+            "required": false,
+            "schema": {
+              "format": "date",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PriceHistory"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Prices for a day, a week or a month. Missing past days are downloaded and stored.",
+        "tags": [
+          "Prices"
+        ]
+      }
+    },
+    "/api/recipients/confirm": {
+      "post": {
+        "operationId": "confirm_recipient",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TokenOnly"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Payload Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {}
+        ],
+        "summary": "Public: the invited person accepts from the link in the email.",
+        "tags": [
+          "Notifications"
+        ]
+      }
+    },
+    "/api/recipients/leave": {
+      "post": {
+        "operationId": "leave_recipient",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TokenOnly"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Payload Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {}
+        ],
+        "summary": "Public: unsubscribe from the link in every email. Repeating it isn't an error.",
+        "tags": [
+          "Notifications"
+        ]
+      }
+    },
+    "/api/shelly": {
+      "get": {
+        "operationId": "get_shelly",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Shelly"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "State of the connection with Shelly and its meters.",
+        "tags": [
+          "Shelly"
+        ]
+      }
+    },
+    "/api/shelly/meters": {
+      "post": {
+        "operationId": "add_meter",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MeterNew"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Created"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Payload Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Adds a meter after reading it.",
+        "tags": [
+          "Shelly"
+        ]
+      }
+    },
+    "/api/shelly/meters/test": {
+      "post": {
+        "operationId": "test_meter",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MeterAccess"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Reading"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Payload Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Reads every channel of a device without storing anything.",
+        "tags": [
+          "Shelly"
+        ]
+      }
+    },
+    "/api/shelly/meters/{id}": {
+      "delete": {
+        "operationId": "remove_meter",
+        "parameters": [
+          {
+            "description": "Meter",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Retires the meter and keeps its readings. With the last one, the key is deleted too.",
+        "tags": [
+          "Shelly"
+        ]
+      },
+      "put": {
+        "operationId": "update_meter",
+        "parameters": [
+          {
+            "description": "Meter",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MeterSettings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Payload Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Changes a meter's name, appliances and whether it adds to the total.",
+        "tags": [
+          "Shelly"
+        ]
+      }
+    },
+    "/api/shelly/tariff": {
+      "delete": {
+        "operationId": "delete_shelly_tariff",
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Stops sending the price and deletes the address.",
+        "tags": [
+          "Shelly"
+        ]
+      },
+      "put": {
+        "operationId": "update_shelly_tariff",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShellyTariff"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Payload Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Stores the address the price is sent to.",
+        "tags": [
+          "Shelly"
+        ]
+      }
+    },
+    "/api/tariff": {
+      "get": {
+        "operationId": "get_tariff",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CurrentTariff"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "What the account pays for energy now.",
+        "tags": [
+          "Tariff"
+        ]
+      },
+      "put": {
+        "operationId": "update_tariff",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewTariff"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Payload Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Changes the tariff from a day on.",
+        "tags": [
+          "Tariff"
+        ]
+      }
+    }
+  },
+  "security": [
+    {
+      "session": []
+    }
+  ]
+}

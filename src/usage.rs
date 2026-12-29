@@ -6,12 +6,14 @@ use chrono::{DateTime, Datelike, DurationRound, NaiveDate, TimeDelta, TimeZone, 
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
+use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::{
     assistant::{self, known},
     energy,
-    prices::{Band, PricePoint, Zone, bands, day_bounds},
+    prices::{Band, PricePoint, Zone, day_bounds},
+    tariff,
 };
 
 /// Average power from which it counts as in use. Below it is idle: clocks, indicator lights.
@@ -22,7 +24,7 @@ type Key = (String, i16);
 /// Start and end.
 type Span = (DateTime<Utc>, DateTime<Utc>);
 
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize, ToSchema)]
 pub enum Range {
     #[serde(rename = "24h")]
     Day,
@@ -97,7 +99,8 @@ struct Piece {
     band: Option<Band>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
+#[schema(as = UsageSegment)]
 pub struct Segment {
     pub from: DateTime<Utc>,
     pub to: DateTime<Utc>,
@@ -185,7 +188,8 @@ fn group(pieces: &[Piece], step: u32, zone: &Zone, to: DateTime<Utc>) -> Vec<Seg
         .collect()
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, ToSchema)]
+#[schema(as = DeviceTimeline)]
 pub struct DeviceUsage {
     pub id: String,
     pub name: String,
@@ -197,15 +201,16 @@ pub struct DeviceUsage {
     pub cost: Decimal,
     pub cost_base: Decimal,
     /// Periods with readings. Outside them it isn't known whether it was used.
+    #[schema(value_type = Vec<(DateTime<Utc>, DateTime<Utc>)>)]
     pub measured: Vec<Span>,
     pub segments: Vec<Segment>,
 }
 
 /// Band of each hour, compared with the others in its day.
-fn hour_bands(prices: &[PricePoint], zone: &Zone) -> HashMap<DateTime<Utc>, Band> {
+fn hour_bands(prices: &[PricePoint], zone: &Zone) -> HashMap<DateTime<Utc>, Option<Band>> {
     prices
         .chunk_by(|a, b| zone.today(a.starts_at) == zone.today(b.starts_at))
-        .flat_map(|day| day.iter().map(|p| p.starts_at).zip(bands(day)))
+        .flat_map(|day| day.iter().map(|p| p.starts_at).zip(tariff::bands(day)))
         .collect()
 }
 
@@ -229,13 +234,13 @@ pub async fn hour_prices(
     to: DateTime<Utc>,
 ) -> sqlx::Result<HashMap<DateTime<Utc>, (Decimal, Decimal)>> {
     let rows: Vec<(DateTime<Utc>, Decimal, Decimal)> = sqlx::query_as(
-        "SELECT p.hour, p.price * coalesce(e.tax_factor,
+        "SELECT h.hour, p.price * coalesce(e.tax_factor,
                     (1 + u.electricity_tax_pct / 100) * (1 + u.vat_pct / 100)), p.price
-         FROM (SELECT zone, date_trunc('hour', starts_at) AS hour, avg(price_mwh) AS price FROM prices
-               WHERE starts_at > $2 - interval '1 hour' AND starts_at < $3 GROUP BY 1, 2) p
+         FROM generate_series(date_trunc('hour', $2::timestamptz), $3::timestamptz, interval '1 hour') h(hour)
          JOIN users u ON u.id = $1
-         LEFT JOIN energy_hourly e ON e.user_id = u.id AND e.hour = p.hour
-         WHERE p.zone = coalesce(e.zone, u.zone)",
+         LEFT JOIN energy_hourly e ON e.user_id = u.id AND e.hour = h.hour
+         CROSS JOIN LATERAL hour_price(u.id, coalesce(e.zone, u.zone), h.hour) p
+         WHERE h.hour < $3 AND p.price IS NOT NULL",
     )
     .bind(user)
     .bind(from)
@@ -263,13 +268,13 @@ pub async fn of(
 ) -> anyhow::Result<Vec<DeviceUsage>> {
     // A clamp has several stages in `devices` if it stopped being excluded and was excluded again.
     let stages: HashMap<Uuid, Key> = sqlx::query_as::<_, (Uuid, String, i16)>(
-        "SELECT id, lower(shelly_id), channel FROM devices WHERE user_id = $1 AND role = 'sub'",
+        "SELECT id, lower(external_id), channel FROM devices WHERE user_id = $1 AND role = 'sub'",
     )
     .bind(user)
     .fetch_all(db)
     .await?
     .into_iter()
-    .map(|(id, shelly_id, channel)| (id, (shelly_id, channel)))
+    .map(|(id, external_id, channel)| (id, (external_id, channel)))
     .collect();
     // Only the readings in use and the ends of each measured period: over a year they are a small part.
     let steps: Vec<Step> = sqlx::query_as(
@@ -323,7 +328,7 @@ pub async fn of(
                 wh,
                 cost,
                 cost_base,
-                band: band_of.get(&share.hour).copied(),
+                band: band_of.get(&share.hour).copied().flatten(),
             });
         }
     }
@@ -344,7 +349,7 @@ pub async fn of(
     };
     let mut out = Vec::new();
     for d in energy::devices(db, user).await? {
-        let key = (d.shelly_id.clone(), d.channel);
+        let key = (d.external_id.clone(), d.channel);
         let mut measured: Vec<_> = stages
             .iter()
             .filter(|(_, k)| **k == key)
@@ -366,7 +371,14 @@ pub async fn of(
             .map(|s| {
                 let (wh, hour) = (known::wh(s), known::hour(s.from));
                 let (cost, cost_base) = price_wh(wh, price_of.get(&hour));
-                Piece { from: s.from, to: s.to, wh, cost, cost_base, band: band_of.get(&hour).copied() }
+                Piece {
+                    from: s.from,
+                    to: s.to,
+                    wh,
+                    cost,
+                    cost_base,
+                    band: band_of.get(&hour).copied().flatten(),
+                }
             })
             .collect();
         let name = match &k.meter {
