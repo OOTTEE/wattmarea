@@ -177,6 +177,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/bill/compare": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** What the bill of a period would have been with an offer and with the PVPC. It stores nothing. */
+        post: operations["compare_tariffs"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/channels": {
         parameters: {
             query?: never;
@@ -644,6 +661,7 @@ export interface components {
             /** Format: date */
             to: string;
         };
+        /** @description One line of the breakdown: quantity × price (× days). */
         BillLine: {
             /** Format: double */
             amount: number;
@@ -771,6 +789,23 @@ export interface components {
             max: number;
             recipients: components["schemas"]["Recipient"][];
             telegram_available: boolean;
+        };
+        Comparison: {
+            /** @description What the account pays, with its changes. The same as in the simulated bill. */
+            current: components["schemas"]["BillTotals"];
+            /** @description They were filled in with the average usage. */
+            filled: boolean;
+            /** Format: date */
+            from: string;
+            /** @description Past hours without readings. */
+            missing_hours: number;
+            offer: components["schemas"]["BillTotals"];
+            pvpc: components["schemas"]["BillTotals"] | null;
+            /**
+             * Format: date
+             * @description Last day counted: today if the period hasn't ended.
+             */
+            to: string;
         };
         /** @description What was just created. */
         Created: {
@@ -906,6 +941,18 @@ export interface components {
             months: components["schemas"]["DateTotal"][];
         };
         EnergyHistory: components["schemas"]["PeriodInfo"] & components["schemas"]["EnergyBars"];
+        /** @description Prices in €/kWh before taxes. Only the ones its kind uses are needed. */
+        EnergyPrices: {
+            /** Format: double */
+            flat_kwh?: number | null;
+            kind: components["schemas"]["TariffKind"];
+            /** Format: double */
+            peak_kwh?: number | null;
+            /** Format: double */
+            price_kwh?: number | null;
+            /** Format: double */
+            valley_kwh?: number | null;
+        };
         /** @enum {string} */
         EnergyView: "day" | "month" | "year";
         /** @description Body of every error. */
@@ -1015,18 +1062,9 @@ export interface components {
             receives_prices: boolean;
             receives_spending: boolean;
         };
-        NewTariff: {
-            /** Format: double */
-            flat_kwh?: number | null;
-            kind: components["schemas"]["TariffKind"];
-            /** Format: double */
-            peak_kwh?: number | null;
-            /** Format: double */
-            price_kwh?: number | null;
+        NewTariff: components["schemas"]["EnergyPrices"] & {
             /** Format: date */
             valid_from: string;
-            /** Format: double */
-            valley_kwh?: number | null;
         };
         NewTerms: {
             /**
@@ -1048,6 +1086,20 @@ export interface components {
             social_day?: number | null;
             /** Format: date */
             valid_from: string;
+            /** Format: double */
+            valley_kw_year?: number | null;
+        };
+        Offer: components["schemas"]["EnergyPrices"] & {
+            /**
+             * Format: date
+             * @description Any day of the period. Without it, today.
+             */
+            date?: string | null;
+            /**
+             * Format: double
+             * @description Prices for power, in €/kW per year before taxes. Without them, the regulated ones.
+             */
+            peak_kw_year?: number | null;
             /** Format: double */
             valley_kw_year?: number | null;
         };
@@ -1367,6 +1419,7 @@ export type BillTax = components['schemas']['BillTax'];
 export type BillTerms = components['schemas']['BillTerms'];
 export type BillTotals = components['schemas']['BillTotals'];
 export type Channels = components['schemas']['Channels'];
+export type Comparison = components['schemas']['Comparison'];
 export type Created = components['schemas']['Created'];
 export type Credentials = components['schemas']['Credentials'];
 export type CurrentTariff = components['schemas']['CurrentTariff'];
@@ -1379,6 +1432,7 @@ export type EmailOnly = components['schemas']['EmailOnly'];
 export type Energy = components['schemas']['Energy'];
 export type EnergyBars = components['schemas']['EnergyBars'];
 export type EnergyHistory = components['schemas']['EnergyHistory'];
+export type EnergyPrices = components['schemas']['EnergyPrices'];
 export type EnergyView = components['schemas']['EnergyView'];
 export type Error = components['schemas']['Error'];
 export type Heat = components['schemas']['Heat'];
@@ -1397,6 +1451,7 @@ export type NewChannel = components['schemas']['NewChannel'];
 export type NewRecipient = components['schemas']['NewRecipient'];
 export type NewTariff = components['schemas']['NewTariff'];
 export type NewTerms = components['schemas']['NewTerms'];
+export type Offer = components['schemas']['Offer'];
 export type PasswordReset = components['schemas']['PasswordReset'];
 export type PeriodInfo = components['schemas']['PeriodInfo'];
 export type Person = components['schemas']['Person'];
@@ -2173,6 +2228,84 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Payload Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unsupported Media Type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    compare_tariffs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Offer"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Comparison"];
+                };
             };
             /** @description Bad Request */
             400: {

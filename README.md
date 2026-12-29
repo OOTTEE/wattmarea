@@ -13,7 +13,7 @@ Wattmarea combines the price of each hour with what your [Shelly](https://www.sh
 ## What you can do
 
 - **Decide at a glance.** Whether now is a good time and, if not, when the price drops.
-- **Know what you really spend.** Today, this month and past years, at each hour's price, plus a simulation of your next bill.
+- **Know what you really spend.** Today, this month and past years, at each hour's price, plus a simulation of your next bill and of what it would be with another offer.
 - **See where it goes.** The usage of each appliance, and whether you run it in the expensive hours.
 - **Uncover standby power.** What the home uses when nothing is in use, with an alert if it rises.
 - **Stay informed without opening the web app.** Every night, tomorrow's prices and yesterday's spending, by Telegram or email.

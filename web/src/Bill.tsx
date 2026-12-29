@@ -1,5 +1,6 @@
 import { Fragment, useState } from "react";
 import { type BillLine, type BillPage, type BillTotals, api, fmt } from "./api";
+import { Compare } from "./Compare";
 import { shift } from "./Period";
 import { Field, Form, Note, Tabs, useAction, useLoad } from "./ui";
 
@@ -9,7 +10,7 @@ const MINUTE = 60_000;
 const number = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 6 });
 const pct = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 8 });
 const plural = (n: number, one: string, many: string) => `${number.format(n)} ${n === 1 ? one : many}`;
-const long = (date: string) =>
+export const long = (date: string) =>
   new Date(`${date}T12:00:00Z`).toLocaleDateString("es-ES", {
     day: "numeric",
     month: "long",
@@ -37,7 +38,10 @@ export function Bill() {
   return (
     <>
       {data.bill ? (
-        <Simulated data={data} bill={data.bill} error={error} go={setDate} />
+        <>
+          <Simulated data={data} bill={data.bill} error={error} go={setDate} />
+          <Compare from={data.bill.from} reference={data.reference} />
+        </>
       ) : (
         <section className="panel">
           <h2>Tu factura simulada</h2>

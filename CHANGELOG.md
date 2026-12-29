@@ -7,6 +7,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [se
 ### Added
 
 - Tariffs with a fixed price or with three periods, besides the PVPC. They are chosen in Ajustes, with the day they start. Shelly, the price notices and the bot use the price of each account's tariff, and the simulated bill has its lines.
+- «Comparar con otra tarifa», in Factura: what a bill would have been with a fixed-price or three-period offer and with the PVPC, for the same usage.
 
 ### Changed
 

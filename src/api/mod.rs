@@ -89,6 +89,7 @@ fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(prices::get))
         .routes(routes!(prices::history))
         .routes(routes!(bill::get, bill::update))
+        .routes(routes!(bill::compare))
         .routes(routes!(tariff::get, tariff::update))
         .routes(routes!(energy::get))
         .routes(routes!(energy::history))

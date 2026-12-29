@@ -2128,6 +2128,91 @@ async fn bill_adds_the_fixed_part_and_keeps_past_terms(db: PgPool) {
 }
 
 #[sqlx::test]
+async fn an_offer_is_compared_with_the_same_usage(db: PgPool) {
+    let mut s = state(db.clone(), None, None);
+    s.prices =
+        std::sync::Arc::new(PriceService::new(db.clone(), vec![Box::new(Archive(Default::default()))]));
+    let app = api::router(s);
+    let ana = user(&db, "ana@example.com").await;
+    user(&db, "luis@example.com").await;
+    let (ca, cl) = (login(&app, "ana@example.com").await, login(&app, "luis@example.com").await);
+    // All of March 2026, 1 kWh every hour. The 10th has no price.
+    let (from, to) =
+        (day_bounds(date(2026, 3, 1), ZONES[0].tz).0, day_bounds(date(2026, 4, 1), ZONES[0].tz).0);
+    add_hours(&db, ana, from, (to - from).num_hours() as i32).await;
+    let march = async || call(&app, Method::GET, "/api/bill?date=2026-03-15", &ca, Value::Null).await.body;
+    let compare =
+        async |c: &str, body: &Value| call(&app, Method::POST, "/api/bill/compare", c, body.clone()).await;
+    let offer = json!({"date": "2026-03-15", "kind": "fixed", "price_kwh": 0.2, "peak_kw_year": 36.5, "valley_kw_year": 0});
+    let with = |k: &str, v: Value| {
+        let mut o = offer.clone();
+        o[k] = v;
+        o
+    };
+    assert_eq!(compare(&ca, &offer).await.status, 400, "it needs the contracted power");
+    let terms =
+        json!({"valid_from": "2026-01-01", "power_peak_kw": 4, "power_valley_kw": 4, "margin_kw_year": 5});
+    assert_eq!(call(&app, Method::PUT, "/api/bill", &ca, terms).await.status, 204);
+    for bad in [
+        with("kind", json!("pvpc")),
+        with("price_kwh", json!(20)),
+        with("kind", json!("periods")),
+        with("peak_kw_year", json!(-1)),
+        with("date", json!("2999-01-01")),
+    ] {
+        assert_eq!(compare(&ca, &bad).await.status, 400, "{bad}");
+    }
+
+    // On the PVPC: the current one is the simulated bill, and the PVPC isn't repeated.
+    let r = compare(&ca, &offer).await.body;
+    let pvpc = march().await["bill"]["now"].clone();
+    assert_eq!((&r["current"], &r["pvpc"]), (&pvpc, &Value::Null));
+    assert_eq!(
+        (&r["from"], &r["to"], &r["missing_hours"]),
+        (&json!("2026-03-01"), &json!("2026-03-31"), &json!(0))
+    );
+    // 743 kWh × 0.2 € and 4 kW × 36.5 € × 31 ÷ 365 days, without the PVPC's margin.
+    let o = &r["offer"];
+    assert_eq!((&o["kwh"], &o["energy"], &o["power"]), (&pvpc["kwh"], &json!(148.6), &json!(12.4)));
+    assert_eq!((&o["social"], &o["meter"]), (&pvpc["social"], &pvpc["meter"]));
+    assert_eq!((&o["kwh_without_price"], &pvpc["kwh_without_price"]), (&json!(0.0), &json!(24.0)));
+    assert_eq!((&o["guessed_power"], o["total"].as_f64() > o["energy"].as_f64()), (&json!(false), true));
+    let guessed = compare(&ca, &with("peak_kw_year", Value::Null)).await.body;
+    assert_eq!(guessed["offer"]["guessed_power"], true);
+
+    // Three periods depend on each hour's toll. Without it there is no price.
+    let mut periods = with("kind", json!("periods"));
+    for (k, v) in [("peak_kwh", 0.3), ("flat_kwh", 0.2), ("valley_kwh", 0.1)] {
+        periods[k] = json!(v);
+    }
+    assert_eq!(compare(&ca, &periods).await.body["offer"]["kwh_without_price"], 743.0);
+    sqlx::query("UPDATE prices SET toll_mwh = 3").execute(&db).await.unwrap();
+    assert_eq!(compare(&ca, &periods).await.body["offer"]["energy"], 71.9);
+    let pvpc = march().await["bill"]["now"].clone();
+
+    // Contracting the offer gives what it said, and then the PVPC is the other one.
+    let said = compare(&ca, &offer).await.body["offer"].clone();
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM tariffs").fetch_one(&db).await.unwrap(), 0);
+    let fixed = json!({"kind": "fixed", "price_kwh": 0.2, "valid_from": "2026-01-01"});
+    assert_eq!(put_tariff(&app, &ca, fixed).await, 204);
+    let own = json!({"valid_from": "2026-01-01", "power_peak_kw": 4, "power_valley_kw": 4, "peak_kw_year": 36.5, "valley_kw_year": 0});
+    assert_eq!(call(&app, Method::PUT, "/api/bill", &ca, own).await.status, 204);
+    let r = compare(&ca, &periods).await.body;
+    assert_eq!((&r["current"], &march().await["bill"]["now"]), (&said, &said));
+    // With the regulated prices for power and margin, not the ones of its contract.
+    assert_eq!((&r["pvpc"]["energy"], &r["pvpc"]["social"]), (&pvpc["energy"], &pvpc["social"]));
+    let prices: Vec<_> = r["pvpc"]["power_lines"].as_array().unwrap().iter().map(|l| &l["price"]).collect();
+    assert_eq!(prices, [&json!(27.704413), &json!(0.725423), &json!(3.113)]);
+
+    // A month without readings is estimated, and it says so.
+    let r = compare(&ca, &with("date", json!("2026-04-15"))).await.body;
+    assert_eq!((&r["missing_hours"], &r["filled"]), (&json!(720), &json!(true)));
+    assert_eq!(r["offer"]["kwh"], r["current"]["kwh"]);
+
+    assert_eq!(compare(&cl, &offer).await.status, 400, "Luis has no contract: he doesn't see Ana's");
+}
+
+#[sqlx::test]
 async fn regulated_prices_come_from_the_database(db: PgPool) {
     let ana = user(&db, "ana@example.com").await;
     sqlx::query("INSERT INTO bill_terms (user_id, valid_from, power_peak_kw, power_valley_kw) VALUES ($1, '2026-01-01', 4.6, 4.6)")

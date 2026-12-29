@@ -2,13 +2,13 @@ import { useState } from "react";
 import { type CurrentTariff, type TariffKind, api } from "./api";
 import { Field, Form, Note, useAction, useLoad } from "./ui";
 
-const KINDS: [TariffKind, string][] = [
+export const KINDS: [TariffKind, string][] = [
   ["pvpc", "PVPC (mercado regulado)"],
   ["fixed", "Precio fijo a cualquier hora"],
   ["periods", "Tres periodos: punta, llano y valle"],
 ];
 
-const PRICES = {
+export const ENERGY_PRICES = {
   pvpc: [],
   fixed: [["price_kwh", "Precio de la energía (€/kWh)"]],
   periods: [
@@ -29,7 +29,7 @@ function Edit({ tariff, reload }: { tariff: CurrentTariff; reload: () => Promise
           await api("PUT", "/tariff", {
             kind,
             valid_from: from,
-            ...Object.fromEntries(PRICES[kind].map(([k]) => [k, Number(d.get(k))])),
+            ...Object.fromEntries(ENERGY_PRICES[kind].map(([k]) => [k, Number(d.get(k))])),
           });
           await reload();
           return "Guardado.";
@@ -51,9 +51,9 @@ function Edit({ tariff, reload }: { tariff: CurrentTariff; reload: () => Promise
           ))}
         </select>
       </label>
-      {PRICES[kind].length > 0 && (
+      {ENERGY_PRICES[kind].length > 0 && (
         <div className="row">
-          {PRICES[kind].map(([k, label]) => (
+          {ENERGY_PRICES[kind].map(([k, label]) => (
             <Field key={k} label={label} name={k} type="number" step="any" min={0} max={2} required defaultValue={tariff[k] ?? undefined} />
           ))}
         </div>

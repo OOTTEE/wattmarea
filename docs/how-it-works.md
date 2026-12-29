@@ -47,6 +47,7 @@ Each account has its tariff in `tariffs`, with the moment it starts. Without one
 - **Changes in contract or taxes** are stored with their date (`bill_terms`, `tax_rates`) and don't alter earlier bills. The taxes are those of the last day of the period.
 - **Hours without readings:** before the first reading or after the last one, your average usage at that hour is used, with its real price. It needs one day of readings.
 - **Forecast:** for the hours to come, that same usage and the average energy price at that hour since 14 days before the period. With a fixed price or three periods, the price of the tariff. It doesn't know about future holidays.
+- **Comparing tariffs:** the same period and usage are calculated again with the offer, and with the PVPC if the account isn't on it. The contracted power, the social discount levy, the meter and the taxes are the account's; the prices for power are the offer's or, without them, the regulated ones. It only counts until today, without the forecast, so it doesn't depend on prices nobody knows yet. Nothing is stored.
 - **Full cost:** adds the fixed part of each day with readings to the day, month and year totals. It isn't split by hour or appliance, because turning them off doesn't reduce it.
 - **It doesn't calculate** the social discount, solar surplus or the minimum tax.
 

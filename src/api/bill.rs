@@ -10,14 +10,15 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
+use super::tariff::EnergyPrices;
 use crate::{
     AppState,
     account::User,
-    bill::{self, Contract, Rates, SAME_CUT, Simulation, Terms},
+    bill::{self, Bill, Contract, Rates, SAME_CUT, Simulation, Terms},
     energy,
     error::{AppError, AppResult},
     prices::FIRST_DAY,
-    tariff::Kind,
+    tariff::{Kind, Tariff},
 };
 
 const TEN_MINUTES: Duration = Duration::from_secs(600);
@@ -82,21 +83,28 @@ pub async fn get(
         bill: None,
     };
     if contract.configured() {
-        let (from, to) = contract.period(day);
-        let needed: Vec<NaiveDate> =
-            bill::prices_from(from).max(FIRST_DAY).iter_days().take_while(|d| *d <= to.min(today)).collect();
-        load_prices(&s, &user, &needed).await?;
+        let to = contract.period(day).1;
+        load_prices(&s, &user, &contract, day, today).await?;
         out.outdated = contract.outdated(to);
         out.bill = bill::simulate(&s.db, user.id, zone, &contract, day, now).await?;
     }
     Ok(Json(out))
 }
 
-/// Downloads the days without a price or without split tolls. Same limits as the explorer.
-async fn load_prices(s: &AppState, user: &User, days: &[NaiveDate]) -> AppResult<()> {
+/// Downloads the days of the bill without a price or without split tolls. Same limits as the explorer.
+async fn load_prices(
+    s: &AppState,
+    user: &User,
+    contract: &Contract,
+    day: NaiveDate,
+    today: NaiveDate,
+) -> AppResult<()> {
+    let (from, to) = contract.period(day);
+    let days: Vec<NaiveDate> =
+        bill::prices_from(from).max(FIRST_DAY).iter_days().take_while(|d| *d <= to.min(today)).collect();
     let wanted: Vec<NaiveDate> = s
         .prices
-        .incomplete(user.zone(), days)
+        .incomplete(user.zone(), &days)
         .await?
         .into_iter()
         .filter(|d| s.limiter.hit(format!("prices:{d}"), 3, TEN_MINUTES))
@@ -108,6 +116,95 @@ async fn load_prices(s: &AppState, user: &User, days: &[NaiveDate]) -> AppResult
         tracing::warn!("the price download for the bill is taking too long");
     }
     Ok(())
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct Offer {
+    /// Any day of the period. Without it, today.
+    date: Option<NaiveDate>,
+    #[serde(flatten)]
+    prices: EnergyPrices,
+    /// Prices for power, in €/kW per year before taxes. Without them, the regulated ones.
+    peak_kw_year: Option<Decimal>,
+    valley_kw_year: Option<Decimal>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct Comparison {
+    from: NaiveDate,
+    /// Last day counted: today if the period hasn't ended.
+    to: NaiveDate,
+    /// What the account pays, with its changes. The same as in the simulated bill.
+    current: Bill,
+    offer: Bill,
+    /// Empty if the account was already on the PVPC the whole period.
+    pvpc: Option<Bill>,
+    /// Past hours without readings.
+    missing_hours: usize,
+    /// They were filled in with the average usage.
+    filled: bool,
+}
+
+/// What the bill of a period would have been with an offer and with the PVPC. It stores nothing.
+#[utoipa::path(
+    post,
+    path = "/bill/compare",
+    operation_id = "compare_tariffs",
+    tag = "Bill",
+    responses((status = 200, body = Comparison))
+)]
+pub async fn compare(
+    user: User,
+    State(s): State<AppState>,
+    Json(r): Json<Offer>,
+) -> AppResult<Json<Comparison>> {
+    let zone = user.zone();
+    let now = Utc::now();
+    let today = zone.today(now);
+    let day = r.date.unwrap_or(today);
+    if day < FIRST_DAY || day > today {
+        return Err(AppError::bad("No hay factura de esa fecha."));
+    }
+    let offer = r.prices.tariff(now)?;
+    if offer.kind == Kind::Pvpc {
+        return Err(AppError::bad("Elige una oferta de precio fijo o de tres periodos."));
+    }
+    check_yearly(&[r.peak_kw_year, r.valley_kw_year])?;
+    let contract = Contract::load(&s.db, user.id).await?;
+    let missing = || AppError::bad("Antes, pon la potencia contratada en los datos de tu contrato.");
+    if !contract.configured() {
+        return Err(missing());
+    }
+    load_prices(&s, &user, &contract, day, today).await?;
+    let simulate = async |c: &Contract| -> AppResult<Simulation> {
+        bill::simulate(&s.db, user.id, zone, c, day, now).await?.ok_or_else(missing)
+    };
+    let current = simulate(&contract).await?;
+    let offer = simulate(&contract.instead(offer, r.peak_kw_year, r.valley_kw_year)).await?;
+    let pvpc = if contract.is_pvpc(current.now.from, current.now.to) {
+        None
+    } else {
+        Some(simulate(&contract.instead(Tariff::pvpc(), None, None)).await?.now)
+    };
+    Ok(Json(Comparison {
+        from: current.now.from,
+        to: current.now.to,
+        missing_hours: current.missing_hours,
+        filled: current.filled,
+        current: current.now,
+        offer: offer.now,
+        pvpc,
+    }))
+}
+
+/// Prices for power, in €/kW per year.
+fn check_yearly(prices: &[Option<Decimal>]) -> AppResult<()> {
+    let within = |v: &Option<Decimal>| v.is_none_or(|v| (Decimal::ZERO..=Decimal::ONE_THOUSAND).contains(&v));
+    if prices.iter().all(within) { Ok(()) } else { Err(bad_price()) }
+}
+
+fn bad_price() -> AppError {
+    AppError::bad("Revisa los precios: alguno es negativo o demasiado alto.")
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -139,12 +236,10 @@ pub async fn update(user: User, State(s): State<AppState>, Json(r): Json<NewTerm
     if !power.contains(&r.power_peak_kw) || !power.contains(&r.power_valley_kw) {
         return Err(AppError::bad("La potencia debe estar entre 0,1 y 15 kW."));
     }
-    let within =
-        |v: Option<Decimal>, max: i64| v.is_none_or(|v| (Decimal::ZERO..=Decimal::from(max)).contains(&v));
-    if ![r.peak_kw_year, r.valley_kw_year, r.margin_kw_year].iter().all(|v| within(*v, 1000))
-        || ![r.social_day, r.meter_day].iter().all(|v| within(*v, 10))
-    {
-        return Err(AppError::bad("Revisa los precios: alguno es negativo o demasiado alto."));
+    check_yearly(&[r.peak_kw_year, r.valley_kw_year, r.margin_kw_year])?;
+    let daily = Decimal::ZERO..=Decimal::TEN;
+    if ![r.social_day, r.meter_day].iter().flatten().all(|v| daily.contains(v)) {
+        return Err(bad_price());
     }
     let dates = FIRST_DAY..=today;
     if !dates.contains(&r.valid_from) || r.last_cut.is_some_and(|c| !dates.contains(&c)) {

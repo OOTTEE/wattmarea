@@ -95,6 +95,7 @@ pub struct Taxes {
 }
 
 /// An account's contract, taxes and bill cut-offs, with their changes.
+#[derive(Clone)]
 pub struct Contract {
     /// From oldest to newest.
     terms: Vec<Terms>,
@@ -105,6 +106,8 @@ pub struct Contract {
     references: Vec<Reference>,
     /// From oldest to newest, with their first day. Before the first, the PVPC.
     tariffs: Vec<(NaiveDate, Tariff)>,
+    /// To compare: it replaces the account's tariffs on every day.
+    instead: Option<Tariff>,
 }
 
 /// What makes two tariffs charge the same. Without one, it is the PVPC.
@@ -152,7 +155,25 @@ impl Contract {
             cuts,
             references,
             tariffs: tariffs.map(|t| (zone.today(t.starts_at), t)).collect(),
+            instead: None,
         })
+    }
+
+    /// The same home with another tariff. Its prices for power replace the account's, which belong to
+    /// its own contract; without them, the regulated ones are used.
+    pub fn instead(&self, t: Tariff, peak_kw_year: Option<Decimal>, valley_kw_year: Option<Decimal>) -> Self {
+        let mut other = self.clone();
+        for terms in &mut other.terms {
+            (terms.peak_kw_year, terms.valley_kw_year) = (peak_kw_year, valley_kw_year);
+            terms.margin_kw_year = None;
+        }
+        other.instead = Some(t);
+        other
+    }
+
+    /// The whole period is on the PVPC.
+    pub fn is_pvpc(&self, from: NaiveDate, to: NaiveDate) -> bool {
+        self.stretches(from, to).iter().all(|(_, t)| charges(*t).0 == Kind::Pvpc)
     }
 
     pub fn configured(&self) -> bool {
@@ -178,7 +199,7 @@ impl Contract {
     }
 
     fn tariff(&self, day: NaiveDate) -> Option<&Tariff> {
-        self.tariffs.iter().rev().find(|(d, _)| *d <= day).map(|(_, t)| t)
+        self.instead.as_ref().or_else(|| self.tariffs.iter().rev().find(|(d, _)| *d <= day).map(|(_, t)| t))
     }
 
     pub fn kind(&self, day: NaiveDate) -> Kind {
@@ -188,7 +209,8 @@ impl Contract {
     /// The tariffs of a period in order, each with the moment it starts to count. Never empty.
     fn stretches(&self, from: NaiveDate, to: NaiveDate) -> Vec<(DateTime<Utc>, Option<&Tariff>)> {
         let mut out = vec![(DateTime::<Utc>::MIN_UTC, self.tariff(from))];
-        for (_, t) in self.tariffs.iter().filter(|(d, _)| *d > from && *d <= to) {
+        let changes = self.tariffs.iter().filter(|(d, _)| *d > from && *d <= to);
+        for (_, t) in changes.filter(|_| self.instead.is_none()) {
             if charges(out[out.len() - 1].1) != charges(Some(t)) {
                 out.push((t.starts_at, Some(t)));
             }
@@ -308,11 +330,11 @@ pub struct Slot {
     pub estimated: bool,
 }
 
-/// One line of the breakdown: quantity × price (× days).
 /// What a line of the bill can be. Without the PVPC, energy has its own lines.
 pub const LINE_KINDS: &[&str] =
     &["peak", "flat", "valley", "margin", "market", "fixed", "peak_price", "flat_price", "valley_price"];
 
+/// One line of the breakdown: quantity × price (× days).
 #[derive(Debug, Clone, PartialEq, Serialize, ToSchema)]
 #[schema(as = BillLine)]
 pub struct Line {
@@ -666,9 +688,9 @@ pub struct Simulation {
     pub filled: bool,
 }
 
-/// Hour, Wh, whether it is estimated, price and toll.
 /// Hour, the account's price, toll and PVPC.
 type PriceRow = (DateTime<Utc>, Option<Decimal>, Option<Decimal>, Option<Decimal>);
+/// Hour, Wh, whether it is estimated, price and toll.
 type UsageRow = (DateTime<Utc>, f64, bool, Option<Decimal>, Option<Decimal>);
 
 /// Simulates the bill that contains `day`. `None` if the contract data is missing.
@@ -682,26 +704,49 @@ pub async fn simulate(
 ) -> anyhow::Result<Option<Simulation>> {
     let (from, to) = c.period(day);
     let (start, end) = (day_bounds(from, zone.tz).0, day_bounds(to, zone.tz).1);
+    // Without a tariff to compare, the kind is null and each hour has the account's price.
+    let (kind, [price, peak, flat, valley]) =
+        c.instead.as_ref().map_or((None, [None; 4]), |t| (Some(t.kind), charges(Some(t)).1));
     let rows: Vec<UsageRow> = sqlx::query_as(
         "SELECT e.hour, e.wh, e.estimated, p.price, p.toll FROM energy_hourly e
-         CROSS JOIN LATERAL hour_price(e.user_id, e.zone, e.hour) p
+         CROSS JOIN LATERAL (
+             SELECT * FROM hour_price(e.user_id, e.zone, e.hour) WHERE $4::text IS NULL
+             UNION ALL
+             SELECT * FROM tariff_hour_price(ROW($1, $2, $4, $5, $6, $7, $8)::tariffs, e.zone, e.hour)
+             WHERE $4 IS NOT NULL
+         ) p
          WHERE e.user_id = $1 AND e.hour >= $2 AND e.hour < $3",
     )
     .bind(user)
     .bind(start - Days::new(USUAL_DAYS))
     .bind(end)
+    .bind(kind)
+    .bind(price)
+    .bind(peak)
+    .bind(flat)
+    .bind(valley)
     .fetch_all(db)
     .await?;
     let prices: Vec<PriceRow> = sqlx::query_as(
         "SELECT h.hour, p.price, p.toll, m.price
          FROM generate_series($3::timestamptz, $4::timestamptz - interval '1 hour', interval '1 hour') h(hour)
-         CROSS JOIN LATERAL hour_price($1, $2, h.hour) p
+         CROSS JOIN LATERAL (
+             SELECT * FROM hour_price($1, $2, h.hour) WHERE $5::text IS NULL
+             UNION ALL
+             SELECT * FROM tariff_hour_price(ROW($1, $3, $5, $6, $7, $8, $9)::tariffs, $2, h.hour)
+             WHERE $5 IS NOT NULL
+         ) p
          CROSS JOIN LATERAL tariff_hour_price(NULL, $2, h.hour) m",
     )
     .bind(user)
     .bind(zone.id)
     .bind(day_bounds(prices_from(from), zone.tz).0)
     .bind(end)
+    .bind(kind)
+    .bind(price)
+    .bind(peak)
+    .bind(flat)
+    .bind(valley)
     .fetch_all(db)
     .await?;
     let slot = |(hour, wh, estimated, price, toll): UsageRow| {
@@ -771,7 +816,15 @@ mod tests {
         };
         let references =
             vec![reference(d(2026, 1, 1), dec!(0.019121)), reference(d(2026, 7, 1), dec!(0.024688))];
-        Contract { terms, taxes: Vec::new(), current, cuts: Vec::new(), references, tariffs: Vec::new() }
+        Contract {
+            terms,
+            taxes: Vec::new(),
+            current,
+            cuts: Vec::new(),
+            references,
+            tariffs: Vec::new(),
+            instead: None,
+        }
     }
     fn slot(kwh: Decimal, price: Decimal, toll: Decimal) -> Slot {
         let hour = Utc.with_ymd_and_hms(2026, 10, 5, 10, 0, 0).unwrap();
