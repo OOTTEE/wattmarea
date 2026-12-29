@@ -19,6 +19,7 @@ export type {
   Energy,
   EnergyHistory,
   EnergyView,
+  FoundShelly,
   Invitation,
   Me,
   Meter,

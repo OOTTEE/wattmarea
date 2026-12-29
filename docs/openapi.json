@@ -1313,6 +1313,31 @@
         ],
         "type": "object"
       },
+      "FoundShelly": {
+        "description": "A Shelly found on the network.",
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "needs_password": {
+            "type": "boolean"
+          },
+          "supported": {
+            "description": "It can be read on the network: only the first generation.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "address",
+          "model",
+          "needs_password",
+          "supported"
+        ],
+        "type": "object"
+      },
       "Heat": {
         "properties": {
           "from": {
@@ -1444,6 +1469,24 @@
         ],
         "type": "string"
       },
+      "LocalAccess": {
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "password": {
+            "description": "Empty if the device doesn't ask for one.",
+            "type": "string"
+          },
+          "user": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "address"
+        ],
+        "type": "object"
+      },
       "Me": {
         "properties": {
           "electricity_tax_pct": {
@@ -1483,6 +1526,13 @@
       },
       "Meter": {
         "properties": {
+          "address": {
+            "description": "Address on the home network. Empty if it is read through the cloud.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "appliances": {
             "items": {
               "$ref": "#/components/schemas/Appliance"
@@ -1530,6 +1580,7 @@
           }
         },
         "required": [
+          "address",
           "appliances",
           "channel",
           "device_id",
@@ -1549,15 +1600,24 @@
             "type": "string"
           },
           "device_id": {
+            "description": "Not needed on the home network: the device itself says which one it is.",
             "type": "string"
+          },
+          "local": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LocalAccess",
+                "description": "To read it on the home network instead of through the cloud."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "server": {
             "type": "string"
           }
         },
-        "required": [
-          "device_id"
-        ],
         "type": "object"
       },
       "MeterNew": {
@@ -2248,6 +2308,10 @@
               "null"
             ]
           },
+          "local_network": {
+            "description": "The home network can be searched, and its meters read without the cloud.",
+            "type": "boolean"
+          },
           "meters": {
             "items": {
               "$ref": "#/components/schemas/Meter"
@@ -2269,6 +2333,7 @@
           "last_tariff_error",
           "last_tariff_price",
           "last_tariff_slot",
+          "local_network",
           "meters",
           "server",
           "tariff_configured"
@@ -4907,6 +4972,50 @@
         ]
       }
     },
+    "/api/shelly/local/discover": {
+      "post": {
+        "operationId": "discover_shelly",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/FoundShelly"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Searches the home network for Shelly devices. It takes a few seconds.",
+        "tags": [
+          "Shelly"
+        ]
+      }
+    },
     "/api/shelly/meters": {
       "post": {
         "operationId": "add_meter",
@@ -5257,6 +5366,112 @@
           }
         },
         "summary": "Changes a meter's name, appliances and whether it adds to the total.",
+        "tags": [
+          "Shelly"
+        ]
+      }
+    },
+    "/api/shelly/meters/{id}/source": {
+      "put": {
+        "operationId": "change_meter_source",
+        "parameters": [
+          {
+            "description": "Meter",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MeterAccess"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Payload Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Changes where a meter is read from, with its device's other clamps. It keeps their history.",
         "tags": [
           "Shelly"
         ]

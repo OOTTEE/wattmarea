@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   APPLIANCES,
   type Appliance,
+  type FoundShelly,
   type Meter,
   type Reading,
   type Shelly,
@@ -9,10 +10,16 @@ import {
   applianceNames,
   fmt,
 } from "./api";
-import { Field, Form, Note, useAction } from "./ui";
+import { Field, Form, Note, Tabs, useAction } from "./ui";
 
 const MAX = 10;
-type Access = { server?: string; auth_key?: string; device_id: string };
+type Local = { address: string; user: string; password: string };
+type Access = { server?: string; auth_key?: string; device_id?: string; local?: Local };
+type Way = "local" | "cloud";
+const WAYS: [Way, string][] = [
+  ["local", "Red local"],
+  ["cloud", "Nube de Shelly"],
+];
 const text = (d: FormData, k: string) => String(d.get(k) ?? "").trim();
 
 export function Meters({ s, reload }: { s: Shelly; reload: () => Promise<void> }) {
@@ -35,7 +42,18 @@ export function Meters({ s, reload }: { s: Shelly; reload: () => Promise<void> }
             <Row
               key={m.id}
               m={m}
+              s={s}
               busy={busy}
+              move={async (access) => {
+                let moved = false;
+                await run(async () => {
+                  await api("PUT", `/shelly/meters/${m.id}/source`, access);
+                  moved = true;
+                  await reload();
+                  return "Origen cambiado. El histórico se conserva.";
+                });
+                return moved;
+              }}
               others={s.meters.some((o) => o.id !== m.id && !o.excluded)}
               save={async (v) => {
                 let saved = false;
@@ -47,7 +65,7 @@ export function Meters({ s, reload }: { s: Shelly; reload: () => Promise<void> }
                 return saved;
               }}
               remove={() => {
-                const last = s.meters.length === 1 ? " También se borra la clave de Shelly." : "";
+                const last = s.meters.length === 1 ? " También se borra su clave o contraseña." : "";
                 if (!confirm(`¿Quitar ${m.name}? Se conservan sus lecturas.${last}`)) return;
                 void run(async () => {
                   await api("DELETE", `/shelly/meters/${m.id}`);
@@ -63,50 +81,17 @@ export function Meters({ s, reload }: { s: Shelly; reload: () => Promise<void> }
       )}
       {!open && s.meters.length < MAX && <button onClick={() => setAdding(true)}>Añadir medidor</button>}
       {open && !found && (
-        <Form
-          onSubmit={(d) =>
+        <AccessForm
+          s={s}
+          busy={busy}
+          submit="Comprobar"
+          cancel={s.meters.length > 0 ? close : undefined}
+          onSubmit={(access) =>
             run(async () => {
-              const access: Access = { device_id: text(d, "device_id") };
-              if (!s.server) Object.assign(access, { server: text(d, "server"), auth_key: text(d, "auth_key") });
               setFound({ access, readings: await api<Reading[]>("POST", "/shelly/meters/test", access) });
             })
           }
-        >
-          {s.server ? (
-            <p className="muted">Se usa la clave de Shelly que ya está guardada.</p>
-          ) : (
-            <>
-              <p className="muted">
-                En la app de Shelly: ajustes de usuario, «Clave de autorización en la nube». Ahí están el servidor y la
-                clave.
-              </p>
-              <Field label="Servidor" name="server" required placeholder="shelly-21-eu.shelly.cloud" />
-              <Field
-                label="Clave de autorización"
-                name="auth_key"
-                type="password"
-                autoComplete="off"
-                required
-                hint="Esta clave también permite controlar tus dispositivos. Se guarda cifrada y aquí solo se usa para leer."
-              />
-            </>
-          )}
-          <Field
-            label="Identificador del dispositivo"
-            name="device_id"
-            required
-            placeholder="b48a0a1cd978"
-            hint="Está en la app de Shelly, en la información del dispositivo."
-          />
-          <span className="actions">
-            <button disabled={busy}>{busy ? "Comprobando…" : "Comprobar"}</button>
-            {s.meters.length > 0 && (
-              <button type="button" className="quiet" onClick={close}>
-                Cancelar
-              </button>
-            )}
-          </span>
-        </Form>
+        />
       )}
       {open && found && (
         <NewMeter
@@ -129,17 +114,177 @@ export function Meters({ s, reload }: { s: Shelly; reload: () => Promise<void> }
   );
 }
 
+/** How to reach a device: on the home network or through the cloud. `device`: the one already added. */
+function AccessForm(props: {
+  s: Shelly;
+  busy: boolean;
+  submit: string;
+  device?: Meter;
+  cancel?: () => void;
+  onSubmit: (access: Access) => void;
+}) {
+  const { s, busy, device } = props;
+  const [way, setWay] = useState<Way>(s.local_network ? "local" : "cloud");
+  const submit = (d: FormData) => {
+    if (way === "local") {
+      const local = { address: text(d, "address"), user: text(d, "user"), password: String(d.get("password") ?? "") };
+      return props.onSubmit({ local });
+    }
+    const access: Access = { device_id: device?.device_id ?? text(d, "device_id") };
+    if (!s.server) Object.assign(access, { server: text(d, "server"), auth_key: text(d, "auth_key") });
+    props.onSubmit(access);
+  };
+  return (
+    <Form onSubmit={submit}>
+      {s.local_network && <Tabs label="De dónde se lee" value={way} options={WAYS} onChange={setWay} />}
+      {way === "local" ? <LocalFields address={device?.address} /> : <CloudFields s={s} device={device} />}
+      <span className="actions">
+        <button disabled={busy}>{busy ? "Comprobando…" : props.submit}</button>
+        {props.cancel && (
+          <button type="button" className="quiet" onClick={props.cancel}>
+            Cancelar
+          </button>
+        )}
+      </span>
+    </Form>
+  );
+}
+
+function CloudFields({ s, device }: { s: Shelly; device?: Meter }) {
+  return (
+    <>
+      {s.server ? (
+        <p className="muted">Se usa la clave de Shelly que ya está guardada.</p>
+      ) : (
+        <>
+          <p className="muted">
+            En la app de Shelly: ajustes de usuario, «Clave de autorización en la nube». Ahí están el servidor y la
+            clave.
+          </p>
+          <Field label="Servidor" name="server" required placeholder="shelly-21-eu.shelly.cloud" />
+          <Field
+            label="Clave de autorización"
+            name="auth_key"
+            type="password"
+            autoComplete="off"
+            required
+            hint="Esta clave también permite controlar tus dispositivos. Se guarda cifrada y aquí solo se usa para leer."
+          />
+        </>
+      )}
+      {!device && (
+        <Field
+          label="Identificador del dispositivo"
+          name="device_id"
+          required
+          placeholder="b48a0a1cd978"
+          hint="Está en la app de Shelly, en la información del dispositivo."
+        />
+      )}
+    </>
+  );
+}
+
+function LocalFields(props: { address?: string | null }) {
+  const { busy, note, run } = useAction();
+  const [address, setAddress] = useState(props.address ?? "");
+  const [found, setFound] = useState<FoundShelly[]>();
+  const search = () =>
+    run(async () => {
+      const list = await api<FoundShelly[]>("POST", "/shelly/local/discover");
+      setFound(list);
+      if (list.length === 0) throw new Error("No se ha encontrado ningún Shelly en la red.");
+    });
+  return (
+    <>
+      <p className="muted">
+        Wattmarea lee el Shelly directamente, sin su nube. Solo los de primera generación, como el Shelly EM.
+      </p>
+      <span className="actions">
+        <button type="button" className="quiet" disabled={busy} onClick={search}>
+          {busy ? "Buscando…" : "Buscar en mi red"}
+        </button>
+      </span>
+      <Note note={note} />
+      {found && found.length > 0 && (
+        <fieldset className="stacked">
+          <legend>Encontrados</legend>
+          {found.map((f) => (
+            <label key={f.address}>
+              <input
+                type="radio"
+                name="found"
+                disabled={!f.supported}
+                checked={address === f.address}
+                onChange={() => setAddress(f.address)}
+              />{" "}
+              {f.model} · {f.address}
+              {!f.supported ? " · solo por la nube" : f.needs_password && " · pide contraseña"}
+            </label>
+          ))}
+        </fieldset>
+      )}
+      <Field
+        label="Dirección en la red"
+        name="address"
+        required
+        inputMode="decimal"
+        placeholder="192.168.1.50"
+        value={address}
+        onChange={(e) => setAddress(e.target.value)}
+        hint="Resérvala en el router: si cambia, el medidor deja de leerse."
+      />
+      <Field label="Usuario" name="user" autoComplete="off" autoCapitalize="none" defaultValue="admin" />
+      <Field
+        label="Contraseña"
+        name="password"
+        type="password"
+        autoComplete="off"
+        hint="La del propio aparato, no la de tu cuenta de Shelly. Vacía si no pide. Se guarda cifrada."
+      />
+    </>
+  );
+}
+
 type Values = { name: string; excluded: boolean; appliances: Appliance[] };
 
 function Row(props: {
   m: Meter;
+  s: Shelly;
   others: boolean;
   busy: boolean;
+  move: (access: Access) => Promise<boolean>;
   save: (v: Values) => Promise<boolean>;
   remove: () => void;
 }) {
   const { m, busy } = props;
   const [editing, setEditing] = useState(false);
+  const [moving, setMoving] = useState(false);
+  if (moving) {
+    return (
+      <li className="editing">
+        <p>
+          <strong>De dónde se lee {m.name}</strong>
+        </p>
+        <p className="muted small">
+          Cambian todas las pinzas de este aparato. El histórico se conserva y no se cuenta nada dos veces.
+        </p>
+        <AccessForm
+          s={props.s}
+          busy={busy}
+          submit="Cambiar"
+          device={m}
+          cancel={() => setMoving(false)}
+          onSubmit={async (access) => {
+            if (await props.move(access)) {
+              setMoving(false);
+              setEditing(false);
+            }
+          }}
+        />
+      </li>
+    );
+  }
   if (editing) {
     return (
       <li className="editing">
@@ -151,6 +296,7 @@ function Row(props: {
           <Options m={m} others={props.others} />
           <p className="muted small">
             Dispositivo {m.device_id}, canal {m.channel + 1}
+            {m.address ? `, en la red local (${m.address})` : ", por la nube de Shelly"}
             {m.last_poll_at && `. Última lectura: ${fmt.when(m.last_poll_at)}`}
           </p>
           <span className="actions">
@@ -158,6 +304,11 @@ function Row(props: {
             <button type="button" className="quiet" onClick={() => setEditing(false)}>
               Cancelar
             </button>
+            {(props.s.local_network || m.address) && (
+              <button type="button" className="quiet" disabled={busy} onClick={() => setMoving(true)}>
+                Cambiar de dónde se lee
+              </button>
+            )}
             <button
               type="button"
               className="quiet danger"
@@ -180,6 +331,7 @@ function Row(props: {
           {[
             m.power_w !== null && fmt.watts(m.power_w),
             m.excluded && "excluida del total",
+            m.address && "red local",
             // A bare «Otro» says nothing.
             m.appliances.some((a) => a !== "other") && applianceNames(m.appliances),
             !m.last_poll_at && !m.last_poll_error && "primera lectura en menos de 5 minutos",

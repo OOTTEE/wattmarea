@@ -34,7 +34,7 @@ It installs with containers, with nothing to compile: **[installation guide](htt
 ```mermaid
 flowchart LR
     ree[ESIOS<br>hourly prices] --> app
-    shelly[Shelly Cloud<br>usage] <--> app
+    shelly[Shelly, cloud or home network<br>usage] <--> app
     app[Server<br>Rust] <--> db[(PostgreSQL)]
     app <--> web[Web<br>React and TypeScript]
     app <--> tg[Telegram]
