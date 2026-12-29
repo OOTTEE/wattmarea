@@ -23,6 +23,7 @@ use crate::{
         MAX_DEVICES,
         local::{FoundShelly, LocalNetwork, parse_login, same_device},
         parse_auth_key, parse_server, parse_tariff_url,
+        sources::{CLOUD, LOCAL},
     },
 };
 
@@ -192,7 +193,7 @@ impl LocalAccess {
         let server = network.parse_address(&self.address).map_err(|e| AppError::bad(e.to_string()))?;
         let key = parse_login(&self.user, &self.password).map_err(bad)?;
         let (device, readings) = s.shelly.read_local(Some(network), &server, &key).await.map_err(bad)?;
-        Ok(Access { kind: "shelly_local", server, key, device, readings })
+        Ok(Access { kind: LOCAL, server, key, device, readings })
     }
 }
 
@@ -224,7 +225,7 @@ impl MeterAccess {
         }
         let readings =
             s.shelly.read(&server, &key, &device).await.map_err(|e| AppError::bad(format!("{e:#}")))?;
-        Ok(Access { kind: "shelly_cloud", server, key, device, readings })
+        Ok(Access { kind: CLOUD, server, key, device, readings })
     }
 }
 
@@ -237,7 +238,7 @@ async fn lock(tx: &mut PgConnection, user: Uuid) -> sqlx::Result<()> {
 /// Stores the access to the source. The cloud is one per account; on the network, one per address.
 async fn save_source(s: &AppState, tx: &mut PgConnection, user: Uuid, a: &Access) -> AppResult<Uuid> {
     let sql = match a.kind {
-        "shelly_local" => {
+        LOCAL => {
             "INSERT INTO sources (user_id, kind, server, auth_key_enc) VALUES ($1, 'shelly_local', $2, $3)
              ON CONFLICT (user_id, server) WHERE kind = 'shelly_local' DO UPDATE SET
                auth_key_enc = excluded.auth_key_enc, failures = 0, retry_at = NULL RETURNING id"

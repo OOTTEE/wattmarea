@@ -18,7 +18,8 @@ use crate::{
     meters::Reading,
     notify::{self, messages},
     prices::{ZONES, day_bounds, final_kwh, tax_factor},
-    shelly::{self, local::same_device},
+    shelly,
+    sources::{self, Access, MeterSource},
     standby, tariff,
 };
 
@@ -334,58 +335,10 @@ pub async fn push_tariffs(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()
     Ok(())
 }
 
-/// A source with its active meters, in the same order in all three lists.
-#[derive(sqlx::FromRow)]
-struct MeterSource {
-    id: Uuid,
-    user_id: Uuid,
-    kind: String,
-    server: String,
-    auth_key_enc: Vec<u8>,
-    ids: Vec<Uuid>,
-    external_ids: Vec<String>,
-    channels: Vec<i16>,
-}
-
-impl MeterSource {
-    /// Reads every meter. Fails as a whole if the source fails; otherwise, each meter separately.
-    async fn read(&self, s: &AppState) -> anyhow::Result<Vec<(Uuid, anyhow::Result<Reading>)>> {
-        let key = s.cipher.decrypt(self.user_id, "auth_key", &self.auth_key_enc)?;
-        // Several channels may belong to the same device: it is requested only once.
-        let mut devices: Vec<&str> = self.external_ids.iter().map(String::as_str).collect();
-        devices.sort_unstable_by_key(|d| d.to_lowercase());
-        devices.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
-        let results = if self.kind == "shelly_local" {
-            let (mac, readings) = s.shelly.read_local(s.config.local_network, &self.server, &key).await?;
-            // The router may have given the address to another Shelly: its usage isn't this meter's.
-            let check = |d: &&str| match same_device(d, &mac) {
-                true => Ok(readings.clone()),
-                false => Err(anyhow::anyhow!("En {} ahora hay otro Shelly", self.server)),
-            };
-            devices.iter().map(check).collect()
-        } else {
-            s.shelly.read_many(&self.server, &key, &devices).await?
-        };
-        Ok(self
-            .ids
-            .iter()
-            .zip(&self.external_ids)
-            .zip(&self.channels)
-            .map(|((id, device), channel)| {
-                let i =
-                    devices.iter().position(|d| d.eq_ignore_ascii_case(device)).expect("it is in the list");
-                let reading = match &results[i] {
-                    Ok(list) => list
-                        .iter()
-                        .find(|r| r.channel == *channel)
-                        .cloned()
-                        .ok_or_else(|| anyhow::anyhow!("El canal {} no existe", channel + 1)),
-                    Err(e) => Err(anyhow::anyhow!("{e:#}")),
-                };
-                (*id, reading)
-            })
-            .collect())
-    }
+/// Reads the meters of a source, whichever kind it is.
+async fn read(s: &AppState, m: &MeterSource) -> anyhow::Result<Vec<(Uuid, anyhow::Result<Reading>)>> {
+    let key = s.cipher.decrypt(m.user_id, "auth_key", &m.auth_key_enc)?;
+    m.read(s.sources.get(&m.kind)?, &Access { server: m.server.clone(), key }).await
 }
 
 /// Applies `job` to each source, several at a time. One that fails doesn't stop the others.
@@ -418,17 +371,9 @@ where
 }
 
 pub async fn poll_meters(s: &AppState) -> anyhow::Result<()> {
-    let sources: Vec<MeterSource> = sqlx::query_as(
-        "SELECT a.id, a.user_id, a.kind, a.server, a.auth_key_enc, array_agg(d.id ORDER BY d.id) AS ids,
-                array_agg(d.external_id ORDER BY d.id) AS external_ids,
-                array_agg(d.channel ORDER BY d.id) AS channels
-         FROM sources a JOIN devices d ON d.source_id = a.id AND d.retired_at IS NULL
-         WHERE a.auth_key_enc IS NOT NULL GROUP BY a.id",
-    )
-    .fetch_all(&s.db)
-    .await?;
-    for_each_source(s, sources, |s, a| async move {
-        let results = match a.read(&s).await {
+    let list = sources::active(&s.db, &s.sources.kinds(), None).await?;
+    for_each_source(s, list, |s, a| async move {
+        let results = match read(&s, &a).await {
             Ok(r) => r,
             Err(e) => a.ids.iter().map(|id| (*id, Err(anyhow::anyhow!("{e:#}")))).collect(),
         };
@@ -443,15 +388,7 @@ pub async fn poll_meters(s: &AppState) -> anyhow::Result<()> {
             if let Some(e) = &error {
                 tracing::warn!(user = %a.user_id, device = %id, error = e, "meter not read");
             }
-            sqlx::query(
-                "UPDATE devices SET last_poll_error = $2,
-                   last_poll_at = CASE WHEN $2 IS NULL THEN $3 ELSE last_poll_at END WHERE id = $1",
-            )
-            .bind(id)
-            .bind(error)
-            .bind(at)
-            .execute(&s.db)
-            .await?;
+            sources::polled(&s.db, id, at, error).await?;
         }
         Ok(())
     })
@@ -460,57 +397,22 @@ pub async fn poll_meters(s: &AppState) -> anyhow::Result<()> {
 
 /// Power every 10 seconds, only in accounts with the assistant turned on.
 pub async fn poll_fine(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
-    let sources: Vec<MeterSource> = sqlx::query_as(
-        "SELECT a.id, a.user_id, a.kind, a.server, a.auth_key_enc, array_agg(d.id ORDER BY d.id) AS ids,
-                array_agg(d.external_id ORDER BY d.id) AS external_ids,
-                array_agg(d.channel ORDER BY d.id) AS channels
-         FROM sources a JOIN users u ON u.id = a.user_id AND u.assistant_enabled
-         JOIN devices d ON d.source_id = a.id AND d.retired_at IS NULL
-         WHERE a.auth_key_enc IS NOT NULL
-           AND (a.retry_at IS NULL OR a.retry_at <= $1) GROUP BY a.id",
-    )
-    .bind(now)
-    .fetch_all(&s.db)
-    .await?;
-    for_each_source(s, sources, move |s, a| async move {
-        let results = match a.read(&s).await {
+    let list = sources::active(&s.db, &s.sources.kinds(), Some(now)).await?;
+    for_each_source(s, list, move |s, a| async move {
+        let results = match read(&s, &a).await {
             Ok(r) => r,
             Err(e) => {
-                // 20 s, 40 s, 80 s... up to 10 minutes.
                 tracing::warn!(user = %a.user_id, error = format!("{e:#}"), "fast reading failed");
-                sqlx::query(
-                    "UPDATE sources SET failures = failures + 1,
-                       retry_at = $2 + least(600, 20 * power(2, least(failures, 10)))
-                                       * interval '1 second' WHERE id = $1",
-                )
-                .bind(a.id)
-                .bind(now)
-                .execute(&s.db)
-                .await?;
+                sources::failed(&s.db, a.id, now).await?;
                 return Ok(());
             }
         };
         let at = Utc::now();
         // A disconnected meter is already recorded by the 5-minute reading.
         for (id, r) in results.into_iter().filter_map(|(id, r)| Some((id, r.ok()?))) {
-            // If the assistant was turned off or the meter removed in the meantime, nothing is stored.
-            sqlx::query(
-                "INSERT INTO power_fine (device_id, taken_at, power_w, apparent_va, voltage)
-                 SELECT d.id, $2, $3, $4, $5 FROM devices d JOIN users u ON u.id = d.user_id
-                 WHERE d.id = $1 AND d.retired_at IS NULL AND u.assistant_enabled ON CONFLICT DO NOTHING",
-            )
-            .bind(id)
-            .bind(at)
-            .bind(r.power_w as f32)
-            .bind(r.apparent_va.map(|v| v as f32))
-            .bind(r.voltage.map(|v| v as f32))
-            .execute(&s.db)
-            .await?;
+            sources::save_power(&s.db, id, at, &r).await?;
         }
-        sqlx::query("UPDATE sources SET failures = 0, retry_at = NULL WHERE id = $1 AND failures > 0")
-            .bind(a.id)
-            .execute(&s.db)
-            .await?;
+        sources::recovered(&s.db, a.id).await?;
         Ok(())
     })
     .await

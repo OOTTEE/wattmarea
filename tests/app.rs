@@ -37,26 +37,26 @@ use wiremock::{
 const TARIFF: &str = "https://shelly-21-eu.shelly.cloud/v2/users/pp-ltu/secreto";
 
 fn state(db: PgPool, shelly: Option<&str>, telegram: Option<&str>) -> AppState {
-    AppState::new(
-        db,
-        Config {
-            database_url: String::new(),
-            bind: "127.0.0.1:0".parse().unwrap(),
-            public_url: "https://luz.example".parse().unwrap(),
-            app_secret: [1; 32],
-            web_dir: "web/dist".into(),
-            registration_open: true,
-            trust_proxy: false,
-            // Closed port: account emails fail in the background without affecting the test.
-            smtp_url: "smtp://127.0.0.1:1".into(),
-            mail_from: "a@luz.example".into(),
-            telegram_token: telegram.map(|_| "TOKEN".into()),
-            telegram_base_url: telegram.unwrap_or_default().into(),
-            shelly_base_url: shelly.map(|u| u.parse().unwrap()),
-            local_network: None,
-        },
-    )
-    .unwrap()
+    AppState::new(db, config(shelly, telegram)).unwrap()
+}
+
+fn config(shelly: Option<&str>, telegram: Option<&str>) -> Config {
+    Config {
+        database_url: String::new(),
+        bind: "127.0.0.1:0".parse().unwrap(),
+        public_url: "https://luz.example".parse().unwrap(),
+        app_secret: [1; 32],
+        web_dir: "web/dist".into(),
+        registration_open: true,
+        trust_proxy: false,
+        // Closed port: account emails fail in the background without affecting the test.
+        smtp_url: "smtp://127.0.0.1:1".into(),
+        mail_from: "a@luz.example".into(),
+        telegram_token: telegram.map(|_| "TOKEN".into()),
+        telegram_base_url: telegram.unwrap_or_default().into(),
+        shelly_base_url: shelly.map(|u| u.parse().unwrap()),
+        local_network: None,
+    }
 }
 
 async fn user(db: &PgPool, email: &str) -> Uuid {
@@ -563,11 +563,9 @@ async fn meter_falls_back_to_v1_when_v2_rejects_the_key(db: PgPool) {
 
 /// A state where the home network can be searched: it only has one address.
 fn at_home(db: PgPool, shelly: &str) -> AppState {
-    let mut s = state(db, Some(shelly), None);
-    let config = std::sync::Arc::get_mut(&mut s.config).unwrap();
-    config.local_network = Some("192.168.1.5/32".parse().unwrap());
-    config.registration_open = false;
-    s
+    let network = Some("192.168.1.5/32".parse().unwrap());
+    let config = Config { local_network: network, registration_open: false, ..config(Some(shelly), None) };
+    AppState::new(db, config).unwrap()
 }
 
 /// Both ways of reading the same Shelly EM. The one on the network asks for a password.
@@ -724,9 +722,8 @@ async fn the_home_network_is_closed_unless_the_server_allows_it(db: PgPool) {
     let body = json!({"local": {"address": "192.168.1.5"}});
     // Without the setting, and with it but with open registration.
     for network in [None, Some("192.168.1.5/32".parse().unwrap())] {
-        let mut s = state(db.clone(), Some(&shelly.uri()), None);
-        std::sync::Arc::get_mut(&mut s.config).unwrap().local_network = network;
-        let app = api::router(s);
+        let config = Config { local_network: network, ..config(Some(&shelly.uri()), None) };
+        let app = api::router(AppState::new(db.clone(), config).unwrap());
         let c = login(&app, "ana@example.com").await;
         for uri in ["/api/shelly/local/discover", "/api/shelly/meters/test"] {
             assert_eq!(call(&app, Method::POST, uri, &c, body.clone()).await.status, 400);

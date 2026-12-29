@@ -107,4 +107,5 @@ The charts in notifications use Liberation Sans (SIL OFL license, in `assets/fon
 
 - **Canary Islands:** how ESIOS applies local time is still to be confirmed; that is why it isn't offered as a zone.
 - **Another country:** implement `PriceProvider` (`src/prices/mod.rs`) and add its zone to `ZONES`.
+- **Another source of readings:** implement `EnergySource` (`src/sources/mod.rs`), add it to the list in `AppState::new` and its kind to the `sources` table, in a migration. `server` and `auth_key_enc` keep its address and its key; the key is always encrypted. The two Shelly ones, in `src/shelly/sources.rs`, are the example. The jobs don't change: they store what any source reads.
 - **Another channel:** implement `Notifier` (`src/notify/mod.rs`) and add the type to the `notification_channels` table.

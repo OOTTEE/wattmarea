@@ -53,7 +53,7 @@ version() {
 # Calculations don't know the database or the web: SQL goes in store.rs. In the assistant, run.rs joins both.
 layers() {
   local files file pattern found status=0
-  files=$(find src/{assistant,bill,energy,prices,standby,tariff,usage} -name '*.rs' ! -name store.rs) || return 1
+  files=$(find src/{assistant,bill,energy,prices,sources,standby,tariff,usage} -name '*.rs' ! -name store.rs) || return 1
   while IFS= read -r file; do
     pattern='sqlx::(query|raw_sql)|PgPool|PgConnection|Transaction|AppState|axum|reqwest'
     case $file in
