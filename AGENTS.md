@@ -78,7 +78,7 @@ Don't run two servers with the same configuration: they clash on Telegram and on
 | `src/assistant/` | `detect` finds uses, `classify` names them, `known` allocates them, `fridge` estimates the fridge, `estimates` gives the usage of each one |
 | `src/notify/`, `src/bot.rs` | Messages, PNG chart, email and Telegram; bot commands |
 | `migrations/` | Schema; applied at startup |
-| `.github/workflows/` | `check` on every push to `main` and pull request, including known vulnerabilities in dependencies; `publish` builds the image for x86 and ARM when a tag is pushed |
+| `.github/workflows/` | `check` on every push to `main` and pull request, including known vulnerabilities in dependencies; `publish` builds the image for x86 and ARM when a tag is pushed, then creates the GitHub release from `CHANGELOG.md` |
 | `.github/pull_request_template.md` | What each pull request tells, with the decision about the README and the Wiki |
 | `tests/app.rs` | Integration, with a real PostgreSQL and simulated services |
 | `web/src/` | React without a chart library; `api.gen.ts` has the response types, generated from `docs/openapi.json` by `web/openapi/`; `api.ts` calls the server and `ui.tsx` has the shared pieces |

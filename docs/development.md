@@ -80,3 +80,5 @@ To create a version from `main`: `./release.sh patch`, `minor` or `major`. It ch
 
 - `X.Y.Z` and `stable`: for 64-bit x86 and ARM; the one for your machine is downloaded. `estable` is the old name of `stable` and is still updated.
 - `X.Y.Z-amd64` and `X.Y.Z-arm64`: for a single architecture.
+
+Once the image is out, it creates the [GitHub release](https://github.com/OOTTEE/wattmarea/releases) with what `CHANGELOG.md` says about that version.
