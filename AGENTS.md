@@ -95,7 +95,7 @@ Don't run two servers with the same configuration: they clash on Telegram and on
 - **Secrets:** the Shelly key and address are stored encrypted. They don't appear in responses, errors or logs.
 - **Shelly:** one tariff per minute at most, also after a restart. If it fails or rate-limits, wait longer each time.
 - **SQL:** fixed text with `$1` parameters; never build it from data.
-- **Errors:** `AppError::bad` for what the user reads; internal details go to the log and the web app gets a generic message.
+- **Errors:** `AppError::bad` for what the user reads; internal details go to the log and the web app gets a generic message. The framework's own errors go through `error::uniform`.
 - **Tests:** they don't call real services. Shelly and Telegram are simulated with `wiremock`; price responses are in `tests/fixtures/`.
 - **GitHub Actions:** GitHub runners only, never our own. Actions pinned to a commit and no application keys.
 - **Public repository:** no personal data, real readings or a home's schedule in code, tests, screenshots or commits.

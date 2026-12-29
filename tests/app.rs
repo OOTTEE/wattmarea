@@ -194,6 +194,53 @@ async fn login_is_rate_limited_and_logout_ends_the_session(db: PgPool) {
 }
 
 #[sqlx::test]
+async fn every_error_has_the_same_format(db: PgPool) {
+    let app = api::router(state(db.clone(), None, None));
+    user(&db, "ana@example.com").await;
+    let c = login(&app, "ana@example.com").await;
+    let id = Uuid::nil();
+    let settings = json!({"name": "Casa", "receives_prices": true, "receives_spending": true}).to_string();
+    let json_type = Some("application/json");
+    for (m, uri, kind, body, status) in [
+        (Method::PUT, "/api/me".to_owned(), json_type, "{no".to_owned(), 400),
+        (Method::PUT, "/api/me".into(), json_type, "{}".into(), 422),
+        (Method::PUT, "/api/me".into(), None, "{}".into(), 415),
+        (Method::PUT, "/api/me".into(), json_type, "x".repeat(40_000), 413),
+        (Method::PUT, "/api/channels/uno".into(), json_type, settings.clone(), 400),
+        (Method::GET, "/api/bill?date=ayer".into(), None, String::new(), 400),
+        (Method::GET, "/api/prices/history?view=siglo".into(), None, String::new(), 400),
+        (Method::PATCH, "/api/me".into(), None, String::new(), 405),
+        // Ours keep their own text.
+        (Method::GET, "/api/nada".into(), None, String::new(), 404),
+        (Method::GET, "/api/bill?date=1999-01-01".into(), None, String::new(), 400),
+        (Method::DELETE, format!("/api/channels/{id}"), None, String::new(), 404),
+    ] {
+        let mut req = Request::builder().method(&m).uri(&uri).header(header::COOKIE, &c);
+        if let Some(kind) = kind {
+            req = req.header(header::CONTENT_TYPE, kind);
+        }
+        // Real servers know the length; without it the limit is noticed while reading.
+        req = req.header(header::CONTENT_LENGTH, body.len());
+        let res = app.clone().oneshot(req.body(Body::from(body)).unwrap()).await.unwrap();
+        assert_eq!(res.status(), status, "{m} {uri}");
+        assert_eq!(res.headers()[header::CONTENT_TYPE], "application/json", "{m} {uri}");
+        assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store", "{m} {uri}");
+        assert_eq!(res.headers().contains_key(header::ALLOW), status == 405, "{m} {uri}");
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        let text = body["error"].as_str().unwrap();
+        assert!(text.ends_with('.') && !text.contains("deserialize"), "{m} {uri}: {text}");
+        assert_eq!(body.as_object().unwrap().len(), 1);
+        match uri.as_str() {
+            "/api/nada" => assert_eq!(text, "No existe."),
+            "/api/bill?date=1999-01-01" => assert_eq!(text, "No hay factura de esa fecha."),
+            "/api/bill?date=ayer" => assert!(text.contains("no son válidos")),
+            _ => {}
+        }
+    }
+}
+
+#[sqlx::test]
 async fn private_routes_need_login(db: PgPool) {
     let app = api::router(state(db, None, None));
     for uri in [

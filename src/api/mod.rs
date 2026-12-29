@@ -11,6 +11,7 @@ use axum::{
     Json, Router,
     extract::{FromRequestParts, State},
     http::{HeaderName, HeaderValue, StatusCode, request::Parts},
+    middleware::map_response,
     routing::{get, post, put},
 };
 use axum_extra::extract::CookieJar;
@@ -25,7 +26,7 @@ use crate::{
     AppState,
     account::User,
     crypto::hash_token,
-    error::{AppError, AppResult},
+    error::{self, AppError, AppResult},
 };
 
 pub const SESSION_COOKIE: &str = "wattmarea_session";
@@ -91,6 +92,8 @@ pub fn router(state: AppState) -> Router {
         .route("/recipients/confirm", post(channels::confirm))
         .route("/recipients/leave", post(channels::leave))
         .fallback(not_found)
+        .layer(RequestBodyLimitLayer::new(32 * 1024))
+        .layer(map_response(error::uniform))
         .layer(SetResponseHeaderLayer::overriding(
             HeaderName::from_static("cache-control"),
             HeaderValue::from_static("no-store"),
@@ -106,7 +109,6 @@ pub fn router(state: AppState) -> Router {
         .route("/health", get(health))
         .nest("/api", api)
         .fallback_service(web)
-        .layer(RequestBodyLimitLayer::new(32 * 1024))
         .layer(header(
             "content-security-policy",
             "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",

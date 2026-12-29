@@ -8,6 +8,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [se
 
 - Regulated prices are stored in the database: a new year's prices can be added without updating Wattmarea. Bills don't change.
 
+### Fixed
+
+- An invalid request to the API always answers with an error in Spanish, instead of a technical text in English.
+
 ## [0.4.1] - 2026-12-28
 
 ### Fixed
