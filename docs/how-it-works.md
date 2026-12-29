@@ -27,22 +27,26 @@ Each account has its tariff in `tariffs`, with the moment it starts. Without one
 
 ## Simulated bill
 
-`src/bill.rs` calculates the same lines as a PVPC (2.0TD) bill and rounds each one to the cent:
+`src/bill.rs` calculates the lines of a 2.0TD bill and rounds each one to the cent. On the PVPC they are the same as on the real one:
 
 | Line | Calculation |
 |---|---|
-| Contracted power | kW × €/kW per year × days ÷ days in the year, for peak, off-peak and the retail margin |
-| Energy | kWh × PVPC of each hour. Tolls and charges are split out to show them, not added |
+| Contracted power | kW × €/kW per year × days ÷ days in the year, for peak and off-peak. On the PVPC, also the retail margin |
+| Energy, PVPC | kWh × PVPC of each hour. Tolls and charges are split out to show them, not added |
+| Energy, fixed price | kWh × the contract's price, on one line |
+| Energy, three periods | kWh × the contract's price, on one line for each period |
 | Social discount levy and meter | €/day × days |
 | Electricity tax | On contracted power, energy and the social discount levy |
 | VAT | On all of the above and the meter |
 
 - **Peak, mid-peak and off-peak** come from the toll ESIOS publishes for each hour (`prices.toll_mwh`), which already accounts for holidays and zones. The fallback source doesn't split it: those kWh go entirely into the energy cost.
 - **Regulated prices** are in the `regulated_prices` table, per country and with the date they apply from. Each year's prices must be [added](development.md#regulated-prices) when they come out in the BOE, Spain's official gazette; until then the latest ones are used and the screen says so. Each account can set its own.
+- **Outside the PVPC** the contract's prices are taken to include the tolls and the retailer's margin. Its price for power is set in Factura; without it, the regulated one is used and the screen says so.
+- **A new tariff** halfway through the period has its own lines, from its day on.
 - **Period:** it runs from one meter closing to the next. With the last day of a real bill, the others are counted in months; without it, they are calendar months.
 - **Changes in contract or taxes** are stored with their date (`bill_terms`, `tax_rates`) and don't alter earlier bills. The taxes are those of the last day of the period.
 - **Hours without readings:** before the first reading or after the last one, your average usage at that hour is used, with its real price. It needs one day of readings.
-- **Forecast:** for the hours to come, that same usage and the average energy price at that hour since 14 days before the period. It doesn't know about future holidays.
+- **Forecast:** for the hours to come, that same usage and the average energy price at that hour since 14 days before the period. With a fixed price or three periods, the price of the tariff. It doesn't know about future holidays.
 - **Full cost:** adds the fixed part of each day with readings to the day, month and year totals. It isn't split by hour or appliance, because turning them off doesn't reduce it.
 - **It doesn't calculate** the social discount, solar surplus or the minimum tax.
 

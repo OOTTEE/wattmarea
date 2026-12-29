@@ -110,7 +110,7 @@ export interface Energy {
   contract: boolean;
 }
 export interface BillLine {
-  kind: "peak" | "flat" | "valley" | "margin" | "market";
+  kind: "peak" | "flat" | "valley" | "margin" | "market" | "fixed" | "peak_price" | "flat_price" | "valley_price";
   quantity: number | null;
   price: number | null;
   days: number | null;
@@ -128,6 +128,8 @@ export interface BillTotals {
   estimated_kwh: number;
   kwh_without_price: number;
   kwh_without_toll: number;
+  /** Not on the PVPC and without its own price for power: the regulated one is used. */
+  guessed_power: boolean;
   power: number;
   power_lines: BillLine[];
   energy: number;
@@ -155,6 +157,8 @@ export interface BillPage {
   terms: (BillPrices<number | null> & { valid_from: string; power_peak_kw: number; power_valley_kw: number }) | null;
   last_cut: string | null;
   reference: BillPrices<number>;
+  /** Today's. */
+  tariff: TariffKind;
   /** The year's regulated prices are missing. */
   outdated: boolean;
   bill: {

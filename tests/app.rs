@@ -1933,6 +1933,33 @@ async fn bill_adds_the_fixed_part_and_keeps_past_terms(db: PgPool) {
     assert_eq!(bill["now"]["vat"]["pct"], 21.0);
     let after = get(&ca, "/api/energy/history?view=day&date=2026-03-01").await;
     assert_eq!(after["total"]["fixed"], one);
+
+    // A fixed price from the 21st: its usage goes on its own line and the PVPC's margin stops there.
+    assert_eq!(r["tariff"], "pvpc");
+    let fixed = json!({"kind": "fixed", "price_kwh": 0.2, "valid_from": "2026-03-21"});
+    assert_eq!(put_tariff(&app, &ca, fixed).await, 204);
+    let r = get(&ca, march).await;
+    assert_eq!((&r["tariff"], &r["bill"]["now"]["guessed_power"]), (&json!("fixed"), &json!(true)));
+    let line = &r["bill"]["now"]["energy_lines"][4];
+    // Eleven days in March, one of them with 23 hours, and ten in April without readings, estimated.
+    assert_eq!(
+        (&line["kind"], &line["quantity"], &line["amount"]),
+        (&json!("fixed"), &json!(503.0), &json!(100.6))
+    );
+    let margins: Vec<_> = r["bill"]["now"]["power_lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|l| l["kind"] == "margin")
+        .map(|l| l["days"].clone())
+        .collect();
+    assert_eq!(margins, [json!(10)]);
+    // At closing, the hours to come cost the same.
+    let contract = bill::Contract::load(&db, ana).await.unwrap();
+    let now = Utc.with_ymd_and_hms(2026, 3, 25, 12, 0, 0).unwrap();
+    let sim = bill::simulate(&db, ana, &ZONES[0], &contract, date(2026, 3, 15), now).await.unwrap().unwrap();
+    let line = &sim.forecast.unwrap().energy_lines[4];
+    assert_eq!((line.kind, line.amount), ("fixed", Decimal::new(10060, 2)));
     // A nearby cut-off corrects the previous one; without a cut-off, calendar months.
     assert_eq!(put(with("last_cut", json!("2026-06-12"))).await, 204);
     let cuts = async || -> Vec<NaiveDate> {

@@ -50,6 +50,7 @@ pub async fn get(
         "last_cut": contract.last_cut(),
         "reference": contract.reference_rates(today),
         "outdated": false,
+        "tariff": contract.kind(today),
         "bill": null,
     });
     if contract.configured() {
@@ -97,7 +98,7 @@ pub struct NewTerms {
 
 pub async fn update(user: User, State(s): State<AppState>, Json(r): Json<NewTerms>) -> AppResult<StatusCode> {
     let today = user.zone().today(Utc::now());
-    // The PVPC only allows up to 10 kW; some margin in case it changes.
+    // The 2.0TD access tariff reaches 15 kW; the PVPC, 10.
     let power = Decimal::new(1, 1)..=Decimal::from(15);
     if !power.contains(&r.power_peak_kw) || !power.contains(&r.power_valley_kw) {
         return Err(AppError::bad("La potencia debe estar entre 0,1 y 15 kW."));

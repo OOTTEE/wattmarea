@@ -25,7 +25,7 @@ Wattmarea combines the price of each hour with what your [Shelly](https://www.sh
 
 ## Try it
 
-You need the **PVPC** tariff in mainland Spain, the Balearic Islands, Ceuta or Melilla, and a 64-bit x86 or ARM machine that is always on. To measure usage, you need a **Shelly EM or Pro EM**; without one, prices and price notifications still work.
+You need a home in mainland Spain, the Balearic Islands, Ceuta or Melilla, on the **PVPC** or with a **fixed-price** or **three-period** contract, and a 64-bit x86 or ARM machine that is always on. To measure usage, you need a **Shelly EM or Pro EM**; without one, prices and price notifications still work.
 
 It installs with containers, with nothing to compile: **[installation guide](https://github.com/OOTTEE/wattmarea/wiki/Install)**.
 
@@ -59,7 +59,7 @@ flowchart LR
 
 ## Limits
 
-The bill is a simulation: your meter and the official one don't measure exactly the same. It doesn't calculate the social discount or solar surplus. The Canary Islands and the free market are not available. Prices come from [ESIOS](https://www.esios.ree.es/es/pvpc), by Red Eléctrica. Wattmarea is not affiliated with Shelly or Red Eléctrica.
+The bill is a simulation: your meter and the official one don't measure exactly the same. It doesn't calculate the social discount or solar surplus. The Canary Islands and contracts indexed to the wholesale market are not available. Prices come from [ESIOS](https://www.esios.ree.es/es/pvpc), by Red Eléctrica. Wattmarea is not affiliated with Shelly or Red Eléctrica.
 
 ## License
 
