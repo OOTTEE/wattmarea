@@ -48,7 +48,7 @@ pub async fn estimates(
         if let Some(wh) = available.get_mut(&None).and_then(|a| a.get_mut(&h.hour.hour)) {
             *wh -= h.hour.wh;
         }
-        let meter = Some(format!("{}:{}", h.shelly_id, h.channel));
+        let meter = Some(format!("{}:{}", h.external_id, h.channel));
         *available.entry(meter).or_default().entry(h.hour.hour).or_default() += h.hour.wh;
     }
     let nothing = Hours::new();
@@ -100,9 +100,9 @@ pub async fn identified(db: &PgPool, user: Uuid, now: DateTime<Utc>) -> anyhow::
         .await?
         .into_iter()
         .filter(|d| d.appliances.len() > 1)
-        .map(|d| (d.shelly_id, d.channel))
+        .map(|d| (d.external_id, d.channel))
         .collect();
-    let single = measured.iter().filter(|h| !groups.contains(&(h.shelly_id.clone(), h.channel)));
+    let single = measured.iter().filter(|h| !groups.contains(&(h.external_id.clone(), h.channel)));
     let wh = single.map(|h| h.hour.wh).sum::<f64>()
         + detected.iter().flat_map(|(_, hours)| hours).map(|h| h.wh).sum::<f64>();
     Ok((total > 0.0).then(|| Identified { from, kwh: (wh / 1000.0).min(total), total_kwh: total }))

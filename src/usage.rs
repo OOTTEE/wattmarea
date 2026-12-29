@@ -264,13 +264,13 @@ pub async fn of(
 ) -> anyhow::Result<Vec<DeviceUsage>> {
     // A clamp has several stages in `devices` if it stopped being excluded and was excluded again.
     let stages: HashMap<Uuid, Key> = sqlx::query_as::<_, (Uuid, String, i16)>(
-        "SELECT id, lower(shelly_id), channel FROM devices WHERE user_id = $1 AND role = 'sub'",
+        "SELECT id, lower(external_id), channel FROM devices WHERE user_id = $1 AND role = 'sub'",
     )
     .bind(user)
     .fetch_all(db)
     .await?
     .into_iter()
-    .map(|(id, shelly_id, channel)| (id, (shelly_id, channel)))
+    .map(|(id, external_id, channel)| (id, (external_id, channel)))
     .collect();
     // Only the readings in use and the ends of each measured period: over a year they are a small part.
     let steps: Vec<Step> = sqlx::query_as(
@@ -345,7 +345,7 @@ pub async fn of(
     };
     let mut out = Vec::new();
     for d in energy::devices(db, user).await? {
-        let key = (d.shelly_id.clone(), d.channel);
+        let key = (d.external_id.clone(), d.channel);
         let mut measured: Vec<_> = stages
             .iter()
             .filter(|(_, k)| **k == key)

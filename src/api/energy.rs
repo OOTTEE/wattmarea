@@ -197,7 +197,7 @@ pub async fn devices(
     for d in energy::devices(&s.db, user.id).await? {
         let mut of_device = Total::default();
         let mut series: BTreeMap<String, Total> = BTreeMap::new();
-        for h in hours.iter().filter(|h| h.shelly_id == d.shelly_id && h.channel == d.channel) {
+        for h in hours.iter().filter(|h| h.external_id == d.external_id && h.channel == d.channel) {
             of_device.add(&h.hour);
             series.entry(p.bucket(h.hour.hour, zone)).or_default().add(&h.hour);
         }
@@ -206,7 +206,7 @@ pub async fn devices(
             continue;
         }
         measured = Total::sum([&measured, &of_device]);
-        let id = format!("{}:{}", d.shelly_id, d.channel);
+        let id = format!("{}:{}", d.external_id, d.channel);
         // They are already inside this clamp: shown, but not added.
         let parts: Vec<Value> = estimates
             .iter()

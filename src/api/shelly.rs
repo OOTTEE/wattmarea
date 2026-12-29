@@ -48,15 +48,17 @@ struct Meter {
 }
 
 pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Status>> {
-    let status: Option<Status> = sqlx::query_as(
-        "SELECT tariff_url_enc IS NOT NULL AS tariff_configured, last_tariff_slot, last_tariff_price,
-                last_tariff_error, server FROM shelly_accounts WHERE user_id = $1",
+    let status: Status = sqlx::query_as(
+        "SELECT a.tariff_url_enc IS NOT NULL AS tariff_configured, a.last_tariff_slot, a.last_tariff_price,
+                a.last_tariff_error, c.server
+         FROM users u LEFT JOIN shelly_accounts a ON a.user_id = u.id
+         LEFT JOIN sources c ON c.user_id = u.id AND c.kind = 'shelly_cloud' WHERE u.id = $1",
     )
     .bind(user.id)
-    .fetch_optional(&s.db)
+    .fetch_one(&s.db)
     .await?;
     let meters = sqlx::query_as(
-        "SELECT id, name, role = 'sub' AS excluded, appliances, shelly_id AS device_id, channel,
+        "SELECT id, name, role = 'sub' AS excluded, appliances, external_id AS device_id, channel,
                 last_poll_at, last_poll_error,
                 (SELECT power_w FROM energy_samples WHERE device_id = d.id ORDER BY taken_at DESC LIMIT 1) AS power_w
          FROM devices d WHERE user_id = $1 AND retired_at IS NULL ORDER BY role, name, id",
@@ -64,7 +66,7 @@ pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Status
     .bind(user.id)
     .fetch_all(&s.db)
     .await?;
-    Ok(Json(Status { meters, ..status.unwrap_or_default() }))
+    Ok(Json(Status { meters, ..status }))
 }
 
 #[derive(Deserialize)]
@@ -124,8 +126,8 @@ impl MeterAccess {
     async fn read(&self, s: &AppState, user: Uuid) -> AppResult<Access> {
         let (server, key) = if self.server.trim().is_empty() && self.auth_key.trim().is_empty() {
             let saved: Option<(String, Vec<u8>)> = sqlx::query_as(
-                "SELECT server, auth_key_enc FROM shelly_accounts
-                 WHERE user_id = $1 AND server IS NOT NULL AND auth_key_enc IS NOT NULL",
+                "SELECT server, auth_key_enc FROM sources
+                 WHERE user_id = $1 AND kind = 'shelly_cloud' AND auth_key_enc IS NOT NULL",
             )
             .bind(user)
             .fetch_optional(&s.db)
@@ -243,20 +245,21 @@ pub async fn add_meter(
     if count >= MAX_DEVICES as i64 {
         return Err(AppError::bad(format!("Hay un máximo de {MAX_DEVICES} medidores.")));
     }
-    sqlx::query(
-        "INSERT INTO shelly_accounts (user_id, server, auth_key_enc) VALUES ($1, $2, $3)
-         ON CONFLICT (user_id) DO UPDATE SET server = excluded.server, auth_key_enc = excluded.auth_key_enc,
-           fine_failures = 0, fine_retry_at = NULL",
+    let source: Uuid = sqlx::query_scalar(
+        "INSERT INTO sources (user_id, kind, server, auth_key_enc) VALUES ($1, 'shelly_cloud', $2, $3)
+         ON CONFLICT (user_id, kind) DO UPDATE SET server = excluded.server,
+           auth_key_enc = excluded.auth_key_enc, failures = 0, retry_at = NULL RETURNING id",
     )
     .bind(user.id)
     .bind(&a.server)
     .bind(enc)
-    .execute(&mut *tx)
+    .fetch_one(&mut *tx)
     .await?;
     let id: Option<Uuid> = sqlx::query_scalar(
-        "INSERT INTO devices (user_id, shelly_id, channel, name, role, appliances, created_at, last_poll_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $7)
-         ON CONFLICT (user_id, lower(shelly_id), channel) WHERE retired_at IS NULL DO NOTHING RETURNING id",
+        "INSERT INTO devices (user_id, source_id, external_id, channel, name, role, appliances,
+                              created_at, last_poll_at)
+         VALUES ($1, $8, $2, $3, $4, $5, $6, $7, $7)
+         ON CONFLICT (user_id, lower(external_id), channel) WHERE retired_at IS NULL DO NOTHING RETURNING id",
     )
     .bind(user.id)
     .bind(&a.device)
@@ -265,6 +268,7 @@ pub async fn add_meter(
     .bind(r.settings.role())
     .bind(appliances)
     .bind(now)
+    .bind(source)
     .fetch_optional(&mut *tx)
     .await?;
     let id = id.ok_or_else(|| AppError::bad("Ese canal ya está añadido."))?;
@@ -305,9 +309,9 @@ pub async fn update_meter(
     .await?;
     if let Some(previous) = previous {
         sqlx::query(
-            "INSERT INTO devices (user_id, shelly_id, channel, name, role, appliances, created_at,
-                                  last_poll_at, last_poll_error)
-             SELECT user_id, shelly_id, channel, name, $2, appliances, now(), last_poll_at, last_poll_error
+            "INSERT INTO devices (user_id, source_id, external_id, channel, name, role, appliances,
+                                  created_at, last_poll_at, last_poll_error)
+             SELECT user_id, source_id, external_id, channel, name, $2, appliances, now(), last_poll_at, last_poll_error
              FROM devices WHERE id = $1",
         )
         .bind(previous)
@@ -342,8 +346,8 @@ pub async fn remove_meter(
     .execute(&mut *tx)
     .await?;
     sqlx::query(
-        "UPDATE shelly_accounts SET server = NULL, auth_key_enc = NULL WHERE user_id = $1
-           AND NOT EXISTS (SELECT 1 FROM devices WHERE user_id = $1 AND retired_at IS NULL)",
+        "UPDATE sources c SET server = NULL, auth_key_enc = NULL WHERE user_id = $1
+           AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.source_id = c.id AND d.retired_at IS NULL)",
     )
     .bind(user.id)
     .execute(&mut *tx)

@@ -153,7 +153,7 @@ pub async fn hours(
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct Device {
     /// Shelly identifier in lowercase.
-    pub shelly_id: String,
+    pub external_id: String,
     pub channel: i16,
     pub name: String,
     pub appliances: Vec<String>,
@@ -166,16 +166,16 @@ pub struct Device {
 
 pub async fn devices(db: &PgPool, user: Uuid) -> anyhow::Result<Vec<Device>> {
     Ok(sqlx::query_as(
-        "SELECT DISTINCT ON (lower(d.shelly_id), d.channel)
-                lower(d.shelly_id) AS shelly_id, d.channel, d.name, d.appliances,
+        "SELECT DISTINCT ON (lower(d.external_id), d.channel)
+                lower(d.external_id) AS external_id, d.channel, d.name, d.appliances,
                 d.retired_at IS NULL AS active,
-                nullif(min(d.created_at) OVER (PARTITION BY lower(d.shelly_id), d.channel), '-infinity') AS since,
+                nullif(min(d.created_at) OVER (PARTITION BY lower(d.external_id), d.channel), '-infinity') AS since,
                 s.taken_at AS power_at, s.power_w
          FROM devices d LEFT JOIN LATERAL (
              SELECT taken_at, power_w FROM energy_samples WHERE device_id = d.id AND d.retired_at IS NULL
              ORDER BY taken_at DESC LIMIT 1) s ON true
          WHERE d.user_id = $1 AND d.role = 'sub'
-         ORDER BY lower(d.shelly_id), d.channel, d.retired_at DESC NULLS FIRST",
+         ORDER BY lower(d.external_id), d.channel, d.retired_at DESC NULLS FIRST",
     )
     .bind(user)
     .fetch_all(db)
@@ -184,7 +184,7 @@ pub async fn devices(db: &PgPool, user: Uuid) -> anyhow::Result<Vec<Device>> {
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct DeviceHour {
-    pub shelly_id: String,
+    pub external_id: String,
     pub channel: i16,
     #[sqlx(flatten)]
     pub hour: HourCost,
@@ -198,12 +198,12 @@ pub async fn device_hours(
     to: DateTime<Utc>,
 ) -> anyhow::Result<Vec<DeviceHour>> {
     Ok(sqlx::query_as(
-        "SELECT x.shelly_id, x.channel, x.hour, x.wh, coalesce(e.estimated, false) AS estimated,
+        "SELECT x.external_id, x.channel, x.hour, x.wh, coalesce(e.estimated, false) AS estimated,
                 round(x.wh::numeric / 1000000 * p.price * coalesce(e.tax_factor,
                     (1 + u.electricity_tax_pct / 100) * (1 + u.vat_pct / 100)), 6) AS cost,
                 round(x.wh::numeric / 1000000 * p.price, 6) AS cost_base
          FROM (
-             SELECT lower(d.shelly_id) AS shelly_id, d.channel, h.hour, sum(h.wh) AS wh
+             SELECT lower(d.external_id) AS external_id, d.channel, h.hour, sum(h.wh) AS wh
              FROM devices d JOIN device_hourly h ON h.device_id = d.id
              WHERE d.user_id = $1 AND h.hour >= $2 AND h.hour < $3
              GROUP BY 1, 2, 3

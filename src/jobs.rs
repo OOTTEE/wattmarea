@@ -21,8 +21,8 @@ use crate::{
     shelly, standby, tariff,
 };
 
-/// Shelly accounts read at the same time.
-const PARALLEL_ACCOUNTS: usize = 10;
+/// Sources read at the same time.
+const PARALLEL_SOURCES: usize = 10;
 const SUMMARY_TIME: NaiveTime = NaiveTime::from_hms_opt(8, 0, 0).unwrap();
 const SUMMARY_DEADLINE: NaiveTime = NaiveTime::from_hms_opt(12, 0, 0).unwrap();
 /// Retry of a failed push. The minimum Shelly accepts is one minute.
@@ -338,30 +338,31 @@ pub async fn push_tariffs(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()
     Ok(())
 }
 
-/// A Shelly account with its active meters, in the same order in all three lists.
+/// A source with its active meters, in the same order in all three lists.
 #[derive(sqlx::FromRow)]
-struct MeterAccount {
+struct MeterSource {
+    id: Uuid,
     user_id: Uuid,
     server: String,
     auth_key_enc: Vec<u8>,
     ids: Vec<Uuid>,
-    shelly_ids: Vec<String>,
+    external_ids: Vec<String>,
     channels: Vec<i16>,
 }
 
-impl MeterAccount {
-    /// Reads every meter. Fails as a whole if the account fails; otherwise, each meter separately.
+impl MeterSource {
+    /// Reads every meter. Fails as a whole if the source fails; otherwise, each meter separately.
     async fn read(&self, s: &AppState) -> anyhow::Result<Vec<(Uuid, anyhow::Result<Reading>)>> {
         let key = s.cipher.decrypt(self.user_id, "auth_key", &self.auth_key_enc)?;
         // Several channels may belong to the same device: it is requested only once.
-        let mut devices: Vec<&str> = self.shelly_ids.iter().map(String::as_str).collect();
+        let mut devices: Vec<&str> = self.external_ids.iter().map(String::as_str).collect();
         devices.sort_unstable_by_key(|d| d.to_lowercase());
         devices.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
         let results = s.shelly.read_many(&self.server, &key, &devices).await?;
         Ok(self
             .ids
             .iter()
-            .zip(&self.shelly_ids)
+            .zip(&self.external_ids)
             .zip(&self.channels)
             .map(|((id, device), channel)| {
                 let i =
@@ -380,10 +381,10 @@ impl MeterAccount {
     }
 }
 
-/// Applies `job` to each account, several at a time. One that fails doesn't stop the others.
-async fn for_each_account<F, Fut>(s: &AppState, accounts: Vec<MeterAccount>, job: F) -> anyhow::Result<()>
+/// Applies `job` to each source, several at a time. One that fails doesn't stop the others.
+async fn for_each_source<F, Fut>(s: &AppState, sources: Vec<MeterSource>, job: F) -> anyhow::Result<()>
 where
-    F: Fn(AppState, MeterAccount) -> Fut,
+    F: Fn(AppState, MeterSource) -> Fut,
     Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
 {
     let mut first_error = Ok(());
@@ -395,8 +396,8 @@ where
         }
     };
     let mut running = JoinSet::new();
-    for a in accounts {
-        if running.len() >= PARALLEL_ACCOUNTS
+    for a in sources {
+        if running.len() >= PARALLEL_SOURCES
             && let Some(r) = running.join_next().await
         {
             keep(r);
@@ -410,16 +411,16 @@ where
 }
 
 pub async fn poll_meters(s: &AppState) -> anyhow::Result<()> {
-    let accounts: Vec<MeterAccount> = sqlx::query_as(
-        "SELECT a.user_id, a.server, a.auth_key_enc, array_agg(d.id ORDER BY d.id) AS ids,
-                array_agg(d.shelly_id ORDER BY d.id) AS shelly_ids,
+    let sources: Vec<MeterSource> = sqlx::query_as(
+        "SELECT a.id, a.user_id, a.server, a.auth_key_enc, array_agg(d.id ORDER BY d.id) AS ids,
+                array_agg(d.external_id ORDER BY d.id) AS external_ids,
                 array_agg(d.channel ORDER BY d.id) AS channels
-         FROM shelly_accounts a JOIN devices d ON d.user_id = a.user_id AND d.retired_at IS NULL
-         WHERE a.server IS NOT NULL AND a.auth_key_enc IS NOT NULL GROUP BY a.user_id",
+         FROM sources a JOIN devices d ON d.source_id = a.id AND d.retired_at IS NULL
+         WHERE a.kind = 'shelly_cloud' AND a.auth_key_enc IS NOT NULL GROUP BY a.id",
     )
     .fetch_all(&s.db)
     .await?;
-    for_each_account(s, accounts, |s, a| async move {
+    for_each_source(s, sources, |s, a| async move {
         let results = match a.read(&s).await {
             Ok(r) => r,
             Err(e) => a.ids.iter().map(|id| (*id, Err(anyhow::anyhow!("{e:#}")))).collect(),
@@ -452,30 +453,30 @@ pub async fn poll_meters(s: &AppState) -> anyhow::Result<()> {
 
 /// Power every 10 seconds, only in accounts with the assistant turned on.
 pub async fn poll_fine(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
-    let accounts: Vec<MeterAccount> = sqlx::query_as(
-        "SELECT a.user_id, a.server, a.auth_key_enc, array_agg(d.id ORDER BY d.id) AS ids,
-                array_agg(d.shelly_id ORDER BY d.id) AS shelly_ids,
+    let sources: Vec<MeterSource> = sqlx::query_as(
+        "SELECT a.id, a.user_id, a.server, a.auth_key_enc, array_agg(d.id ORDER BY d.id) AS ids,
+                array_agg(d.external_id ORDER BY d.id) AS external_ids,
                 array_agg(d.channel ORDER BY d.id) AS channels
-         FROM shelly_accounts a JOIN users u ON u.id = a.user_id AND u.assistant_enabled
-         JOIN devices d ON d.user_id = a.user_id AND d.retired_at IS NULL
-         WHERE a.server IS NOT NULL AND a.auth_key_enc IS NOT NULL
-           AND (a.fine_retry_at IS NULL OR a.fine_retry_at <= $1) GROUP BY a.user_id",
+         FROM sources a JOIN users u ON u.id = a.user_id AND u.assistant_enabled
+         JOIN devices d ON d.source_id = a.id AND d.retired_at IS NULL
+         WHERE a.kind = 'shelly_cloud' AND a.auth_key_enc IS NOT NULL
+           AND (a.retry_at IS NULL OR a.retry_at <= $1) GROUP BY a.id",
     )
     .bind(now)
     .fetch_all(&s.db)
     .await?;
-    for_each_account(s, accounts, move |s, a| async move {
+    for_each_source(s, sources, move |s, a| async move {
         let results = match a.read(&s).await {
             Ok(r) => r,
             Err(e) => {
                 // 20 s, 40 s, 80 s... up to 10 minutes.
                 tracing::warn!(user = %a.user_id, error = format!("{e:#}"), "fast reading failed");
                 sqlx::query(
-                    "UPDATE shelly_accounts SET fine_failures = fine_failures + 1,
-                       fine_retry_at = $2 + least(600, 20 * power(2, least(fine_failures, 10)))
-                                            * interval '1 second' WHERE user_id = $1",
+                    "UPDATE sources SET failures = failures + 1,
+                       retry_at = $2 + least(600, 20 * power(2, least(failures, 10)))
+                                       * interval '1 second' WHERE id = $1",
                 )
-                .bind(a.user_id)
+                .bind(a.id)
                 .bind(now)
                 .execute(&s.db)
                 .await?;
@@ -499,13 +500,10 @@ pub async fn poll_fine(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
             .execute(&s.db)
             .await?;
         }
-        sqlx::query(
-            "UPDATE shelly_accounts SET fine_failures = 0, fine_retry_at = NULL
-             WHERE user_id = $1 AND fine_failures > 0",
-        )
-        .bind(a.user_id)
-        .execute(&s.db)
-        .await?;
+        sqlx::query("UPDATE sources SET failures = 0, retry_at = NULL WHERE id = $1 AND failures > 0")
+            .bind(a.id)
+            .execute(&s.db)
+            .await?;
         Ok(())
     })
     .await

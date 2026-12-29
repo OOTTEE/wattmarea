@@ -92,7 +92,7 @@ pub async fn known(
 ) -> anyhow::Result<Vec<Known>> {
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT coalesce(a.label, a.guesses->0->>0) AS kind,
-                lower(d.shelly_id) || ':' || d.channel AS meter, d.name AS meter_name, a.heats
+                lower(d.external_id) || ':' || d.channel AS meter, d.name AS meter_name, a.heats
          FROM activations a LEFT JOIN devices d ON d.id = a.device_id
          WHERE a.user_id = $1 AND a.ended_at > $2 AND a.started_at < $3
            AND CASE WHEN a.label IS NOT NULL THEN a.label <> 'other'

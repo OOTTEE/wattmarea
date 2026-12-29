@@ -70,6 +70,12 @@ async fn user(db: &PgPool, email: &str) -> Uuid {
         .execute(db)
         .await
         .unwrap();
+    // Without a key: it is only there for the meters that the tests add by hand.
+    sqlx::query("INSERT INTO sources (user_id, kind) VALUES ($1, 'shelly_cloud')")
+        .bind(id)
+        .execute(db)
+        .await
+        .unwrap();
     id
 }
 
@@ -349,7 +355,7 @@ async fn meter_setup_and_consumption_stay_private(db: PgPool) {
     let s = state(db.clone(), Some(&shelly.uri()), None);
     let app = api::router(s.clone());
     let ana = user(&db, "ana@example.com").await;
-    user(&db, "luis@example.com").await;
+    let luis = user(&db, "luis@example.com").await;
     let (ca, cl) = (login(&app, "ana@example.com").await, login(&app, "luis@example.com").await);
 
     let mut body = json!({"server": "shelly-21-eu.shelly.cloud", "auth_key": "clave", "device_id": "abc", "name": "General"});
@@ -377,7 +383,40 @@ async fn meter_setup_and_consumption_stay_private(db: PgPool) {
     assert_eq!(call(&app, Method::DELETE, &uri, &cl, Value::Null).await.status, 404);
     assert_eq!(call(&app, Method::PUT, &uri, &cl, json!({"name": "x"})).await.status, 404);
     assert_eq!(call(&app, Method::PUT, &uri, &ca, json!({"name": "Casa"})).await.status, 204);
-    let _ = ana;
+
+    // Ana's key works for her without typing it again, and for nobody else.
+    let saved = json!({"device_id": "abc"});
+    let test = async |c: &str| call(&app, Method::POST, "/api/shelly/meters/test", c, saved.clone()).await;
+    assert_eq!(test(&ca).await.status, 200);
+    let r = test(&cl).await;
+    assert_eq!(
+        (r.status.as_u16(), &r.body["error"]),
+        (400, &json!("Faltan el servidor y la clave de Shelly."))
+    );
+    assert_eq!(status.body["server"], "shelly-21-eu.shelly.cloud");
+    assert_eq!(other.body["server"], Value::Null);
+    // Not even by mistake can a meter of Luis's use Ana's source: the database refuses it.
+    let crossed = sqlx::query(
+        "INSERT INTO devices (user_id, source_id, external_id, channel)
+         SELECT u.id, s.id, 'abc', 0 FROM users u, sources s WHERE u.id = $1 AND s.user_id = $2",
+    );
+    assert!(crossed.bind(luis).bind(ana).execute(&db).await.is_err());
+
+    // Without meters the key is deleted, but the source and the readings stay.
+    assert_eq!(call(&app, Method::DELETE, &uri, &ca, Value::Null).await.status, 204);
+    assert_eq!(test(&ca).await.status, 400);
+    let left: (bool, i64) = sqlx::query_as(
+        "SELECT s.auth_key_enc IS NULL AND s.server IS NULL,
+                (SELECT count(*) FROM energy_samples e JOIN devices d ON d.id = e.device_id WHERE d.source_id = s.id)
+         FROM sources s WHERE s.user_id = $1",
+    )
+    .bind(ana)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert!(left.0 && left.1 > 0, "{left:?}");
+    // An account can still be deleted whole.
+    sqlx::query("DELETE FROM users WHERE id = $1").bind(ana).execute(&db).await.unwrap();
 }
 
 #[sqlx::test]
@@ -411,7 +450,7 @@ async fn cost_uses_the_price_of_each_hour(db: PgPool) {
     let s = state(db.clone(), None, None);
     let u = user(&db, "a@example.com").await;
     let dev: Uuid = sqlx::query_scalar(
-        "INSERT INTO devices (user_id, shelly_id, channel) VALUES ($1, 'abc', 0) RETURNING id",
+        "INSERT INTO devices (user_id, source_id, external_id, channel) VALUES ($1, (SELECT id FROM sources WHERE user_id = $1), 'abc', 0) RETURNING id",
     )
     .bind(u)
     .fetch_one(&db)
@@ -629,7 +668,7 @@ async fn add_hours(db: &PgPool, user: Uuid, from: DateTime<Utc>, n: i32) {
 
 async fn add_meter(db: &PgPool, user: Uuid, sample: DateTime<Utc>) {
     sqlx::query(
-        "WITH d AS (INSERT INTO devices (user_id, shelly_id, channel) VALUES ($1, 'abc', 0) RETURNING id)
+        "WITH d AS (INSERT INTO devices (user_id, source_id, external_id, channel) VALUES ($1, (SELECT id FROM sources WHERE user_id = $1), 'abc', 0) RETURNING id)
          INSERT INTO energy_samples SELECT id, $2, 1, 250 FROM d",
     )
     .bind(user)
@@ -962,7 +1001,7 @@ async fn an_unplugged_sub_meter_breaks_nothing(db: PgPool) {
     seed_prices(&s, day(23)).await;
     add_hours(&db, u, at(22, 23, 0, 0), 24).await;
     add_meter(&db, u, at(24, 0, 5, 0)).await;
-    sqlx::query("INSERT INTO devices (user_id, shelly_id, channel, role) VALUES ($1, 'enchufe', 0, 'sub')")
+    sqlx::query("INSERT INTO devices (user_id, source_id, external_id, channel, role) VALUES ($1, (SELECT id FROM sources WHERE user_id = $1), 'enchufe', 0, 'sub')")
         .bind(u)
         .execute(&db)
         .await
@@ -1122,9 +1161,9 @@ async fn device_costs_match_the_house_on_a_25_hour_day(db: PgPool) {
     seed_prices(&s, date).await;
     // A clamp that counts the same as the home, and another that overcounts because of the time offset.
     sqlx::query(
-        "WITH d AS (INSERT INTO devices (user_id, shelly_id, channel, role)
-                    VALUES ($1, 'a', 0, 'sub'), ($1, 'b', 0, 'sub') RETURNING id, shelly_id)
-         INSERT INTO device_hourly SELECT d.id, hour, CASE shelly_id WHEN 'a' THEN wh ELSE 1 END
+        "WITH d AS (INSERT INTO devices (user_id, source_id, external_id, channel, role)
+                    VALUES ($1, (SELECT id FROM sources WHERE user_id = $1), 'a', 0, 'sub'), ($1, (SELECT id FROM sources WHERE user_id = $1), 'b', 0, 'sub') RETURNING id, external_id)
+         INSERT INTO device_hourly SELECT d.id, hour, CASE external_id WHEN 'a' THEN wh ELSE 1 END
          FROM d, energy_hourly",
     )
     .bind(u)
@@ -1150,8 +1189,8 @@ async fn standby_ignores_partial_days_and_warns_once(db: PgPool) {
     let now = Utc::now();
     let today = zone.today(now);
     let devices: Vec<Uuid> = sqlx::query_scalar(
-        "INSERT INTO devices (user_id, shelly_id, channel, role, created_at)
-         SELECT $1, 'em', n, CASE WHEN n < 2 THEN 'main' ELSE 'sub' END, '-infinity'
+        "INSERT INTO devices (user_id, source_id, external_id, channel, role, created_at)
+         SELECT $1, (SELECT id FROM sources WHERE user_id = $1), 'em', n, CASE WHEN n < 2 THEN 'main' ELSE 'sub' END, '-infinity'
          FROM generate_series(0, 2) n RETURNING id",
     )
     .bind(u)
@@ -1240,8 +1279,8 @@ async fn usage_shows_when_each_device_was_on(db: PgPool) {
     let date = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
     seed_prices(&s, date).await; // They rise every hour: 8 cheap, 8 medium and 8 expensive.
     let ids: Vec<Uuid> = sqlx::query_scalar(
-        "INSERT INTO devices (user_id, shelly_id, channel, role, name, created_at)
-         VALUES ($1, 'Horno', 0, 'sub', 'Horno', '-infinity'), ($1, 'casa', 0, 'main', 'Casa', '-infinity')
+        "INSERT INTO devices (user_id, source_id, external_id, channel, role, name, created_at)
+         VALUES ($1, (SELECT id FROM sources WHERE user_id = $1), 'Horno', 0, 'sub', 'Horno', '-infinity'), ($1, (SELECT id FROM sources WHERE user_id = $1), 'casa', 0, 'main', 'Casa', '-infinity')
          RETURNING id",
     )
     .bind(u)
@@ -1332,7 +1371,7 @@ async fn assistant_home(db: &PgPool) -> (MockServer, AppState, Router, Uuid, Uui
     let u = user(db, "a@example.com").await;
     let cookie = login(&app, "a@example.com").await;
     let main: Uuid = sqlx::query_scalar(
-        "INSERT INTO devices (user_id, shelly_id, channel, name) VALUES ($1, 'x', 0, 'General') RETURNING id",
+        "INSERT INTO devices (user_id, source_id, external_id, channel, name) VALUES ($1, (SELECT id FROM sources WHERE user_id = $1), 'x', 0, 'General') RETURNING id",
     )
     .bind(u)
     .fetch_one(db)
@@ -1440,8 +1479,8 @@ async fn announced_cycle_becomes_an_example(db: PgPool) {
 async fn grouped_appliances_are_not_looked_for_in_the_house(db: PgPool) {
     let (_tg, s, _app, u, main, _) = assistant_home(&db).await;
     let group: Uuid = sqlx::query_scalar(
-        "INSERT INTO devices (user_id, shelly_id, channel, name, role, appliances)
-         VALUES ($1, 'x', 1, 'Cocina', 'sub', '{oven,microwave}') RETURNING id",
+        "INSERT INTO devices (user_id, source_id, external_id, channel, name, role, appliances)
+         VALUES ($1, (SELECT id FROM sources WHERE user_id = $1), 'x', 1, 'Cocina', 'sub', '{oven,microwave}') RETURNING id",
     )
     .bind(u)
     .fetch_one(&db)
@@ -1537,8 +1576,8 @@ async fn bot_handles_the_profile_menu_and_buttons(db: PgPool) {
 async fn detected_appliances_come_out_of_the_rest_of_the_house(db: PgPool) {
     let (_tg, s, app, u, main, cookie) = assistant_home(&db).await;
     let group: Uuid = sqlx::query_scalar(
-        "INSERT INTO devices (user_id, shelly_id, channel, name, role, appliances)
-         VALUES ($1, 'X', 1, 'Cocina', 'sub', '{oven,microwave}') RETURNING id",
+        "INSERT INTO devices (user_id, source_id, external_id, channel, name, role, appliances)
+         VALUES ($1, (SELECT id FROM sources WHERE user_id = $1), 'X', 1, 'Cocina', 'sub', '{oven,microwave}') RETURNING id",
     )
     .bind(u)
     .fetch_one(&db)
@@ -1747,8 +1786,8 @@ async fn a_wash_is_followed_until_the_drum_stops(db: PgPool) {
         .await
         .unwrap();
     let clamp: Uuid = sqlx::query_scalar(
-        "INSERT INTO devices (user_id, shelly_id, channel, name, role, appliances)
-         VALUES ($1, 'x', 1, 'Lavadero', 'sub', '{dryer,microwave,oven}') RETURNING id",
+        "INSERT INTO devices (user_id, source_id, external_id, channel, name, role, appliances)
+         VALUES ($1, (SELECT id FROM sources WHERE user_id = $1), 'x', 1, 'Lavadero', 'sub', '{dryer,microwave,oven}') RETURNING id",
     )
     .bind(u)
     .fetch_one(&db)
@@ -2369,8 +2408,8 @@ const OVEN: &[(i64, f64)] = &[
 
 async fn kitchen(db: &PgPool, user: Uuid) -> Uuid {
     sqlx::query_scalar(
-        "INSERT INTO devices (user_id, shelly_id, channel, name, role, appliances)
-         VALUES ($1, 'x', 1, 'Cocina', 'sub', '{dryer,oven,microwave}') RETURNING id",
+        "INSERT INTO devices (user_id, source_id, external_id, channel, name, role, appliances)
+         VALUES ($1, (SELECT id FROM sources WHERE user_id = $1), 'x', 1, 'Cocina', 'sub', '{dryer,oven,microwave}') RETURNING id",
     )
     .bind(user)
     .fetch_one(db)
@@ -2543,8 +2582,8 @@ async fn fridge_is_estimated_from_its_night_rhythm(db: PgPool) {
 
     // A clamp of its own replaces it from the day it is added.
     sqlx::query(
-        "INSERT INTO devices (user_id, shelly_id, channel, role, name, appliances, created_at)
-         VALUES ($1, 'n', 0, 'sub', 'Pinza', '{fridge}', $2)",
+        "INSERT INTO devices (user_id, source_id, external_id, channel, role, name, appliances, created_at)
+         VALUES ($1, (SELECT id FROM sources WHERE user_id = $1), 'n', 0, 'sub', 'Pinza', '{fridge}', $2)",
     )
     .bind(u)
     .bind(midnight(21))
