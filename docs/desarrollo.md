@@ -29,6 +29,10 @@ Las variables de `.env` están en la [Wiki](https://github.com/OOTTEE/wattmarea/
 
 `./check-shelly.sh` comprueba una clave de Shelly sin guardarla.
 
+## Proponer un cambio
+
+Cada cambio va en su rama y entra en `main` con un pull request. Su plantilla pide qué se ha comprobado y si hay que actualizar el README o la Wiki. Los agentes siguen los pasos de [AGENTS.md](../AGENTS.md#flujo-de-una-tarea).
+
 ## Versiones
 
 Wattmarea usa [versionado semántico](https://semver.org/lang/es/): `MAYOR.MENOR.PARCHE`. Los cambios de cada una están en [CHANGELOG.md](../CHANGELOG.md).

@@ -17,20 +17,45 @@ Servicio en Rust con PostgreSQL y web en TypeScript. Lee el PVPC, lo envía a Sh
 
 La web no tiene pruebas automáticas: un cambio visual se mira en el navegador, en escritorio, móvil (360 px) y modo oscuro.
 
-## Ciclo de trabajo
+## Flujo de una tarea
 
-1. **Entender.** Lee el código afectado y sus pruebas. Un fallo se reproduce antes de arreglarlo.
-2. **Acordar.** Propón un plan y espera si cambia el esquema de datos, la seguridad, un cálculo de dinero, una dependencia o lo que ve el usuario más allá de lo pedido. Lo demás, hazlo directamente.
-3. **Hacer.** El cambio más pequeño que lo resuelve, con una prueba que falle sin él.
-4. **Comprobar.** `./check.sh`. Tras 3 intentos fallidos con el mismo error, para y explica qué has probado y qué opciones hay. No desactives pruebas ni avisos para que pase.
-5. **Revisar.** Lee tu diff como si fuera de otra persona: casos límite, datos de otra cuenta, código sobrante.
-6. **Contar.** Qué cambia, qué has comprobado y qué no.
+Cada tarea que cambie el repositorio sigue estos pasos, en este orden:
 
-Terminado significa: `./check.sh` pasa, lo visual se ha mirado y `README.md`, `docs/` o la Wiki reflejan el cambio. En `README.md` no van instrucciones de instalación ni configuración.
+1. **Coger.** Si hay tablero de tareas, busca la suya o créala, cógela y ponla en curso. Un solo agente por tarea.
+2. **Entender.** Lee el código afectado y sus pruebas. Un fallo se reproduce antes de arreglarlo.
+3. **Acordar.** Propón un plan y espera si cambia el esquema de datos, la seguridad, un cálculo de dinero, una dependencia o lo que ve el usuario más allá de lo pedido. Lo demás, hazlo directamente.
+4. **Rama.** Desde `origin/main` al día: `task-N-resumen`, o `cambio-resumen` si no tiene número. Una tarea, una rama. Si hay cambios sin guardar que no son tuyos, para y pregunta.
+5. **Hacer.** El cambio más pequeño que lo resuelve, con una prueba que falle sin él.
+6. **Comprobar.** `./check.sh`. Tras 3 intentos fallidos con el mismo error, para y explica qué has probado y qué opciones hay. No desactives pruebas ni avisos para que pase.
+7. **Revisar.** Lee tu diff como si fuera de otra persona: casos límite, datos de otra cuenta, código sobrante.
+8. **Documentar.** Con el diff delante, recorre la tabla de abajo. Escribe la decisión sobre README y Wiki aunque sea «no hace falta», siempre con el motivo.
+9. **Entregar.** Pide permiso una vez para el commit, la subida de la rama y el pull request, y rellena su plantilla. Pasa la tarea a revisión. Fusionar y darla por hecha es cosa de quien mantiene el proyecto.
+10. **Contar.** Qué cambia, qué has comprobado, qué no, y qué has decidido sobre README y Wiki.
+
+Terminado significa: `./check.sh` pasa, lo visual se ha mirado y README, Wiki y `docs/` reflejan el cambio o consta por qué no hace falta.
+
+### Qué documento toca
+
+| Si cambia | Revisa |
+|---|---|
+| Lo que hace el producto, una pantalla de las capturas o la arquitectura | `README.md` y sus imágenes en `docs/` |
+| Instalar, actualizar, copias, puertos o `compose.yaml` | Wiki: Instalar, Actualizar-y-copias, Publicar-en-internet |
+| Una variable de `src/config.rs` o `.env.example` | Wiki: Variables |
+| Shelly, avisos, factura o asistente, vistos por quien los usa | Wiki: Conectar-Shelly, Avisos, Factura-y-asistente |
+| Un error que el usuario puede ver o resolver | Wiki: Si-algo-falla |
+| Un cálculo o su motivo | `docs/funcionamiento.md`, `docs/identificacion.md` |
+| Órdenes, comprobaciones o versiones | `docs/desarrollo.md` |
+| Algo que note quien usa Wattmarea | `CHANGELOG.md`, en «Sin publicar» |
+| Una ruta del mapa, una regla o este flujo | `AGENTS.md` |
+
+- En `README.md` no van instrucciones de instalación ni configuración: van en la Wiki.
+- La Wiki es otro repositorio, `wattmarea.wiki.git`: su cambio no entra en el pull request. Lee la página publicada antes de decidir.
+- La Wiki describe la versión publicada. Si el cambio aún no lo está, deja el texto propuesto en el pull request y publícalo al salir la versión, también con permiso.
 
 ## Pide permiso antes de
 
-- Hacer commit, push o una etiqueta de versión.
+- Hacer commit, push, abrir o fusionar un pull request, o crear una etiqueta de versión.
+- Publicar en la Wiki.
 - Escribir en la base de datos `wattmarea` del puerto 5433: puede tener datos reales. Para probar, usa otra base.
 - Parar un servidor o contenedor que no has arrancado tú, o borrar datos o volúmenes.
 - Usar claves reales de Shelly, Telegram o mail.
@@ -52,6 +77,7 @@ No arranques dos servidores con la misma configuración: chocan en Telegram y en
 | `src/notify/`, `src/bot.rs` | Mensajes, gráfica PNG, mail y Telegram; órdenes del bot |
 | `migrations/` | Esquema; se aplica al arrancar |
 | `.github/workflows/` | `comprobar` en cada push; `publicar` crea la imagen para x86 y ARM al subir una etiqueta |
+| `.github/pull_request_template.md` | Lo que cuenta cada pull request, con la decisión sobre README y Wiki |
 | `tests/app.rs` | Integración, con PostgreSQL real y servicios simulados |
 | `web/src/` | React sin librería de gráficas; `api.ts` tiene los tipos y `ui.tsx` las piezas comunes |
 
