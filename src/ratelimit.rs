@@ -4,12 +4,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Límite de intentos en memoria, por clave y ventana deslizante.
+/// In-memory attempt limit, per key and sliding window.
 #[derive(Default)]
 pub struct RateLimiter(Mutex<HashMap<String, (Duration, Vec<Instant>)>>);
 
 impl RateLimiter {
-    /// Registra un intento; devuelve `false` si se supera el máximo.
+    /// Records an attempt; returns `false` if the maximum is exceeded.
     pub fn hit(&self, key: String, max: usize, window: Duration) -> bool {
         let now = Instant::now();
         let mut map = self.0.lock().unwrap();

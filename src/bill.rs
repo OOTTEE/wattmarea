@@ -1,6 +1,6 @@
-//! Simulación de la factura del PVPC (tarifa 2.0TD), con sus mismas líneas y redondeos.
+//! Simulation of the PVPC bill (2.0TD tariff), with the same lines and rounding.
 //!
-//! El PVPC horario ya incluye los peajes y cargos de la energía: aquí solo se separan para enseñarlos.
+//! The hourly PVPC already includes the energy tolls and charges: here they are only split out to show them.
 
 use std::collections::BTreeMap;
 
@@ -15,21 +15,21 @@ use crate::{
     prices::{Zone, day_bounds},
 };
 
-/// Precios regulados sin impuestos, desde el día en que se aplican.
+/// Regulated prices before taxes, from the day they apply.
 struct Reference {
     from: NaiveDate,
-    /// Peajes y cargos de potencia, €/kW y año.
+    /// Tolls and charges for contracted power, €/kW per year.
     peak_kw_year: Decimal,
     valley_kw_year: Decimal,
-    /// Margen de comercialización fijo, €/kW y año sobre la potencia punta.
+    /// Fixed retail margin, €/kW per year on the peak power.
     margin_kw_year: Decimal,
-    /// Financiación del bono social, €/día.
+    /// Funding of the social discount, €/day.
     social_day: Decimal,
-    /// Alquiler del contador monofásico, €/día.
+    /// Rental of the single-phase meter, €/day.
     meter_day: Decimal,
 }
 
-/// Decimal constante: `num(2_66, 2)` es 2,66.
+/// Constant decimal: `num(2_66, 2)` is 2.66.
 const fn num(digits: u32, scale: u32) -> Decimal {
     Decimal::from_parts(digits, 0, 0, false, scale)
 }
@@ -38,10 +38,10 @@ const fn date(y: i32, m: u32, d: u32) -> NaiveDate {
     NaiveDate::from_ymd_opt(y, m, d).unwrap()
 }
 
-/// Para un año nuevo, añadir una entrada al final con los valores del BOE:
-/// peajes (resolución de la CNMC), cargos y bono social (órdenes del ministerio).
+/// For a new year, add an entry at the end with the values from the BOE (official gazette):
+/// tolls (CNMC resolution), charges and social discount (ministry orders).
 const REFERENCES: &[Reference] = &[
-    // BOE-A-2025-26348 y Orden TED/1524/2025.
+    // BOE-A-2025-26348 and Orden TED/1524/2025.
     Reference {
         from: date(2026, 1, 1),
         peak_kw_year: num(27_704413, 6),
@@ -50,7 +50,7 @@ const REFERENCES: &[Reference] = &[
         social_day: num(19121, 6),
         meter_day: num(2663, 5),
     },
-    // Nuevo bono social: Orden TED/634/2026.
+    // New social discount: Orden TED/634/2026.
     Reference {
         from: date(2026, 7, 1),
         peak_kw_year: num(27_704413, 6),
@@ -61,7 +61,7 @@ const REFERENCES: &[Reference] = &[
     },
 ];
 
-/// La que vale ese día. Antes de la primera, la primera; después de la última, la última.
+/// The one in force that day. Before the first, the first; after the last, the last.
 fn reference(day: NaiveDate) -> &'static Reference {
     REFERENCES.iter().rev().find(|r| r.from <= day).unwrap_or(&REFERENCES[0])
 }
@@ -78,7 +78,7 @@ pub struct Terms {
     pub meter_day: Option<Decimal>,
 }
 
-/// Precios de un día, ya resueltos.
+/// Prices for one day, already resolved.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Rates {
     pub power_peak_kw: Decimal,
@@ -104,13 +104,13 @@ impl Terms {
         }
     }
 
-    /// Usa algún precio regulado que cambia cada año.
+    /// Uses some regulated price that changes every year.
     fn uses_reference(&self) -> bool {
         self.peak_kw_year.is_none() || self.valley_kw_year.is_none() || self.social_day.is_none()
     }
 }
 
-/// Precios de referencia de un día, para enseñarlos junto a los manuales.
+/// Reference prices for a day, to show them next to the manual ones.
 pub fn reference_rates(day: NaiveDate) -> Rates {
     let r = reference(day);
     Rates {
@@ -130,9 +130,9 @@ pub struct Taxes {
     pub vat_pct: Decimal,
 }
 
-/// Contrato, impuestos y cortes de una cuenta, con sus cambios.
+/// An account's contract, taxes and bill cut-offs, with their changes.
 pub struct Contract {
-    /// De más antiguo a más nuevo.
+    /// From oldest to newest.
     terms: Vec<Terms>,
     taxes: Vec<(NaiveDate, Taxes)>,
     current: Taxes,
@@ -181,7 +181,7 @@ impl Contract {
         self.cuts.last().copied()
     }
 
-    /// Los datos más antiguos valen también para los días anteriores a ellos.
+    /// The oldest data also applies to the days before it.
     fn terms(&self, day: NaiveDate) -> Option<&Terms> {
         self.terms.iter().rev().find(|t| t.valid_from <= day).or(self.terms.first())
     }
@@ -190,7 +190,7 @@ impl Contract {
         self.taxes.iter().rev().find(|(d, _)| *d <= day).map_or(self.current, |(_, t)| *t)
     }
 
-    /// Lo que se paga ese día aunque no se gaste nada, con impuestos.
+    /// What is paid that day even if nothing is used, with taxes.
     pub fn fixed_day(&self, day: NaiveDate) -> Option<Decimal> {
         let r = self.terms(day)?.rates(day);
         let t = self.taxes(day);
@@ -201,29 +201,29 @@ impl Contract {
         Some(((taxed + r.meter_day) * (Decimal::ONE + t.vat_pct / Decimal::ONE_HUNDRED)).round_dp(6))
     }
 
-    /// Añade la parte fija a los días con consumo guardado.
+    /// Adds the fixed part to the days with stored usage.
     pub fn add_fixed(&self, days: &mut BTreeMap<NaiveDate, Total>) {
         for (day, total) in days.iter_mut().filter(|(_, t)| t.hours > 0) {
             total.fixed = self.fixed_day(*day).unwrap_or_default();
         }
     }
 
-    /// Hay días posteriores al último año con precios de referencia, y se usan.
+    /// There are days after the last year with reference prices, and those are used.
     pub fn outdated(&self, to: NaiveDate) -> bool {
         let last = REFERENCES[REFERENCES.len() - 1].from.year();
         to.year() > last && self.terms(to).is_some_and(Terms::uses_reference)
     }
 
-    /// Primer y último día de la factura que contiene `day`.
+    /// First and last day of the bill that contains `day`.
     pub fn period(&self, day: NaiveDate) -> (NaiveDate, NaiveDate) {
         period(&self.cuts, day)
     }
 }
 
-/// Dos cortes conocidos más cercanos que esto son la misma factura.
+/// Two known cut-offs closer than this are the same bill.
 pub const SAME_CUT: u32 = 20;
 
-/// Entre cortes conocidos se cuenta por meses. Sin ninguno, son meses naturales.
+/// Between known cut-offs, count in months. With none, they are calendar months.
 fn period(cuts: &[NaiveDate], day: NaiveDate) -> (NaiveDate, NaiveDate) {
     let next = cuts.iter().find(|c| **c >= day).copied();
     let previous = cuts.iter().rev().find(|c| **c < day).copied();
@@ -236,7 +236,7 @@ fn period(cuts: &[NaiveDate], day: NaiveDate) -> (NaiveDate, NaiveDate) {
         }
         return (cut - Months::new(n) + Days::new(1), cut - Months::new(n - 1));
     }
-    // Sumar meses al día 31 da siempre el último de cada mes.
+    // Adding months to the 31st always gives the last day of each month.
     let base = previous.unwrap_or(date(2000, 1, 31));
     let mut n = 1;
     loop {
@@ -259,7 +259,7 @@ fn cents(v: Decimal) -> Decimal {
     v.round_dp_with_strategy(2, MidpointAwayFromZero)
 }
 
-/// Consumo de una hora con su precio, en €/MWh.
+/// One hour's usage with its price, in €/MWh.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Slot {
     pub hour: DateTime<Utc>,
@@ -269,7 +269,7 @@ pub struct Slot {
     pub estimated: bool,
 }
 
-/// Una línea del desglose: cantidad × precio (× días).
+/// One line of the breakdown: quantity × price (× days).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Line {
     pub kind: &'static str,
@@ -292,18 +292,18 @@ pub struct Bill {
     pub to: NaiveDate,
     pub days: i64,
     pub kwh: Decimal,
-    /// Parte de `kwh` que no se ha medido.
+    /// Part of `kwh` that wasn't measured.
     pub estimated_kwh: Decimal,
-    /// Consumo sin precio: no está en el importe.
+    /// Usage without a price: it isn't in the amount.
     pub kwh_without_price: Decimal,
-    /// Consumo cuyos peajes no se pueden separar: van dentro del coste de la energía.
+    /// Usage whose tolls can't be split out: they are inside the energy cost.
     pub kwh_without_toll: Decimal,
     pub power: Decimal,
     pub power_lines: Vec<Line>,
     pub energy: Decimal,
     pub energy_lines: Vec<Line>,
     pub social: Decimal,
-    /// Sin placas no hay excedentes; se enseña porque la factura lleva la línea.
+    /// Without solar panels there is no surplus; it is shown because the bill has the line.
     pub surplus: Decimal,
     pub electricity_tax: Tax,
     pub meter: Decimal,
@@ -311,8 +311,8 @@ pub struct Bill {
     pub total: Decimal,
 }
 
-/// Periodo de la 2.0TD según sus peajes y cargos, en €/MWh. Red Eléctrica ya tiene en cuenta
-/// festivos y zonas, así que no hace falta un calendario. En 2026 son 97,55, 29,27 y 3,29.
+/// 2.0TD period according to its tolls and charges, in €/MWh. Red Eléctrica already accounts for
+/// holidays and zones, so no calendar is needed. In 2026 they are 97.55, 29.27 and 3.29.
 fn toll_period(toll: Decimal) -> usize {
     if toll >= num(60, 0) {
         0
@@ -323,9 +323,9 @@ fn toll_period(toll: Decimal) -> usize {
     }
 }
 
-/// `None` si no hay datos del contrato.
+/// `None` if there is no contract data.
 pub fn bill(c: &Contract, from: NaiveDate, to: NaiveDate, slots: &[Slot]) -> Option<Bill> {
-    // Tramos de días con los mismos precios: un cambio a mitad de periodo va en otra línea.
+    // Runs of days with the same prices: a change halfway through the period goes on another line.
     let mut runs: Vec<(Rates, i32, i64)> = Vec::new();
     for day in from.iter_days().take_while(|d| *d <= to) {
         let rates = c.terms(day)?.rates(day);
@@ -334,7 +334,7 @@ pub fn bill(c: &Contract, from: NaiveDate, to: NaiveDate, slots: &[Slot]) -> Opt
             _ => runs.push((rates, day.year(), 1)),
         }
     }
-    // Con los mismos precios y los mismos días al año, el cambio de año no parte la línea.
+    // With the same prices and the same days per year, a new year doesn't split the line.
     runs.dedup_by(|b, a| {
         let same = a.0 == b.0 && days_in_year(a.1) == days_in_year(b.1);
         if same {
@@ -433,9 +433,9 @@ pub fn bill(c: &Contract, from: NaiveDate, to: NaiveDate, slots: &[Slot]) -> Opt
     })
 }
 
-/// Días anteriores al periodo que se miran para conocer el consumo habitual.
+/// Days before the period that are looked at to learn the usual consumption.
 const USUAL_DAYS: u64 = 30;
-/// Horas medidas que hacen falta para estimar las que faltan.
+/// Measured hours needed to estimate the missing ones.
 const MIN_HOURS: usize = 24;
 
 #[derive(Debug, Clone, Copy)]
@@ -444,26 +444,26 @@ struct HourPrice {
     toll: Option<Decimal>,
 }
 
-/// Todo lo que hace falta para rellenar un periodo.
+/// Everything needed to fill in a period.
 struct Known {
     usage: BTreeMap<DateTime<Utc>, Slot>,
     prices: BTreeMap<DateTime<Utc>, HourPrice>,
-    /// Primera hora con consumo de toda la cuenta: puede estar a medias.
+    /// First hour with usage in the whole account: it may be incomplete.
     first: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug)]
 struct Filled {
-    /// Horas ya pasadas: medidas, o estimadas si no hay lecturas.
+    /// Hours already past: measured, or estimated if there are no readings.
     past: Vec<Slot>,
-    /// Horas por venir. Vacío si no se sabe lo bastante para estimarlas.
+    /// Hours to come. Empty if too little is known to estimate them.
     future: Vec<Slot>,
     missing_hours: usize,
     can_estimate: bool,
 }
 
 impl Known {
-    /// Consumo medio de cada hora del día.
+    /// Average usage for each hour of the day.
     fn usual(&self, zone: &Zone, now: DateTime<Utc>) -> Option<[Decimal; 24]> {
         let mut sums = [(Decimal::ZERO, 0u32); 24];
         let complete =
@@ -480,7 +480,7 @@ impl Known {
         Some(sums.map(|(sum, k)| if k == 0 { total / Decimal::from(n) } else { sum / Decimal::from(k) }))
     }
 
-    /// Precio de una hora sin publicar: la media de la energía a esa hora, y el peaje que le toca.
+    /// Price of an unpublished hour: the average energy price at that hour, plus its toll.
     fn guess(&self, zone: &Zone) -> impl Fn(DateTime<Utc>) -> Option<HourPrice> {
         let key = |t: DateTime<Utc>| {
             let local = t.with_timezone(&zone.tz);
@@ -494,7 +494,7 @@ impl Known {
             e.0 += p.price - p.toll.unwrap_or_default();
             e.1 += 1;
             if let Some(toll) = p.toll {
-                // El mayor: un festivo entre semana es valle todo el día y no es lo habitual.
+                // The highest: a weekday holiday is off-peak all day and isn't the usual case.
                 let max = tolls.entry(k).or_insert(toll);
                 *max = toll.max(*max);
             }
@@ -523,7 +523,7 @@ impl Known {
                 continue;
             }
             let future = t > this_hour;
-            // Entre dos lecturas no falta nada: una hora sin fila es que no se gastó.
+            // Between two readings nothing is missing: an hour without a row means nothing was used.
             let missing = self.first.is_none_or(|f| t < f) || last.is_none_or(|l| t > l);
             if !future && (!missing || t == this_hour) {
                 continue;
@@ -544,7 +544,7 @@ impl Known {
     }
 }
 
-/// Primer día del que hacen falta precios para simular el periodo que empieza en `from`.
+/// First day whose prices are needed to simulate the period starting at `from`.
 pub fn prices_from(from: NaiveDate) -> NaiveDate {
     from - Days::new(14)
 }
@@ -553,22 +553,22 @@ pub fn prices_from(from: NaiveDate) -> NaiveDate {
 pub struct Simulation {
     pub from: NaiveDate,
     pub to: NaiveDate,
-    /// El periodo ha terminado.
+    /// The period has ended.
     pub closed: bool,
-    /// Hasta hoy, o entera si ha terminado.
+    /// Until today, or complete if it has ended.
     pub now: Bill,
-    /// Al cierre. Falta si ha terminado o si aún no hay consumo del que partir.
+    /// At closing. Missing if it has ended or if there is no usage to start from yet.
     pub forecast: Option<Bill>,
-    /// Horas pasadas sin lecturas.
+    /// Past hours without readings.
     pub missing_hours: usize,
-    /// Se han rellenado con el consumo medio.
+    /// They were filled in with the average usage.
     pub filled: bool,
 }
 
-/// Hora, Wh, si es estimado, precio y peaje.
+/// Hour, Wh, whether it is estimated, price and toll.
 type UsageRow = (DateTime<Utc>, f64, bool, Option<Decimal>, Option<Decimal>);
 
-/// Simula la factura que contiene `day`. `None` si faltan los datos del contrato.
+/// Simulates the bill that contains `day`. `None` if the contract data is missing.
 pub async fn simulate(
     db: &PgPool,
     user: Uuid,
@@ -664,7 +664,7 @@ mod tests {
         Slot { hour, kwh, price: Some(price), toll: Some(toll), estimated: false }
     }
 
-    /// Consumo inventado; precios de 2026.
+    /// Made-up usage; 2026 prices.
     #[test]
     fn lines_and_rounding_match_a_real_layout() {
         let c = contract(vec![terms(d(2026, 1, 1), dec!(4.6))]);
@@ -682,8 +682,8 @@ mod tests {
             (b.power, b.energy, b.social, b.meter),
             (dec!(11.92), dec!(28.51), dec!(0.74), dec!(0.80))
         );
-        // Los peajes ya están en el PVPC: el término variable es consumo × precio, sin añadir nada.
-        // La diferencia de un céntimo es el redondeo de cada línea, como en la factura.
+        // The tolls are already in the PVPC: the variable term is usage × price, with nothing added.
+        // The one-cent difference comes from rounding each line, as on the bill.
         assert!((b.energy - (dec!(12.5) + dec!(9) + dec!(7))).abs() <= dec!(0.01));
         assert_eq!((b.electricity_tax.base, b.electricity_tax.amount), (dec!(41.17), dec!(2.10)));
         assert_eq!((b.vat.base, b.vat.amount, b.total), (dec!(44.07), dec!(9.25), dec!(53.32)));
@@ -698,10 +698,10 @@ mod tests {
         let peak: Vec<_> =
             b.power_lines.iter().filter(|l| l.kind == "peak").map(|l| (l.quantity, l.days)).collect();
         let kw = |k: i64| Some(Decimal::from(k));
-        // El bono social cambia el 1 de julio y el contrato, el 11.
+        // The social discount changes on 1 July and the contract on the 11th.
         assert_eq!(peak, [(kw(3), Some(5)), (kw(3), Some(10)), (kw(5), Some(5))]);
         assert_eq!(b.social, dec!(0.10) + dec!(0.25) + dec!(0.12));
-        // Antes del primer contrato guardado vale el primero.
+        // Before the first stored contract, the first one applies.
         assert_eq!(c.terms(d(2026, 1, 1)).unwrap().power_peak_kw, dec!(3));
         assert!(!c.outdated(d(2026, 12, 31)) && c.outdated(d(2027, 1, 1)));
     }
@@ -716,7 +716,7 @@ mod tests {
 
     #[test]
     fn periods_follow_the_known_cuts() {
-        // Meses naturales.
+        // Calendar months.
         assert_eq!(period(&[], d(2026, 2, 28)), (d(2026, 2, 1), d(2026, 2, 28)));
         assert_eq!(period(&[], d(2026, 3, 1)), (d(2026, 3, 1), d(2026, 3, 31)));
         let cuts = [d(2026, 3, 10), d(2026, 6, 12)];
@@ -724,14 +724,14 @@ mod tests {
             (d(2026, 3, 10), d(2026, 2, 11), d(2026, 3, 10)),
             (d(2026, 1, 5), d(2025, 12, 11), d(2026, 1, 10)),
             (d(2026, 3, 11), d(2026, 3, 11), d(2026, 4, 10)),
-            // El corte real cayó dos días después.
+            // The real cut-off fell two days later.
             (d(2026, 6, 11), d(2026, 5, 11), d(2026, 6, 12)),
             (d(2026, 6, 13), d(2026, 6, 13), d(2026, 7, 12)),
             (d(2026, 9, 1), d(2026, 8, 13), d(2026, 9, 12)),
         ] {
             assert_eq!(period(&cuts, day), (from, to), "{day}");
         }
-        // Cada periodo empieza donde acaba el anterior, también a fin de mes.
+        // Each period starts where the previous one ends, also at the end of the month.
         let mut day = d(2026, 1, 31);
         for _ in 0..14 {
             let (_, end) = period(&[d(2026, 1, 31)], day);
@@ -761,13 +761,13 @@ mod tests {
             .collect();
         let known = Known { usage, prices, first: Some(first) };
         let f = known.fill(zone, from, to, now);
-        // Falta el primer día entero; la hora suelta sin fila es consumo cero.
+        // The whole first day is missing; the single hour without a row is zero usage.
         assert_eq!((f.missing_hours, f.past.len(), f.future.len()), (24, 24 + 48, 7 * 24 - 73));
         assert!(f.past[..24].iter().all(|s| s.estimated && s.kwh == dec!(0.5)));
         let peak = f.future.iter().find(|s| s.hour == from + TimeDelta::hours(3 * 24 + 11)).unwrap();
         assert_eq!((peak.price, peak.toll), (Some(dec!(197)), Some(dec!(97))));
 
-        // Con menos de un día de lecturas no se inventa nada.
+        // With less than a day of readings, nothing is made up.
         let few = Known { usage: known.usage.into_iter().take(10).collect(), ..known };
         let f = few.fill(zone, from, to, now);
         assert!(!f.can_estimate && f.future.is_empty() && f.past.len() == 10);

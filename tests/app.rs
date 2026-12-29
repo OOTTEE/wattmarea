@@ -1,5 +1,5 @@
-//! Pruebas contra PostgreSQL real, con Shelly y Telegram simulados.
-//! Necesitan DATABASE_URL; sqlx crea una base de datos temporal por prueba.
+//! Tests against a real PostgreSQL, with Shelly and Telegram simulated.
+//! They need DATABASE_URL; sqlx creates a temporary database per test.
 
 use axum::{
     Router,
@@ -38,7 +38,7 @@ fn state(db: PgPool, shelly: Option<&str>, telegram: Option<&str>) -> AppState {
             web_dir: "web/dist".into(),
             registration_open: true,
             trust_proxy: false,
-            // Puerto cerrado: los mails de cuenta fallan en segundo plano sin afectar a la prueba.
+            // Closed port: account emails fail in the background without affecting the test.
             smtp_url: "smtp://127.0.0.1:1".into(),
             mail_from: "a@luz.example".into(),
             telegram_token: telegram.map(|_| "TOKEN".into()),
@@ -102,7 +102,7 @@ async fn login(app: &Router, email: &str) -> String {
     c.split(';').next().unwrap().to_owned()
 }
 
-/// 100 €/MWh a las 0 h, 101 a la 1 h...
+/// 100 €/MWh at 0 h, 101 at 1 h...
 async fn seed_prices(s: &AppState, date: NaiveDate) {
     for zone in ZONES {
         let (from, to) = day_bounds(date, zone.tz);
@@ -134,11 +134,11 @@ async fn account_lifecycle(db: PgPool) {
     let creds = json!({"email": " Ana@Example.com ", "password": "contraseña-larga"});
     let r = call(&app, Method::POST, "/api/auth/register", "", creds.clone()).await;
     assert_eq!(r.status, StatusCode::ACCEPTED);
-    // Sin verificar no hay cuenta.
+    // Without verifying there is no account.
     let r = call(&app, Method::POST, "/api/auth/login", "", creds).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
 
-    // El token real solo va en el mail: se sustituye por uno conocido.
+    // The real token only goes in the email: it is replaced by a known one.
     sqlx::query("UPDATE email_tokens SET token_hash = $1")
         .bind(crypto::hash_token("t1"))
         .execute(&db)
@@ -153,7 +153,7 @@ async fn account_lifecycle(db: PgPool) {
     assert_eq!(me.body["email"], "ana@example.com");
     assert_eq!(me.body["version"], wattmarea::VERSION);
 
-    // Recuperar la contraseña cierra las sesiones.
+    // Recovering the password closes the sessions.
     let r = call(&app, Method::POST, "/api/auth/forgot", "", json!({"email": "ana@example.com"})).await;
     assert_eq!(r.status, StatusCode::ACCEPTED);
     let r = call(&app, Method::POST, "/api/auth/forgot", "", json!({"email": "nadie@example.com"})).await;
@@ -210,7 +210,7 @@ async fn private_routes_need_login(db: PgPool) {
 #[sqlx::test]
 async fn tariff_is_pushed_once_per_hour_and_never_twice_in_a_minute(db: PgPool) {
     let shelly = MockServer::start().await;
-    // 10 h UTC = 11 h en Madrid: 111 €/MWh con impuestos.
+    // 10 h UTC = 11 h in Madrid: 111 €/MWh with taxes.
     let price = 0.14118;
     Mock::given(method("POST"))
         .and(path("/v2/users/pp-ltu/secreto"))
@@ -232,7 +232,7 @@ async fn tariff_is_pushed_once_per_hour_and_never_twice_in_a_minute(db: PgPool) 
     jobs::push_tariffs(&s, at(24, 10, 30, 0)).await.unwrap();
     assert_eq!(count().await, 1, "un envío por hora");
 
-    // Cambiar la configuración pide otro envío, pero respeta el minuto.
+    // Changing the configuration asks for another push, but respects the minute.
     let app2 = api::router(state(db.clone(), Some(&shelly.uri()), None));
     let r = call(&app2, Method::PUT, "/api/shelly/tariff", &cookie, json!({ "url": TARIFF })).await;
     assert_eq!(r.status, 204);
@@ -241,7 +241,7 @@ async fn tariff_is_pushed_once_per_hour_and_never_twice_in_a_minute(db: PgPool) 
     jobs::push_tariffs(&s, at(24, 10, 1, 10)).await.unwrap();
     assert_eq!(count().await, 2);
 
-    // Ni la API ni la base de datos exponen la URL.
+    // Neither the API nor the database expose the URL.
     let r = call(&app, Method::GET, "/api/shelly", &cookie, Value::Null).await;
     assert_eq!(r.body["tariff_configured"], true);
     assert_eq!(r.body["last_tariff_price"], price);
@@ -269,7 +269,7 @@ async fn failed_tariff_waits_and_does_not_leak_the_token(db: PgPool) {
         sqlx::query_scalar("SELECT last_tariff_error FROM shelly_accounts").fetch_one(&db).await.unwrap();
     assert!(err.contains("500") && !err.contains("secreto"));
 
-    // Servidor caído: el error de red tampoco incluye la URL.
+    // Server down: the network error doesn't include the URL either.
     let down = state(db.clone(), Some("http://127.0.0.1:1"), None);
     jobs::push_tariffs(&down, at(24, 10, 10, 0)).await.unwrap();
     let err: String =
@@ -366,9 +366,9 @@ async fn cost_uses_the_price_of_each_hour(db: PgPool) {
     for (t, wh) in [
         (at(24, 9, 55, 0), 1000.0),
         (at(24, 10, 5, 0), 3000.0),
-        (at(24, 10, 10, 0), 5.0), // Reinicio: no suma ni resta.
+        (at(24, 10, 10, 0), 5.0), // Reset: neither adds nor subtracts.
         (at(24, 10, 15, 0), 1005.0),
-        (at(24, 10, 15, 0), 9999.0), // Lectura repetida: se ignora.
+        (at(24, 10, 15, 0), 9999.0), // Repeated reading: ignored.
     ] {
         energy::record(&db, u, dev, t, &read(wh)).await.unwrap();
     }
@@ -412,7 +412,7 @@ async fn daily_notice_is_sent_once(db: PgPool) {
     }
     let sent = tg.received_requests().await.unwrap();
     assert_eq!(sent.len(), 1);
-    // Una sola petición: gráfica y texto juntos.
+    // A single request: chart and text together.
     let text = String::from_utf8_lossy(&sent[0].body);
     assert!(text.contains("name=\"chat_id\"\r\n\r\n42") && text.contains("PNG"));
     let image: Option<Vec<u8>> =
@@ -423,7 +423,7 @@ async fn daily_notice_is_sent_once(db: PgPool) {
 
 #[sqlx::test]
 async fn failed_notice_is_retried_later(db: PgPool) {
-    let s = state(db.clone(), None, None); // SMTP cerrado
+    let s = state(db.clone(), None, None); // SMTP closed
     user(&db, "a@example.com").await;
     seed_prices(&s, day(24)).await;
     let now = at(23, 19, 30, 0);
@@ -469,7 +469,7 @@ async fn telegram_invites_work_once_and_support_several_people(db: PgPool) {
     let mut offset = 0;
     bot::poll(&s, &mut offset).await.unwrap();
     assert_eq!(offset, 11);
-    // El chat 42 abrió también la invitación de Luis, pero no la gastó.
+    // Chat 42 also opened Luis's invitation, but didn't use it up.
     let chats: Vec<(String, String)> = sqlx::query_as(
         "SELECT name, address FROM notification_channels WHERE kind = 'telegram' AND verified_at IS NOT NULL ORDER BY name",
     )
@@ -519,7 +519,7 @@ async fn mail_recipient_gets_nothing_until_confirming_and_can_leave(db: PgPool) 
     seed_prices(&s, day(24)).await;
     let new = json!({"kind": "email", "name": "Ana", "email": "ana@example.com",
                      "receives_prices": true, "receives_spending": false});
-    // SMTP cerrado: la invitación no sale, pero queda pendiente para reenviarla.
+    // SMTP closed: the invitation isn't sent, but stays pending so it can be resent.
     assert_eq!(call(&app, Method::POST, "/api/channels", &cookie, new).await.status, 502);
     let now = at(23, 19, 30, 0);
     let queued = async || {
@@ -608,7 +608,7 @@ async fn summary_is_opt_in_and_sent_once_after_eight(db: PgPool) {
     queued(nine).await;
     let q = queued(nine).await;
     assert_eq!(q.len(), 1);
-    // 24 kWh a una media de 0,1115 €/kWh, por 1,2 de impuestos.
+    // 24 kWh at an average of 0.1115 €/kWh, times 1.2 of taxes.
     assert_eq!(q[0].0, "Tu gasto del 23/12/2026: 3,21 €");
     assert!(q[0].1.contains("24,00 kWh") && !q[0].1.contains("Solo hay datos"), "{}", q[0].1);
 }
@@ -690,7 +690,7 @@ async fn closed_days_keep_their_cost_and_reopen_with_late_consumption(db: PgPool
     assert!(closed().await.is_empty(), "el medidor no ha leído después del día");
     let open_cost = cost().await;
 
-    // Lectura de las 00:30: la mitad de la hora perdida es de ayer.
+    // 00:30 reading: half of the lost hour belongs to yesterday.
     let dev: Uuid = sqlx::query_scalar("SELECT id FROM devices").fetch_one(&db).await.unwrap();
     energy::record(
         &db,
@@ -704,10 +704,10 @@ async fn closed_days_keep_their_cost_and_reopen_with_late_consumption(db: PgPool
     assert_eq!(closed().await, [(day(23), 24.0, 24)]);
     assert_eq!(cost().await, open_cost, "cerrar no cambia el resultado");
 
-    // Cambiar después los precios no altera un día cerrado.
+    // Changing the prices later doesn't alter a closed day.
     sqlx::query("UPDATE prices SET price_mwh = 0").execute(&db).await.unwrap();
     assert_eq!(cost().await, open_cost);
-    // Consumo atrasado: el día se reabre y se recalcula.
+    // Late usage: the day is reopened and recalculated.
     sqlx::query("UPDATE energy_samples SET taken_at = taken_at - interval '2 hours'")
         .execute(&db)
         .await
@@ -777,7 +777,7 @@ async fn history_views_add_up(db: PgPool) {
     let app = api::router(s.clone());
     let u = user(&db, "a@example.com").await;
     let cookie = login(&app, "a@example.com").await;
-    // Del 24 al 26 de octubre: el 25 tiene 25 horas.
+    // From 24 to 26 October: the 25th has 25 hours.
     let from = Utc.with_ymd_and_hms(2026, 10, 23, 22, 0, 0).unwrap();
     add_hours(&db, u, from, 24 + 25 + 24).await;
     seed_prices(&s, NaiveDate::from_ymd_opt(2026, 10, 25).unwrap()).await;
@@ -836,7 +836,7 @@ async fn falls_back_when_esios_is_down(db: PgPool) {
     assert_eq!(service.day(&ZONES[0], day(24)).await.unwrap()[0].source, "backup");
 }
 
-/// Cuenta con un general de 1000 W y un enchufe de 400 W. Cada lectura sube los contadores 100 y 40 Wh.
+/// Account with a 1000 W main meter and a 400 W plug. Each reading raises the counters by 100 and 40 Wh.
 async fn two_sources(db: &PgPool) -> (MockServer, AppState, Router, Uuid, String) {
     let shelly = MockServer::start().await;
     let n = std::sync::atomic::AtomicU32::new(0);
@@ -879,14 +879,14 @@ async fn sub_meters_never_add_to_the_house_total(db: PgPool) {
     assert_eq!(shelly.received_requests().await.unwrap().len(), before + 1, "una petición para los dos");
 
     let sum = async |q: &'static str| sqlx::query_scalar::<_, f64>(q).fetch_one(&db).await.unwrap();
-    // Desde su primera lectura: el general sube 3 veces y el enchufe 2.
+    // Since their first reading: the main meter rises 3 times and the plug 2.
     assert!((sum("SELECT sum(wh) FROM energy_hourly").await - 300.0).abs() < 1e-6);
     assert!((sum("SELECT sum(wh) FROM device_hourly").await - 80.0).abs() < 1e-6);
     let e = call(&app, Method::GET, "/api/energy", &cookie, Value::Null).await;
     assert_eq!(e.body["power"]["watts"], 1003.0, "el enchufe no se suma");
     assert!(energy::samples(&db, u, at(1, 0, 0, 0), Utc::now()).await.unwrap().iter().all(|x| x.1 >= 1000.0));
 
-    // Dos generales sí se suman, y un momento con solo uno de ellos no se dibuja.
+    // Two main meters do add up, and a moment with only one of them isn't drawn.
     sqlx::query("UPDATE devices SET role = 'main'").execute(&db).await.unwrap();
     let e = call(&app, Method::GET, "/api/energy", &cookie, Value::Null).await;
     assert_eq!(e.body["power"]["watts"], 1403.0);
@@ -949,11 +949,11 @@ async fn fine_readings_are_opt_in_and_back_off(db: PgPool) {
     let r = call(&app, Method::GET, "/api/assistant", &cookie, Value::Null).await.body;
     assert_eq!((&r["enabled"], &r["readings"]["count"]), (&json!(true), &json!(3)));
     assert_eq!(r["readings"]["has_apparent"], true);
-    // El simulador cambia en cada lectura, separadas 1,1 s por el límite de Shelly.
+    // The simulator changes on each reading, 1.1 s apart because of Shelly's limit.
     let median = r["readings"]["refresh_median"].as_f64().unwrap();
     assert!((1.0..5.0).contains(&median), "{median}");
 
-    // Shelly limita: se espera cada vez más. Cada lectura son dos peticiones, con su reintento.
+    // Shelly rate-limits: it waits longer each time. Each reading is two requests, with its retry.
     shelly.reset().await;
     Mock::given(path("/v2/devices/api/get")).respond_with(ResponseTemplate::new(429)).mount(&shelly).await;
     let requests = async || shelly.received_requests().await.unwrap().len();
@@ -964,7 +964,7 @@ async fn fine_readings_are_opt_in_and_back_off(db: PgPool) {
     jobs::poll_fine(&s, now + TimeDelta::seconds(59)).await.unwrap();
     assert_eq!(requests().await, 4);
 
-    // Otra cuenta no puede borrar mis datos.
+    // Another account can't delete my data.
     user(&db, "b@example.com").await;
     let other = login(&app, "b@example.com").await;
     call(&app, Method::DELETE, "/api/assistant", &other, Value::Null).await;
@@ -1017,7 +1017,7 @@ async fn excluded_meters_show_up_by_device(db: PgPool) {
     let other = login(&app, "b@example.com").await;
     assert_eq!(get("day", &other).await["devices"], json!([]));
 
-    // Deja de estar excluida: suma desde ahora y lo anterior no cambia.
+    // No longer excluded: it adds up from now on and the past doesn't change.
     let before = get("day", &cookie).await;
     let settings = |excluded: bool| json!({"name": "Línea", "excluded": excluded, "appliances": ["oven"]});
     let uri = format!("/api/shelly/meters/{plug}");
@@ -1031,12 +1031,12 @@ async fn excluded_meters_show_up_by_device(db: PgPool) {
     assert_eq!(after["total"], before["total"]);
     assert_eq!(after["devices"][0]["total"], before["devices"][0]["total"]);
     assert_eq!(after["devices"][0]["active"], false);
-    jobs::poll_meters(&s).await.unwrap(); // Primera base de la nueva etapa.
+    jobs::poll_meters(&s).await.unwrap(); // First baseline of the new stage.
     let base = kwh(&get("day", &cookie).await["total"]);
     jobs::poll_meters(&s).await.unwrap();
     near(kwh(&get("day", &cookie).await["total"]), base + 0.14);
 
-    // Y vuelve a excluirse, sin duplicar la fila.
+    // And it is excluded again, without duplicating the row.
     let meters = call(&app, Method::GET, "/api/shelly", &cookie, Value::Null).await.body["meters"].clone();
     let line = meters.as_array().unwrap().iter().find(|m| m["name"] == "Línea").unwrap().clone();
     assert_eq!((&line["excluded"], &line["power_w"]), (&json!(false), &json!(400.0)));
@@ -1059,7 +1059,7 @@ async fn device_costs_match_the_house_on_a_25_hour_day(db: PgPool) {
     let date = NaiveDate::from_ymd_opt(2026, 10, 25).unwrap();
     add_hours(&db, u, day_bounds(date, ZONES[0].tz).0, 25).await;
     seed_prices(&s, date).await;
-    // Una pinza que cuenta lo mismo que la casa, y otra que cuenta de más por el desfase.
+    // A clamp that counts the same as the home, and another that overcounts because of the time offset.
     sqlx::query(
         "WITH d AS (INSERT INTO devices (user_id, shelly_id, channel, role)
                     VALUES ($1, 'a', 0, 'sub'), ($1, 'b', 0, 'sub') RETURNING id, shelly_id)
@@ -1085,7 +1085,7 @@ async fn standby_ignores_partial_days_and_warns_once(db: PgPool) {
     user(&db, "b@example.com").await;
     sqlx::query("UPDATE notification_channels SET receives_spending = true").execute(&db).await.unwrap();
     let zone = ZONES[0];
-    // Dos pinzas que suman y una excluida. Días terminados: 1 es ayer.
+    // Two clamps that add up and one excluded. Finished days: 1 is yesterday.
     let now = Utc::now();
     let today = zone.today(now);
     let devices: Vec<Uuid> = sqlx::query_scalar(
@@ -1097,7 +1097,7 @@ async fn standby_ignores_partial_days_and_warns_once(db: PgPool) {
     .fetch_all(&db)
     .await
     .unwrap();
-    // Un 20 % del día en reposo y el resto con aparatos en marcha.
+    // 20% of the day idle and the rest with appliances running.
     let fill = async |ago: u64, floor: f64, hours: f64| {
         let (from, to) = day_bounds(today - chrono::Days::new(ago), zone.tz);
         for d in &devices {
@@ -1119,7 +1119,7 @@ async fn standby_ignores_partial_days_and_warns_once(db: PgPool) {
     for ago in 4..=10 {
         fill(ago, 60.0, 25.0).await;
     }
-    fill(11, 5.0, 12.0).await; // Medio día: no cuenta.
+    fill(11, 5.0, 12.0).await; // Half a day: it doesn't count.
     seed_prices(&s, today - chrono::Days::new(1)).await;
     let a = login(&app, "a@example.com").await;
     let get = async |cookie: &str| {
@@ -1130,7 +1130,7 @@ async fn standby_ignores_partial_days_and_warns_once(db: PgPool) {
     let r = get(&a).await;
     assert_eq!((&r["watts"], &r["days_used"]), (&json!(60.0), &json!(7)), "{r}");
     assert_eq!(r["days"].as_array().unwrap().len(), 7);
-    // 60 W todo el año son 525,6 kWh. Precio medio del día de prueba, unos 0,11 €/kWh.
+    // 60 W all year is 525.6 kWh. Average price of the test day, about 0.11 €/kWh.
     assert!((r["kwh_year"].as_f64().unwrap() - 525.6).abs() < 1e-6);
     let (base, cost) = (r["year"]["cost_base"].as_f64().unwrap(), r["year"]["cost"].as_f64().unwrap());
     assert!((55.0..62.0).contains(&base), "{base}");
@@ -1145,7 +1145,7 @@ async fn standby_ignores_partial_days_and_warns_once(db: PgPool) {
     jobs::enqueue_standby(&s, noon).await.unwrap();
     assert_eq!(sent().await, 0);
 
-    // Sube tres días: un solo aviso, aunque la subida siga al día siguiente.
+    // It rises for three days: a single notification, even if the rise continues the next day.
     for ago in 1..=3 {
         fill(ago, 100.0, 25.0).await;
     }
@@ -1157,10 +1157,10 @@ async fn standby_ignores_partial_days_and_warns_once(db: PgPool) {
     }
     assert_eq!(sent().await, 1);
 
-    // Otra cuenta no ve nada mío.
+    // Another account sees nothing of mine.
     let r = get(&login(&app, "b@example.com").await).await;
     assert_eq!((&r["watts"], &r["days"]), (&Value::Null, &json!([])));
-    // Con placas, la pinza no mide lo que consume la casa.
+    // With solar panels, the clamp doesn't measure what the home uses.
     sqlx::query("UPDATE energy_samples SET power_w = -500 WHERE taken_at = (SELECT max(taken_at) FROM energy_samples)")
         .execute(&db)
         .await
@@ -1177,7 +1177,7 @@ async fn usage_shows_when_each_device_was_on(db: PgPool) {
     user(&db, "b@example.com").await;
     let cookie = login(&app, "a@example.com").await;
     let date = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
-    seed_prices(&s, date).await; // Suben cada hora: 8 baratas, 8 medias y 8 caras.
+    seed_prices(&s, date).await; // They rise every hour: 8 cheap, 8 medium and 8 expensive.
     let ids: Vec<Uuid> = sqlx::query_scalar(
         "INSERT INTO devices (user_id, shelly_id, channel, role, name, created_at)
          VALUES ($1, 'Horno', 0, 'sub', 'Horno', '-infinity'), ($1, 'casa', 0, 'main', 'Casa', '-infinity')
@@ -1187,8 +1187,8 @@ async fn usage_shows_when_each_device_was_on(db: PgPool) {
     .fetch_all(&db)
     .await
     .unwrap();
-    // De 6:00 a 12:00 hora de Madrid, 5 W en reposo y 1200 W de 7:30 a 8:30, a caballo de dos franjas.
-    // Las lecturas de 10:00 a 11:00 faltan.
+    // From 6:00 to 12:00 Madrid time, 5 W idle and 1200 W from 7:30 to 8:30, straddling two bands.
+    // The readings from 10:00 to 11:00 are missing.
     let start = day_bounds(date, ZONES[0].tz).0;
     let mut wh = 0.0;
     for i in 0..=72 {
@@ -1218,20 +1218,20 @@ async fn usage_shows_when_each_device_was_on(db: PgPool) {
     assert_eq!(seen, [(time(7, 30), time(8, 0), "low"), (time(8, 0), time(8, 30), "mid")]);
     assert_eq!(d["on_secs"], 3600);
     assert!((d["kwh"].as_f64().unwrap() - 1.2).abs() < 1e-6);
-    // 0,6 kWh a 107 €/MWh y 0,6 a 108, sin impuestos.
+    // 0.6 kWh at 107 €/MWh and 0.6 at 108, before taxes.
     assert!((d["cost_base"].as_f64().unwrap() - 0.129).abs() < 1e-5, "{d}");
     let measured: Vec<_> =
         d["measured"].as_array().unwrap().iter().map(|m| (parse(&m[0]), parse(&m[1]))).collect();
     assert_eq!(measured, [(time(6, 0), time(10, 0)), (time(11, 0), time(12, 0))]);
 
-    // Al alejar, una marca por hora, por 6 horas o por día, con el mismo total.
+    // Zooming out, one mark per hour, per 6 hours or per day, with the same total.
     for (range, marks) in [("1w", 2), ("1m", 2), ("3m", 1), ("6m", 1), ("1y", 1)] {
         let r = get(&format!("range={range}&to=2026-12-02T10:00:00Z"), &cookie).await.body;
         let d = &r["devices"][0];
         assert_eq!(d["segments"].as_array().unwrap().len(), marks, "{range}");
         assert_eq!(d["on_secs"], 3600, "{range}");
     }
-    // La ventana recorta el uso que ya estaba en marcha.
+    // The window trims the use that was already running.
     let r = get("range=24h&to=2026-12-02T07:00:00Z", &cookie).await.body;
     assert_eq!(r["devices"][0]["on_secs"], 1800);
 
@@ -1241,7 +1241,7 @@ async fn usage_shows_when_each_device_was_on(db: PgPool) {
     assert_eq!(get("range=24h&to=1990-01-01T00:00:00Z", &cookie).await.status, 400);
 }
 
-/// Lecturas cada 10 s: cada (segundo, vatios) dura hasta el siguiente.
+/// Readings every 10 s: each (second, watts) lasts until the next.
 async fn fine(db: &PgPool, device: Uuid, from: DateTime<Utc>, levels: &[(i64, f64)], until: i64) {
     let secs: Vec<i64> = levels.iter().map(|l| l.0).collect();
     let watts: Vec<f64> = levels.iter().map(|l| l.1).collect();
@@ -1261,7 +1261,7 @@ async fn fine(db: &PgPool, device: Uuid, from: DateTime<Utc>, levels: &[(i64, f6
     .unwrap();
 }
 
-/// Casa con el asistente activado y Telegram simulado, vinculado al chat 42.
+/// A home with the assistant on and a simulated Telegram, linked to chat 42.
 async fn assistant_home(db: &PgPool) -> (MockServer, AppState, Router, Uuid, Uuid, String) {
     let tg = MockServer::start().await;
     let ok = ResponseTemplate::new(200).set_body_json(json!({"ok": true, "result": {}}));
@@ -1290,7 +1290,7 @@ async fn assistant_home(db: &PgPool) -> (MockServer, AppState, Router, Uuid, Uui
     (tg, s, app, u, main, cookie)
 }
 
-/// Dos calentamientos separados dos horas: 02:10 y 04:20, hora de Madrid.
+/// Two heating phases two hours apart: 02:10 and 04:20, Madrid time.
 const DISHWASHER: &[(i64, f64)] = &[(0, 120.0), (600, 2150.0), (1140, 125.0), (8400, 2170.0), (8800, 120.0)];
 
 async fn sent(tg: &MockServer) -> Vec<Value> {
@@ -1312,7 +1312,7 @@ async fn assistant_asks_once_by_day_and_learns_from_the_answer(db: PgPool) {
     assert!((a.wh - 530.0).abs() < 15.0, "{}", a.wh);
     assert_eq!(a.best().unwrap().0, "dishwasher");
 
-    // De madrugada no se pregunta. Después, una sola vez.
+    // At night it doesn't ask. Afterwards, only once.
     assistant::ask(&s, now).await.unwrap();
     assert!(sent(&tg).await.is_empty());
     let morning = at(20, 8, 5, 0);
@@ -1328,14 +1328,14 @@ async fn assistant_asks_once_by_day_and_learns_from_the_answer(db: PgPool) {
     let data = button["callback_data"].as_str().unwrap();
     assert!(data.len() <= 64, "límite de Telegram");
 
-    // Otro chat no puede responder, ni inventarse un aparato.
+    // Another chat can't answer, or make up an appliance.
     let press = async |chat: &str, data: &str, at| {
         assistant::press(&s, chat, data, at).await.unwrap().map(|r| r.text)
     };
     assert_eq!(press("43", data, morning).await, None);
     assert_eq!(press("42", &format!("a:{}:cohete", a.id), morning).await, None);
     assert!(press("42", data, morning + TimeDelta::hours(25)).await.unwrap().contains("caducado"));
-    // «Otro…» enseña la lista entera y la pregunta sigue abierta.
+    // «Otro…» shows the whole list and the question stays open.
     let more = assistant::press(&s, "42", &format!("a:{}:more", a.id), morning).await.unwrap().unwrap();
     assert!(more.text.contains("02:10"), "{}", more.text);
     let names: Vec<_> = more.buttons.iter().map(|b| b.0.as_str()).collect();
@@ -1345,7 +1345,7 @@ async fn assistant_asks_once_by_day_and_learns_from_the_answer(db: PgPool) {
     assert!(press("42", &format!("a:{}:hob", a.id), morning).await.unwrap().contains("respondida"));
     assert_eq!(assistant::hits(&db, u).await.unwrap(), [("dishwasher".to_owned(), 1, 1)]);
 
-    // Al día siguiente, más seguro gracias al ejemplo.
+    // The next day, more certain thanks to the example.
     fine(&db, main, at(21, 1, 0, 0), DISHWASHER, 14_400).await;
     assistant::detect(&s, at(21, 5, 0, 0)).await.unwrap();
     let rows = assistant::recent(&db, u, at(19, 0, 0, 0)).await.unwrap();
@@ -1360,7 +1360,7 @@ async fn announced_cycle_becomes_an_example(db: PgPool) {
     let start = at(20, 1, 0, 0);
     assert_eq!(assistant::press(&s, "43", "p:washer", start).await.unwrap(), None);
     assert!(assistant::press(&s, "42", "p:washer", start).await.unwrap().unwrap().text.contains("lavadora"));
-    // Un hervidor de dos minutos antes de la lavadora no cuenta.
+    // A two-minute kettle before the washing machine doesn't count.
     let levels = [(0, 100.0), (300, 2100.0), (420, 100.0), (1200, 2100.0), (2100, 400.0), (3000, 100.0)];
     fine(&db, main, start, &levels, 7200).await;
     assistant::detect(&s, at(20, 3, 0, 0)).await.unwrap();
@@ -1400,7 +1400,7 @@ async fn grouped_appliances_are_not_looked_for_in_the_house(db: PgPool) {
 #[sqlx::test]
 async fn assistant_answers_are_private(db: PgPool) {
     let (tg, s, app, u, main, cookie) = assistant_home(&db).await;
-    // Fechas reales: la web solo enseña los últimos 14 días.
+    // Real dates: the web app only shows the last 14 days.
     let start = Utc::now() - TimeDelta::hours(5);
     fine(&db, main, start, DISHWASHER, 14_400).await;
     assistant::detect(&s, Utc::now()).await.unwrap();
@@ -1422,7 +1422,7 @@ async fn assistant_answers_are_private(db: PgPool) {
     assert_eq!(put(&cookie, Value::Null).await, 204);
     assert_eq!(get(&cookie).await["hits"], json!([]));
 
-    // Solo se puede elegir un Telegram propio, y desactivado no pregunta.
+    // Only one of your own Telegram chats can be chosen, and when turned off it doesn't ask.
     let mine: Uuid = sqlx::query_scalar("SELECT id FROM notification_channels WHERE address = '42'")
         .fetch_one(&db)
         .await
@@ -1484,7 +1484,7 @@ async fn detected_appliances_come_out_of_the_rest_of_the_house(db: PgPool) {
     .await
     .unwrap();
     seed_prices(&s, day(20)).await;
-    // De 2:00 a 6:00 en Madrid: lavavajillas en la casa y horno en la pinza de la cocina.
+    // From 2:00 to 6:00 in Madrid: dishwasher in the home and oven on the kitchen clamp.
     let start = at(20, 1, 0, 0);
     let oven = [(0, 0.0), (3600, 2000.0), (5400, 0.0)];
     let house = [
@@ -1520,7 +1520,7 @@ async fn detected_appliances_come_out_of_the_rest_of_the_house(db: PgPool) {
     let line = "/api/energy/usage?range=24h&to=2026-12-20T12:00:00Z";
     let kwh = |v: &Value| v["kwh"].as_f64().unwrap();
 
-    // Sin confirmar no cuenta.
+    // Unconfirmed, it doesn't count.
     let before = get(day_view).await;
     assert_eq!(before["devices"].as_array().unwrap().len(), 1);
     assert_eq!(get(line).await["devices"].as_array().unwrap().len(), 1);
@@ -1533,7 +1533,7 @@ async fn detected_appliances_come_out_of_the_rest_of_the_house(db: PgPool) {
     let list = r["devices"].as_array().unwrap();
     let find = |name: &str| list.iter().find(|d| d["name"] == name).unwrap();
     let dish = find("Lavavajillas");
-    // 540 s a 2027 W y 400 s a 2047 W.
+    // 540 s at 2027 W and 400 s at 2047 W.
     assert!((kwh(&dish["total"]) - 0.532).abs() < 0.005, "{dish}");
     assert_eq!((&dish["uses"], &dish["total"]["estimated"]), (&json!(1), &json!(true)));
     let kitchen = find("Cocina");
@@ -1548,7 +1548,7 @@ async fn detected_appliances_come_out_of_the_rest_of_the_house(db: PgPool) {
         assert_eq!(v(&r["total"]), v(&before["total"]), "el total de la casa no cambia");
     }
     let known = get("/api/assistant/activations").await["identified"].clone();
-    // Lavavajillas y horno; de la pinza con varios aparatos solo cuenta lo reconocido.
+    // Dishwasher and oven; from the clamp with several appliances only what is recognized counts.
     assert!((kwh(&known) - 1.532).abs() < 0.015, "{known}");
     assert!((known["total_kwh"].as_f64().unwrap() - 2.01).abs() < 1e-6);
     let slots = r["slots"].as_array().unwrap();
@@ -1565,14 +1565,14 @@ async fn detected_appliances_come_out_of_the_rest_of_the_house(db: PgPool) {
         .collect();
     assert_eq!(rows, [("Cocina", false, 0), ("Horno (en Cocina)", true, 1800), ("Lavavajillas", true, 940)]);
 
-    // Con menos consumo medido en esa hora, lo estimado se recorta.
+    // With less usage measured in that hour, the estimate is trimmed.
     sqlx::query("UPDATE energy_hourly SET wh = 100 WHERE hour = $1").bind(start).execute(&db).await.unwrap();
     let r = get(day_view).await;
     let dish = r["devices"].as_array().unwrap().iter().find(|d| d["name"] == "Lavavajillas").unwrap().clone();
     assert!((kwh(&dish["total"]) - (0.1 + 0.2275)).abs() < 0.005, "{dish}");
 }
 
-/// Tiene todos los días menos el 10, y cuenta las peticiones.
+/// It has every day except the 10th, and counts the requests.
 struct Archive(std::sync::Arc<std::sync::Mutex<Vec<NaiveDate>>>);
 #[async_trait::async_trait]
 impl PriceProvider for Archive {
@@ -1614,7 +1614,7 @@ async fn past_prices_are_downloaded_once_when_opened(db: PgPool) {
     };
     let count = || asked.lock().unwrap().len();
 
-    // Un domingo de cambio de hora, su semana de lunes a domingo y su mes.
+    // A Sunday with a clock change, its Monday-to-Sunday week and its month.
     let r = get("view=day&date=2025-10-26").await.body;
     assert_eq!((r["days"][0]["prices"].as_array().unwrap().len(), &r["missing"]), (25, &json!(0)));
     assert_eq!(r["days"][0]["prices"][0]["band"], "low");
@@ -1626,14 +1626,14 @@ async fn past_prices_are_downloaded_once_when_opened(db: PgPool) {
     let r = get("view=month&date=2025-10-26").await.body;
     assert_eq!((r["days"].as_array().unwrap().len(), &r["missing"]), (30, &json!(1)), "el 10 falla");
     assert_eq!(r["days"][0]["prices"], json!([]));
-    // Media de 100 a 123 €/MWh.
+    // Average of 100 to 123 €/MWh.
     assert_eq!(r["days"][0]["mean"]["base_kwh"], 0.1115);
     assert_eq!(
         (&r["days"][0]["min"]["base_kwh"], &r["days"][0]["max"]["base_kwh"]),
         (&json!(0.1), &json!(0.123))
     );
     assert_eq!(count(), 31);
-    // Junto al precio, lo que gastó esta casa en cada hora o día. Lo de otra cuenta no sale.
+    // Next to the price, what this home used in each hour or day. Another account's doesn't appear.
     let me: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE email = 'a@example.com'")
         .fetch_one(&db)
         .await
@@ -1659,7 +1659,7 @@ async fn past_prices_are_downloaded_once_when_opened(db: PgPool) {
     assert_eq!((&used[0]["kwh"], &used[0]["starts_at"]), (&json!(0.75), &json!("2025-10-26T08:00:00Z")));
     let r = get("view=week&date=2025-10-26").await.body;
     assert_eq!(r["days"][6]["prices"][10]["kwh"], 0.75);
-    // El que falla se reintenta, pero no sin fin.
+    // The one that fails is retried, but not endlessly.
     for _ in 0..5 {
         get("view=day&date=2025-10-10").await;
     }
@@ -1669,14 +1669,14 @@ async fn past_prices_are_downloaded_once_when_opened(db: PgPool) {
     assert_eq!(get("view=day&date=2999-01-01").await.status, 400);
     assert_eq!(get("view=year").await.status, 400);
     assert_eq!(get("view=month&date=2021-06-15").await.body["from"], "2021-06-01");
-    // Mañana no se pide desde aquí.
+    // Tomorrow isn't requested from here.
     let before = count();
     let tomorrow = ZONES[0].today(Utc::now()) + chrono::Days::new(1);
     let r = get(&format!("view=day&date={tomorrow}")).await.body;
     assert_eq!((&r["days"], &r["missing"], count()), (&json!([]), &json!(0), before));
 }
 
-/// Lavadora con secador de pelo encima, y secadora con bomba de calor en su pinza.
+/// A washing machine with a hair dryer on top, and a heat pump dryer on its own clamp.
 #[sqlx::test]
 async fn a_wash_is_followed_until_the_drum_stops(db: PgPool) {
     let (tg, s, _app, u, main, _) = assistant_home(&db).await;
@@ -1694,11 +1694,11 @@ async fn a_wash_is_followed_until_the_drum_stops(db: PgPool) {
     .await
     .unwrap();
     let start = at(20, 9, 0, 0);
-    // Calienta de 10:10 a 10:23, mueve el tambor hasta 10:47, centrifuga y para a las 10:53.
+    // It heats from 10:10 to 10:23, moves the drum until 10:47, spins and stops at 10:53.
     let mut house = vec![(0, 260.0), (600, 3120.0), (770, 2260.0)];
     house.extend((0..72).map(|i| (1380 + i * 20, if i % 2 == 0 { 300.0 } else { 430.0 })));
     house.extend([(2820, 440.0), (3000, 550.0), (3180, 260.0)]);
-    // La pinza general también mide la secadora.
+    // The main clamp also measures the dryer.
     let dryer = |t: i64| if (1200..6000).contains(&t) { 400.0 } else { 0.0 };
     let level = |t: i64| house.iter().rev().find(|l| l.0 <= t).unwrap().1;
     let total: Vec<(i64, f64)> = (0..900).map(|i| (i * 10, level(i * 10) + dryer(i * 10))).collect();
@@ -1719,9 +1719,9 @@ async fn a_wash_is_followed_until_the_drum_stops(db: PgPool) {
         rows.iter().find(|a| a.best().is_some_and(|b| b.0 == kind)).cloned()
     };
 
-    // 25 minutos después de calentar, con el tambor en marcha, no se pregunta.
+    // 25 minutes after heating, with the drum running, it doesn't ask.
     let rows = step(0, 2900).await;
-    let washer = get(&rows, "washer").expect("lavadora");
+    let washer = get(&rows, "washer").expect("washing machine");
     assert!(washer.running, "{washer:?}");
     assert!(sent(&tg).await.is_empty());
 
@@ -1729,9 +1729,9 @@ async fn a_wash_is_followed_until_the_drum_stops(db: PgPool) {
     let washer = get(&rows, "washer").unwrap();
     assert_eq!((washer.started_at, washer.ended_at), (at(20, 9, 10, 0), at(20, 9, 53, 0)));
     assert!(!washer.running && washer.heats.iter().any(|h| h.motor));
-    let hair = get(&rows, "hair_dryer").expect("secador de pelo");
+    let hair = get(&rows, "hair_dryer").expect("hair dryer");
     assert_eq!((hair.ended_at, hair.meter), (at(20, 9, 12, 50), None));
-    let dryer = get(&rows, "dryer").expect("secadora");
+    let dryer = get(&rows, "dryer").expect("dryer");
     assert_eq!((dryer.meter.as_deref(), dryer.running), (Some("Lavadero"), false));
     assert!((dryer.wh - 530.0).abs() < 20.0, "{}", dryer.wh);
     assert_eq!(rows.len(), 3, "{rows:?}");
@@ -1739,7 +1739,7 @@ async fn a_wash_is_followed_until_the_drum_stops(db: PgPool) {
     assert_eq!(q.len(), 1);
 }
 
-/// Una comida: un fuego largo y otros dos que se encienden y apagan mientras tanto.
+/// A meal: one long ring and two others that go on and off in the meantime.
 const MEAL: &[(i64, f64)] = &[
     (0, 120.0),
     (600, 1720.0),
@@ -1768,7 +1768,7 @@ async fn a_meal_is_one_use_and_keeps_the_answers(db: PgPool) {
     assert_eq!((meal.started_at, meal.ended_at), (at(20, 11, 10, 0), at(20, 11, 42, 0)));
     assert_eq!((meal.best().unwrap().0, meal.heats.len(), meal.running), ("hob", 2, false));
 
-    // Como si se hubiera respondido antes por dos trozos sueltos, y no por el primero.
+    // As if it had been answered earlier for two loose pieces, and not for the first one.
     for (label, from) in [("hob", at(20, 11, 18, 0)), ("hob", at(20, 11, 36, 0))] {
         sqlx::query(
             "INSERT INTO activations
@@ -1787,7 +1787,7 @@ async fn a_meal_is_one_use_and_keeps_the_answers(db: PgPool) {
     assert_eq!(rows.len(), 1, "los trozos no cuentan dos veces: {rows:?}");
     assert_eq!((rows[0].id, rows[0].label.as_deref()), (meal.id, Some("hob")));
 
-    // Al salir de la ventana, la comida no vuelve a aparecer a medias.
+    // When it leaves the window, the meal doesn't reappear half done.
     for minute in [5, 20, 30, 40, 50] {
         assert_eq!(seen(at(21, 8, minute, 0)).await.len(), 1, "minuto {minute}");
     }
@@ -1804,12 +1804,12 @@ async fn bill_adds_the_fixed_part_and_keeps_past_terms(db: PgPool) {
     let (ca, cl) = (login(&app, "ana@example.com").await, login(&app, "luis@example.com").await);
     let get = async |c: &str, uri: &str| call(&app, Method::GET, uri, c, Value::Null).await.body;
     let put = async |body: Value| call(&app, Method::PUT, "/api/bill", &ca, body).await.status;
-    // Marzo de 2026 entero, 1 kWh cada hora. El día 29 tiene 23 horas.
+    // All of March 2026, 1 kWh every hour. The 29th has 23 hours.
     let (from, to) =
         (day_bounds(date(2026, 3, 1), ZONES[0].tz).0, day_bounds(date(2026, 4, 1), ZONES[0].tz).0);
     add_hours(&db, ana, from, (to - from).num_hours() as i32).await;
 
-    // Descarga los precios del mes.
+    // Downloads the month's prices.
     get(&ca, "/api/prices/history?view=month&date=2026-03-15").await;
     let march = "/api/bill?date=2026-03-15";
     let r = get(&ca, march).await;
@@ -1839,7 +1839,7 @@ async fn bill_adds_the_fixed_part_and_keeps_past_terms(db: PgPool) {
     assert_eq!((&bill["closed"], &bill["forecast"]), (&json!(true), &Value::Null));
     let now = &bill["now"];
     assert_eq!((&now["days"], &now["kwh"], &now["estimated_kwh"]), (&json!(31), &json!(743.0), &json!(0.0)));
-    // El día 10 no tiene precio y la fuente no separa los peajes.
+    // The 10th has no price and the source doesn't split the tolls.
     assert_eq!((&now["kwh_without_price"], &now["kwh_without_toll"]), (&json!(24.0), &json!(719.0)));
     let sum = |keys: &[&str]| keys.iter().map(|k| now[*k].as_f64().unwrap()).sum::<f64>();
     let base = sum(&["power", "energy", "social"]);
@@ -1847,7 +1847,7 @@ async fn bill_adds_the_fixed_part_and_keeps_past_terms(db: PgPool) {
     let (vat, total) = (&now["vat"], now["total"].as_f64().unwrap());
     assert!((vat["base"].as_f64().unwrap() + vat["amount"].as_f64().unwrap() - total).abs() < 0.001);
 
-    // En el histórico la parte fija va aparte: los costes de la energía no cambian.
+    // In the history the fixed part goes separately: the energy costs don't change.
     let after = get(&ca, "/api/energy/history?view=month&date=2026-03-15").await;
     assert_eq!(after["total"]["cost"], before["total"]["cost"]);
     let one = after["days"][0]["total"]["fixed"].as_f64().unwrap();
@@ -1857,7 +1857,7 @@ async fn bill_adds_the_fixed_part_and_keeps_past_terms(db: PgPool) {
     let empty = get(&ca, "/api/energy/history?view=day&date=2026-02-01").await;
     assert_eq!(empty["total"]["fixed"], 0.0, "sin lecturas no se suma");
 
-    // Cambiar el contrato o los impuestos no toca lo anterior.
+    // Changing the contract or the taxes doesn't touch the past.
     let mut new = with("valid_from", json!("2026-06-01"));
     new["power_peak_kw"] = json!(5.75);
     new["last_cut"] = json!("2026-06-10");
@@ -1872,7 +1872,7 @@ async fn bill_adds_the_fixed_part_and_keeps_past_terms(db: PgPool) {
     assert_eq!(bill["now"]["vat"]["pct"], 21.0);
     let after = get(&ca, "/api/energy/history?view=day&date=2026-03-01").await;
     assert_eq!(after["total"]["fixed"], one);
-    // Un corte cercano corrige el anterior; sin corte, meses naturales.
+    // A nearby cut-off corrects the previous one; without a cut-off, calendar months.
     assert_eq!(put(with("last_cut", json!("2026-06-12"))).await, 204);
     let cuts = async || -> Vec<NaiveDate> {
         sqlx::query_scalar("SELECT day FROM bill_cuts").fetch_all(&db).await.unwrap()
@@ -1909,7 +1909,7 @@ async fn old_prices_get_their_tolls_when_needed(db: PgPool) {
     assert_eq!(esios.received_requests().await.unwrap().len(), 2, "completo, no se pide más");
 }
 
-/// Un horno con dos resistencias: arrancan juntas y luego cada termostato va a su ritmo.
+/// An oven with two elements: they start together and then each thermostat goes at its own pace.
 const OVEN: &[(i64, f64)] = &[
     (0, 5.0),
     (600, 3400.0),
@@ -1955,7 +1955,7 @@ async fn an_oven_with_several_elements_is_one_use(db: PgPool) {
         assert_eq!(rows[0].ended_at, at(20, 11, 32, 40));
     }
 
-    // El microondas a la vez que el horno sigue siendo otro uso.
+    // The microwave at the same time as the oven is still another use.
     let mut both = vec![(0, 5.0), (600, 3400.0)];
     both.extend([(700, 4550.0), (800, 3400.0), (1100, 5.0), (1300, 3400.0), (1400, 5.0)]);
     let start = at(20, 15, 0, 0);
@@ -1970,14 +1970,14 @@ async fn an_oven_with_several_elements_is_one_use(db: PgPool) {
 #[sqlx::test]
 async fn a_new_detector_reviews_everything_once(db: PgPool) {
     let (_tg, s, _app, u, main, _) = assistant_home(&db).await;
-    // Hace tres días: fuera de lo que se mira en cada pasada.
+    // Three days ago: outside what is looked at on each pass.
     fine(&db, main, at(17, 11, 0, 0), MEAL, 9000).await;
     fine(&db, main, at(20, 11, 0, 0), &[(0, 100.0)], 600).await;
     let now = at(20, 11, 10, 0);
     assistant::detect(&s, now).await.unwrap();
     let recent = async || assistant::recent(&db, u, at(16, 0, 0, 0)).await.unwrap();
     let meal = recent().await.remove(0);
-    // Como lo dejó una versión anterior: partido en dos, respondido y con otra idea de lo que era.
+    // As an earlier version left it: split in two, answered and with another idea of what it was.
     let old = async || {
         sqlx::query("UPDATE activations SET label = 'hob', guesses = '[[\"unknown\", 1.0]]'")
             .execute(&db)
@@ -2000,7 +2000,7 @@ async fn a_new_detector_reviews_everything_once(db: PgPool) {
     let rows = recent().await;
     assert_eq!(rows.len(), 1);
     assert_eq!((rows[0].id, rows[0].label.as_deref()), (meal.id, Some("hob")));
-    // Lo que habría dicho entonces, sin contar con su propia respuesta.
+    // What it would have said then, without counting its own answer.
     assert_eq!((rows[0].best().unwrap().0, rows[0].best().unwrap().1), ("hob", meal.best().unwrap().1));
     let version: i32 =
         sqlx::query_scalar("SELECT assistant_version FROM users").fetch_one(&db).await.unwrap();
@@ -2045,7 +2045,7 @@ async fn fridge_is_estimated_from_its_night_rhythm(db: PgPool) {
     let midnight = |d| day_bounds(day(d), zone.tz).0;
     seed_prices(&s, day(20)).await;
     seed_prices(&s, day(21)).await;
-    // Alta anterior a las lecturas; cada hora del 20 y el 21 la casa gasta 100 Wh, y 10 Wh a las 12:00.
+    // Added before the readings; every hour of the 20th and 21st the home uses 100 Wh, and 10 Wh at 12:00.
     sqlx::query("UPDATE devices SET created_at = '-infinity'").execute(&db).await.unwrap();
     sqlx::query(
         "INSERT INTO energy_hourly (user_id, hour, wh, zone, tax_factor, estimated)
@@ -2058,7 +2058,7 @@ async fn fridge_is_estimated_from_its_night_rhythm(db: PgPool) {
     .execute(&db)
     .await
     .unwrap();
-    // Toda la noche del 20: 30 minutos con 60 W más y 15 parada. Son 40 W de media.
+    // All night on the 20th: 30 minutes with 60 W more and 15 stopped. That is 40 W on average.
     let levels: Vec<(i64, f64)> =
         (0..11).flat_map(|i| [(i * 2700, 100.0), (i * 2700 + 900, 160.0)]).collect();
     fine(&db, main, midnight(20), &levels, 8 * 3600).await;
@@ -2091,19 +2091,19 @@ async fn fridge_is_estimated_from_its_night_rhythm(db: PgPool) {
         "{r}"
     );
     let kwh = f["total"]["kwh"].as_f64().unwrap();
-    // 23 horas a 40 W y una limitada a los 10 Wh que midió la casa.
+    // 23 hours at 40 W and one limited to the 10 Wh the home measured.
     assert!((kwh - 0.93).abs() < 0.012, "{kwh}");
     assert!((kwh + r["rest"]["kwh"].as_f64().unwrap() - r["total"]["kwh"].as_f64().unwrap()).abs() < 1e-9);
     assert!(f["total"]["cost"].as_f64().unwrap() > f["total"]["cost_base"].as_f64().unwrap());
-    // El 21 no hubo noche: usa la del 20. El 19 es anterior a la primera.
+    // There was no night on the 21st: it uses the 20th's. The 19th is before the first.
     assert_eq!(get(&cookie, "2026-12-21").await["devices"][0]["total"]["kwh"], f["total"]["kwh"].clone());
 
-    // Otra cuenta no la ve.
+    // Another account doesn't see it.
     user(&db, "b@example.com").await;
     let other = login(&app, "b@example.com").await;
     assert_eq!(get(&other, "2026-12-20").await["devices"], json!([]));
 
-    // Una pinza propia la sustituye desde su alta.
+    // A clamp of its own replaces it from the day it is added.
     sqlx::query(
         "INSERT INTO devices (user_id, shelly_id, channel, role, name, appliances, created_at)
          VALUES ($1, 'n', 0, 'sub', 'Pinza', '{fridge}', $2)",
@@ -2119,7 +2119,7 @@ async fn fridge_is_estimated_from_its_night_rhythm(db: PgPool) {
     assert_eq!(ids(get(&cookie, "2026-12-20").await), ["auto:fridge"]);
     assert_eq!(ids(get(&cookie, "2026-12-21").await), ["n:0"]);
 
-    // Sin asistente no se enseña, y borrar sus datos también borra la nevera.
+    // Without the assistant it isn't shown, and deleting its data also deletes the fridge.
     sqlx::query("UPDATE users SET assistant_enabled = false WHERE id = $1")
         .bind(u)
         .execute(&db)

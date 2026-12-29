@@ -1,108 +1,109 @@
-# Wattmarea: guía para agentes
+# Wattmarea: guide for agents
 
-Servicio en Rust con PostgreSQL y web en TypeScript. Lee el PVPC, lo envía a Shelly, mide el gasto de la casa y avisa por Telegram y mail. El producto se presenta en `README.md`; instalar y configurar, en la Wiki de GitHub; desarrollar y crear versiones, en `docs/desarrollo.md`; los cálculos y sus motivos, en `docs/funcionamiento.md`; el reconocimiento de aparatos, en `docs/identificacion.md`.
+A Rust service with PostgreSQL and a TypeScript web app. It reads the PVPC price, sends it to Shelly, measures the home's usage, and notifies by Telegram and email. `README.md` presents the product; installing and configuring are in the GitHub Wiki; developing and creating versions, in `docs/development.md`; the calculations and their reasons, in `docs/how-it-works.md`; appliance recognition, in `docs/appliance-detection.md`.
 
-## Órdenes
+## Commands
 
-| Para | Orden |
+| To | Command |
 |---|---|
-| Comprobar mientras trabajas | `./check.sh rapido` (sin base de datos) |
-| Comprobar antes de dar algo por terminado | `./check.sh` |
-| Una prueba | `DATABASE_URL=postgres://wattmarea:wattmarea@localhost:5433/postgres cargo test --test app <nombre>` |
-| Crear una versión | `./release.sh patch\|minor\|major`, solo si te lo piden; no sube nada |
-| Dar formato | `cargo fmt` |
-| Arrancar todo | `./start.sh` (web en :8090, mails en :8025) |
+| Check while you work | `./check.sh quick` (no database) |
+| Check before calling something done | `./check.sh` |
+| Run one test | `DATABASE_URL=postgres://wattmarea:wattmarea@localhost:5433/postgres cargo test --test app <name>` |
+| Create a version | `./release.sh patch\|minor\|major`, only if asked; it pushes nothing |
+| Format | `cargo fmt` |
+| Start everything | `./start.sh` (web on :8090, emails on :8025) |
 
-`check.sh` revisa formato, clippy, pruebas, tipos de la web, migraciones y secretos. Solo enseña la salida de lo que falla. No toca `web/dist` ni la base de datos de la aplicación.
+`check.sh` covers formatting, clippy, tests, web types, migrations and secrets. It only shows the output of what fails. It doesn't touch `web/dist` or the application's database.
 
-La web no tiene pruebas automáticas: un cambio visual se mira en el navegador, en escritorio, móvil (360 px) y modo oscuro.
+The web app has no automated tests: a visual change is checked in the browser, on desktop, mobile (360 px) and dark mode.
 
-## Flujo de una tarea
+## Workflow for a task
 
-Cada tarea que cambie el repositorio sigue estos pasos, en este orden:
+Every task that changes the repository follows these steps, in this order:
 
-1. **Coger.** Si hay tablero de tareas, busca la suya o créala, cógela y ponla en curso. Un solo agente por tarea.
-2. **Entender.** Lee el código afectado y sus pruebas. Un fallo se reproduce antes de arreglarlo.
-3. **Acordar.** Propón un plan y espera si cambia el esquema de datos, la seguridad, un cálculo de dinero, una dependencia o lo que ve el usuario más allá de lo pedido. Lo demás, hazlo directamente.
-4. **Rama.** Desde `origin/main` al día: `task-N-resumen`, o `cambio-resumen` si no tiene número. Una tarea, una rama. Si hay cambios sin guardar que no son tuyos, para y pregunta.
-5. **Hacer.** El cambio más pequeño que lo resuelve, con una prueba que falle sin él.
-6. **Comprobar.** `./check.sh`. Tras 3 intentos fallidos con el mismo error, para y explica qué has probado y qué opciones hay. No desactives pruebas ni avisos para que pase.
-7. **Revisar.** Lee tu diff como si fuera de otra persona: casos límite, datos de otra cuenta, código sobrante.
-8. **Documentar.** Con el diff delante, recorre la tabla de abajo. Escribe la decisión sobre README y Wiki aunque sea «no hace falta», siempre con el motivo.
-9. **Entregar.** Pide permiso una vez para el commit, la subida de la rama y el pull request, y rellena su plantilla. Pasa la tarea a revisión. Fusionar y darla por hecha es cosa de quien mantiene el proyecto.
-10. **Contar.** Qué cambia, qué has comprobado, qué no, y qué has decidido sobre README y Wiki.
+1. **Claim.** If there is a task board, find the task or create it, claim it and move it to in progress. One agent per task.
+2. **Understand.** Read the affected code and its tests. Reproduce a bug before fixing it.
+3. **Agree.** Propose a plan and wait if it changes the data schema, security, a money calculation, a dependency, or what the user sees beyond what was asked. Do everything else directly.
+4. **Branch.** From an up-to-date `origin/main`: `task-N-summary`, or `change-summary` if it has no number. One task, one branch. If there are unsaved changes that aren't yours, stop and ask.
+5. **Build.** The smallest change that solves it, with a test that fails without it.
+6. **Check.** `./check.sh`. After 3 failed attempts at the same error, stop and explain what you tried and what the options are. Don't disable tests or warnings to make it pass.
+7. **Review.** Read your diff as if someone else wrote it: edge cases, another account's data, leftover code.
+8. **Document.** With the diff in front of you, go through the table below. Write down the decision about the README and the Wiki even if it is "not needed", always with the reason.
+9. **Deliver.** Ask permission once for the commit, the push and the pull request, and fill in its template. Move the task to review. Merging, always with squash, and closing the task are up to the maintainer.
+10. **Report.** What changes, what you checked, what you didn't, and what you decided about the README and the Wiki.
 
-Terminado significa: `./check.sh` pasa, lo visual se ha mirado y README, Wiki y `docs/` reflejan el cambio o consta por qué no hace falta.
+Done means: `./check.sh` passes, visual changes have been looked at, and the README, the Wiki and `docs/` reflect the change or it is written down why they don't need to.
 
-### Qué documento toca
+### Which document to check
 
-| Si cambia | Revisa |
+| If this changes | Check |
 |---|---|
-| Lo que hace el producto, una pantalla de las capturas o la arquitectura | `README.md` y sus imágenes en `docs/` |
-| Instalar, actualizar, copias, puertos o `compose.yaml` | Wiki: Instalar, Actualizar-y-copias, Publicar-en-internet |
-| Una variable de `src/config.rs` o `.env.example` | Wiki: Variables |
-| Shelly, avisos, factura o asistente, vistos por quien los usa | Wiki: Conectar-Shelly, Avisos, Factura-y-asistente |
-| Un error que el usuario puede ver o resolver | Wiki: Si-algo-falla |
-| Un cálculo o su motivo | `docs/funcionamiento.md`, `docs/identificacion.md` |
-| Órdenes, comprobaciones o versiones | `docs/desarrollo.md` |
-| Algo que note quien usa Wattmarea | `CHANGELOG.md`, en «Sin publicar» |
-| Una ruta del mapa, una regla o este flujo | `AGENTS.md` |
+| What the product does, a screen in the screenshots, or the architecture | `README.md` and its images in `docs/` |
+| Installing, updating, backups, ports or `compose.yaml` | Wiki: Install, Update-and-backups, Publish-on-the-internet |
+| A variable in `src/config.rs` or `.env.example` | Wiki: Variables |
+| Shelly, notifications, the bill or the assistant, as users see them | Wiki: Connect-Shelly, Notifications, Bill-and-assistant |
+| An error the user can see or fix | Wiki: Troubleshooting |
+| A calculation or its reason | `docs/how-it-works.md`, `docs/appliance-detection.md` |
+| Commands, checks or versions | `docs/development.md` |
+| Something Wattmarea users will notice | `CHANGELOG.md`, under "Unreleased" |
+| A path in the map, a rule or this workflow | `AGENTS.md` |
 
-- En `README.md` no van instrucciones de instalación ni configuración: van en la Wiki.
-- La Wiki es otro repositorio, `wattmarea.wiki.git`: su cambio no entra en el pull request. Lee la página publicada antes de decidir.
-- La Wiki describe la versión publicada. Si el cambio aún no lo está, deja el texto propuesto en el pull request y publícalo al salir la versión, también con permiso.
+- `README.md` has no installation or configuration instructions: they go in the Wiki.
+- The Wiki is another repository, `wattmarea.wiki.git`: its change isn't part of the pull request. Read the published page before deciding.
+- The Wiki describes the published version. If the change isn't out yet, leave the proposed text in the pull request and publish it when the version comes out, also with permission.
 
-## Pide permiso antes de
+## Ask permission before
 
-- Hacer commit, push, abrir o fusionar un pull request, o crear una etiqueta de versión.
-- Publicar en la Wiki.
-- Escribir en la base de datos `wattmarea` del puerto 5433: puede tener datos reales. Para probar, usa otra base.
-- Parar un servidor o contenedor que no has arrancado tú, o borrar datos o volúmenes.
-- Usar claves reales de Shelly, Telegram o mail.
+- Committing, pushing, opening or merging a pull request, or creating a version tag.
+- Publishing to the Wiki.
+- Writing to the `wattmarea` database on port 5433: it may hold real data. Use another database for testing.
+- Stopping a server or container you didn't start, or deleting data or volumes.
+- Using real Shelly, Telegram or email credentials.
 
-No arranques dos servidores con la misma configuración: chocan en Telegram y en los límites de Shelly.
+Don't run two servers with the same configuration: they clash on Telegram and on Shelly's limits.
 
-## Mapa
+## Map
 
-| Ruta | Contenido |
+| Path | Contents |
 |---|---|
-| `src/main.rs`, `lib.rs`, `config.rs` | Arranque, `AppState` y variables de entorno |
-| `src/api/` | Rutas HTTP en `mod.rs`; un fichero por área |
-| `src/jobs.rs` | Tareas periódicas: precios, envío a Shelly, lecturas, avisos y limpieza |
-| `src/prices/` | Zonas, límites del día, `PriceProvider` y PVPC |
-| `src/bill.rs` | Factura simulada y precios regulados (`REFERENCES`) |
-| `src/shelly/` | Cliente de la nube de Shelly |
-| `src/energy.rs`, `usage.rs`, `standby.rs` | Consumo y coste, cuándo se usa cada aparato, consumo fantasma |
-| `src/assistant/` | `detect` busca usos, `classify` los nombra, `known` los reparte, `fridge` estima la nevera |
-| `src/notify/`, `src/bot.rs` | Mensajes, gráfica PNG, mail y Telegram; órdenes del bot |
-| `migrations/` | Esquema; se aplica al arrancar |
-| `.github/workflows/` | `comprobar` en cada push a `main` y pull request, con las vulnerabilidades de las dependencias; `publicar` crea la imagen para x86 y ARM al subir una etiqueta |
-| `.github/pull_request_template.md` | Lo que cuenta cada pull request, con la decisión sobre README y Wiki |
-| `tests/app.rs` | Integración, con PostgreSQL real y servicios simulados |
-| `web/src/` | React sin librería de gráficas; `api.ts` tiene los tipos y `ui.tsx` las piezas comunes |
+| `src/main.rs`, `lib.rs`, `config.rs` | Startup, `AppState` and environment variables |
+| `src/api/` | HTTP routes in `mod.rs`; one file per area |
+| `src/jobs.rs` | Periodic jobs: prices, sending to Shelly, readings, notifications and cleanup |
+| `src/prices/` | Zones, day bounds, `PriceProvider` and PVPC |
+| `src/bill.rs` | Simulated bill and regulated prices (`REFERENCES`) |
+| `src/shelly/` | Shelly cloud client |
+| `src/energy.rs`, `usage.rs`, `standby.rs` | Usage and cost, when each appliance is used, standby power |
+| `src/assistant/` | `detect` finds uses, `classify` names them, `known` allocates them, `fridge` estimates the fridge |
+| `src/notify/`, `src/bot.rs` | Messages, PNG chart, email and Telegram; bot commands |
+| `migrations/` | Schema; applied at startup |
+| `.github/workflows/` | `check` on every push to `main` and pull request, including known vulnerabilities in dependencies; `publish` builds the image for x86 and ARM when a tag is pushed |
+| `.github/pull_request_template.md` | What each pull request tells, with the decision about the README and the Wiki |
+| `tests/app.rs` | Integration, with a real PostgreSQL and simulated services |
+| `web/src/` | React without a chart library; `api.ts` has the types and `ui.tsx` the shared pieces |
 
-## Reglas que no se rompen
+## Rules that are never broken
 
-- **Migraciones:** nunca cambies una publicada. Añade `migrations/000N_nombre.sql`.
-- **Dinero:** precios, impuestos y costes en `Decimal`. El histórico guarda la zona y los impuestos de su momento.
-- **PVPC:** ya incluye los peajes y cargos de la energía; no los sumes otra vez. Los precios regulados de cada año se añaden al final de `REFERENCES`, sin cambiar los anteriores.
-- **Versión:** solo se escribe en `Cargo.toml` y la cambia `release.sh`. Todo cambio que note quien usa Wattmarea añade una línea en «Sin publicar», en `CHANGELOG.md`. Qué número sube está en `docs/desarrollo.md`.
-- **Asistente:** si cambias cómo detecta o clasifica, sube `VERSION` en `src/assistant/mod.rs`.
-- **Tiempo:** UTC en la base de datos y zona de la cuenta para los días, con `day_bounds`. Hay días de 23 y 25 horas.
-- **Cuentas:** toda consulta de datos de usuario filtra por `user_id`. Una ruta nueva se prueba también con otra cuenta.
-- **Secretos:** la clave y la dirección de Shelly se guardan cifradas. No salen en respuestas, errores ni logs.
-- **Shelly:** una tarifa por minuto como máximo, también tras reiniciar. Si falla o limita, se espera cada vez más.
-- **SQL:** texto fijo con parámetros `$1`; nunca lo montes con datos.
-- **Errores:** `AppError::bad` para lo que lee el usuario; lo interno va al log y la web recibe un mensaje genérico.
-- **Pruebas:** no llaman a servicios reales. Shelly y Telegram se simulan con `wiremock`; las respuestas de precios están en `tests/fixtures/`.
-- **GitHub Actions:** solo runners de GitHub, nunca uno propio. Acciones fijadas a un commit y sin claves de la aplicación.
-- **Repositorio público:** nada de datos personales, lecturas reales ni horarios de una casa en código, pruebas, capturas o commits.
+- **Migrations:** never change a published one, not even a comment: sqlx compares its checksum. Add `migrations/000N_name.sql`.
+- **Money:** prices, taxes and costs in `Decimal`. The history keeps the zone and taxes that applied at the time.
+- **PVPC:** it already includes the energy tolls and charges; don't add them again. Each year's regulated prices go at the end of `REFERENCES`, without changing the earlier ones.
+- **Version:** it is only written in `Cargo.toml` and `release.sh` changes it. Every change that Wattmarea users will notice adds a line under "Unreleased" in `CHANGELOG.md`. Which number goes up is in `docs/development.md`.
+- **Image tags:** `stable` and `estable` are the same image. Don't remove `estable`: existing installations follow it.
+- **Assistant:** if you change how it detects or classifies, raise `VERSION` in `src/assistant/mod.rs`.
+- **Time:** UTC in the database and the account's zone for days, with `day_bounds`. Some days have 23 or 25 hours.
+- **Accounts:** every query for user data filters by `user_id`. A new route is also tested with another account.
+- **Secrets:** the Shelly key and address are stored encrypted. They don't appear in responses, errors or logs.
+- **Shelly:** one tariff per minute at most, also after a restart. If it fails or rate-limits, wait longer each time.
+- **SQL:** fixed text with `$1` parameters; never build it from data.
+- **Errors:** `AppError::bad` for what the user reads; internal details go to the log and the web app gets a generic message.
+- **Tests:** they don't call real services. Shelly and Telegram are simulated with `wiremock`; price responses are in `tests/fixtures/`.
+- **GitHub Actions:** GitHub runners only, never our own. Actions pinned to a commit and no application keys.
+- **Public repository:** no personal data, real readings or a home's schedule in code, tests, screenshots or commits.
 
-## Estilo
+## Style
 
-- Español en interfaz, comentarios y documentos; identificadores en inglés. Frases cortas, sin jerga.
-- Los comentarios explican el porqué, no lo que ya dice el código.
-- Usa lo que hay antes de añadir una dependencia o una abstracción.
-- En las gráficas, el color nunca es la única pista: hay texto o tabla. Azul, amarillo y rojo son franjas de precio; el consumo es violeta (`--series`).
+- English everywhere in the repository and the Wiki: code, comments, logs, documents, commits and pull requests. What the user sees in the web app, emails and Telegram is in Spanish for now; quote those texts as they appear. Short sentences, no jargon.
+- Comments explain why, not what the code already says.
+- Use what is there before adding a dependency or an abstraction.
+- In charts, color is never the only cue: there is text or a table. Blue, yellow and red are price bands; usage is purple (`--series`).
 
-Si descubres una regla que el código no deja ver, añádela aquí en una línea. Si algo de esta guía ya no es cierto, corrígelo.
+If you find a rule the code doesn't show, add it here in one line. If something in this guide is no longer true, fix it.

@@ -1,4 +1,4 @@
-//! Destinatarios de los avisos de una cuenta.
+//! An account's notification recipients.
 
 use std::time::Duration;
 
@@ -27,7 +27,7 @@ struct Recipient {
     id: Uuid,
     kind: String,
     name: String,
-    /// Solo el mail: el identificador de un chat no le dice nada a nadie.
+    /// Email only: a chat's identifier means nothing to anyone.
     email: Option<String>,
     receives_prices: bool,
     receives_spending: bool,
@@ -83,10 +83,10 @@ pub async fn create(
         "telegram" => return Err(AppError::bad("Telegram no está configurado en este servidor.")),
         _ => return Err(AppError::bad("Ese tipo de aviso no existe.")),
     };
-    // El mail de la propia cuenta ya se confirmó al registrarse.
+    // The account's own email was already confirmed at sign-up.
     let verified = address.as_deref() == Some(user.email.as_str());
     let mut tx = s.db.begin().await?;
-    // Bloquea la cuenta para que dos altas a la vez no superen el máximo.
+    // Locks the account so that two simultaneous additions can't exceed the maximum.
     sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE").bind(user.id).execute(&mut *tx).await?;
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM notification_channels WHERE user_id = $1")
         .bind(user.id)
@@ -119,7 +119,7 @@ pub async fn create(
     Ok(Json(json!({ "id": id, "url": url })))
 }
 
-/// Crea una invitación. Para Telegram devuelve el enlace; para mail, lo envía.
+/// Creates an invitation. For Telegram it returns the link; for email, it sends it.
 async fn invite_to(s: &AppState, user: &User, id: Uuid, email: Option<&str>) -> AppResult<Option<String>> {
     let allowed = s.limiter.hit(format!("invite:{}", user.id), 20, HOUR)
         && email.is_none_or(|e| s.limiter.hit(format!("invite-to:{e}"), 3, HOUR));
@@ -143,7 +143,7 @@ async fn invite_to(s: &AppState, user: &User, id: Uuid, email: Option<&str>) -> 
         let tg = s.notifiers.telegram.as_ref().ok_or_else(missing)?;
         return Ok(Some(format!("https://t.me/{}?start={token}", tg.username().await?)));
     };
-    // Sin el nombre escrito por el usuario: serviría para enviar textos a desconocidos.
+    // Without the name typed by the user: it could be used to send text to strangers.
     let body = format!(
         "{} quiere que recibas avisos de Wattmarea sobre el precio de la luz.\n\nPara aceptar, abre este enlace (caduca en 3 días):\n\n{}\n\nSi no te interesa, ignora este mensaje y no recibirás nada más.",
         user.email,
@@ -151,13 +151,13 @@ async fn invite_to(s: &AppState, user: &User, id: Uuid, email: Option<&str>) -> 
     );
     let msg = Message::text("Invitación a los avisos de Wattmarea", body);
     s.notifiers.email.send(email, &msg).await.map_err(|e| {
-        tracing::warn!(error = format!("{e:#}"), "invitación no enviada");
+        tracing::warn!(error = format!("{e:#}"), "invitation not sent");
         AppError::User(StatusCode::BAD_GATEWAY, "No se pudo enviar la invitación. Reinténtalo.".into())
     })?;
     Ok(None)
 }
 
-/// Tipo, dirección y si está confirmado, solo si es de esta cuenta.
+/// Type, address and whether it is confirmed, only if it belongs to this account.
 async fn find(s: &AppState, user: &User, id: Uuid) -> AppResult<(String, Option<String>, bool)> {
     sqlx::query_as(
         "SELECT kind, address, verified_at IS NOT NULL FROM notification_channels
@@ -227,13 +227,13 @@ pub async fn test(user: User, State(s): State<AppState>, Path(id): Path<Uuid>) -
     let mut message = Message::text("Prueba de Wattmarea", "Los avisos de Wattmarea funcionan.");
     add_leave_link(&s, &kind, id, &mut message);
     notifier.send(&address, &message).await.map_err(|e| {
-        tracing::warn!(kind, error = format!("{e:#}"), "prueba de aviso fallida");
+        tracing::warn!(kind, error = format!("{e:#}"), "test notification failed");
         AppError::User(StatusCode::BAD_GATEWAY, "No se pudo enviar. Revisa la configuración.".into())
     })?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Pública: la persona invitada acepta desde el enlace del mail.
+/// Public: the invited person accepts from the link in the email.
 pub async fn confirm(State(s): State<AppState>, Json(t): Json<auth::TokenOnly>) -> AppResult<StatusCode> {
     let done = sqlx::query(
         "WITH i AS (DELETE FROM recipient_invites WHERE token_hash = $1 AND expires_at > now()
@@ -250,7 +250,7 @@ pub async fn confirm(State(s): State<AppState>, Json(t): Json<auth::TokenOnly>) 
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Pública: baja desde el enlace que lleva cada mail. Repetirla no da error.
+/// Public: unsubscribe from the link in every email. Repeating it isn't an error.
 pub async fn leave(State(s): State<AppState>, Json(t): Json<auth::TokenOnly>) -> AppResult<StatusCode> {
     let id = crypto::check_leave_token(&s.config.app_secret, &t.token)
         .ok_or_else(|| AppError::bad("El enlace no es válido."))?;

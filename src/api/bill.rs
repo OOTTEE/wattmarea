@@ -20,12 +20,12 @@ use crate::{
 };
 
 const TEN_MINUTES: Duration = Duration::from_secs(600);
-/// Lo que se espera a la descarga de precios antes de responder con lo que haya.
+/// How long to wait for the price download before responding with what there is.
 const PATIENCE: Duration = Duration::from_secs(25);
 
 #[derive(Deserialize)]
 pub struct BillQuery {
-    /// Cualquier día del periodo. Sin él, hoy.
+    /// Any day of the period. Without it, today.
     date: Option<NaiveDate>,
 }
 
@@ -63,7 +63,7 @@ pub async fn get(
     Ok(Json(out))
 }
 
-/// Descarga los días sin precio o sin peajes separados. Con los mismos límites que el explorador.
+/// Downloads the days without a price or without split tolls. Same limits as the explorer.
 async fn load_prices(s: &AppState, user: &User, days: &[NaiveDate]) -> AppResult<()> {
     let wanted: Vec<NaiveDate> = s
         .prices
@@ -76,7 +76,7 @@ async fn load_prices(s: &AppState, user: &User, days: &[NaiveDate]) -> AppResult
         && s.limiter.hit(format!("prices-user:{}", user.id), 40, TEN_MINUTES)
         && tokio::time::timeout(PATIENCE, s.prices.ensure_days(&wanted)).await.is_err()
     {
-        tracing::warn!("la descarga de precios para la factura tarda demasiado");
+        tracing::warn!("the price download for the bill is taking too long");
     }
     Ok(())
 }
@@ -91,13 +91,13 @@ pub struct NewTerms {
     margin_kw_year: Option<Decimal>,
     social_day: Option<Decimal>,
     meter_day: Option<Decimal>,
-    /// Último día de la última factura. Sin él, meses naturales.
+    /// Last day of the last bill. Without it, calendar months.
     last_cut: Option<NaiveDate>,
 }
 
 pub async fn update(user: User, State(s): State<AppState>, Json(r): Json<NewTerms>) -> AppResult<StatusCode> {
     let today = user.zone().today(Utc::now());
-    // El PVPC solo admite hasta 10 kW; algo de margen por si cambia.
+    // The PVPC only allows up to 10 kW; some margin in case it changes.
     let power = Decimal::new(1, 1)..=Decimal::from(15);
     if !power.contains(&r.power_peak_kw) || !power.contains(&r.power_valley_kw) {
         return Err(AppError::bad("La potencia debe estar entre 0,1 y 15 kW."));
@@ -114,7 +114,7 @@ pub async fn update(user: User, State(s): State<AppState>, Json(r): Json<NewTerm
         return Err(AppError::bad("Las fechas no pueden ser futuras ni anteriores al 1 de junio de 2021."));
     }
     let mut tx = s.db.begin().await?;
-    // Lo que se guarda vale desde ese día en adelante.
+    // What is stored applies from that day on.
     sqlx::query("DELETE FROM bill_terms WHERE user_id = $1 AND valid_from >= $2")
         .bind(user.id)
         .bind(r.valid_from)
@@ -137,7 +137,7 @@ pub async fn update(user: User, State(s): State<AppState>, Json(r): Json<NewTerm
     .bind(r.meter_day)
     .execute(&mut *tx)
     .await?;
-    // Un corte cercano a otro lo corrige; uno lejano es otra factura.
+    // A cut-off close to another corrects it; a distant one is another bill.
     let near = Days::new(SAME_CUT.into());
     sqlx::query("DELETE FROM bill_cuts WHERE user_id = $1 AND ($2::date IS NULL OR day BETWEEN $2 AND $3)")
         .bind(user.id)

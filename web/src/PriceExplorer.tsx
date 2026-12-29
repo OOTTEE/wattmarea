@@ -4,19 +4,19 @@ import { type Bar, BarChart } from "./Chart";
 import { monday, shift, title } from "./Period";
 import { Tabs, useLoad } from "./ui";
 
-/** Cada cuánto se mira si hay precios nuevos o días que faltaban. */
+/** How often to check for new prices or days that were missing. */
 const REFRESH = 5 * 60_000;
 const USAGE_KEY = "wattmarea-price-usage";
 const REF_KEY = "wattmarea-reference";
-/** €/kWh hasta los que llega siempre el eje: así un día barato se ve barato. */
+/** €/kWh the axis always reaches: that way a cheap day looks cheap. */
 const SCALE = 0.5;
-/** kWh por hora hasta los que llega siempre el consumo: una hora tranquila no parece un pico. */
+/** kWh per hour the usage always reaches: a quiet hour doesn't look like a peak. */
 const USAGE_SCALE = 0.5;
 const REF = { on: true, value: 0.2 };
 const MAX_REF = 5;
 const validRef = (n: unknown): n is number => typeof n === "number" && n > 0 && n <= MAX_REF;
 
-/** Línea de referencia elegida en este navegador. */
+/** Reference line chosen in this browser. */
 function useReference() {
   const [ref, setRef] = useState(() => {
     try {
@@ -36,7 +36,7 @@ function useReference() {
 }
 
 function Reference({ value: ref, onChange }: { value: typeof REF; onChange: (r: typeof REF) => void }) {
-  // Lo que se está escribiendo puede no ser válido todavía.
+  // What is being typed may not be valid yet.
   const [text, setText] = useState(String(ref.value));
   return (
     <div className="reference-control">
@@ -72,7 +72,7 @@ export function hours(p: Price, tz: string) {
   return `${fmt.hour(p.starts_at, tz)}–${fmt.hour(end, tz)}`;
 }
 
-/** Fecha corta sin año, como «lun, 20 oct». */
+/** Short date without the year, like «lun, 20 oct». */
 const short = (date: string, options: Intl.DateTimeFormatOptions) =>
   new Date(`${date}T12:00:00Z`).toLocaleDateString("es-ES", { ...options, timeZone: "UTC" });
 const weekday = (date: string) => short(date, { weekday: "short", day: "numeric", month: "short" });
@@ -94,13 +94,13 @@ const TEXT: Record<Zoom, { chart: string; mean: string; note?: string }> = {
   },
 };
 
-/** Gráfica de precios de un día, una semana o un mes, desde junio de 2021 hasta mañana. */
+/** Price chart for a day, a week or a month, from June 2021 to tomorrow. */
 export function PriceExplorer({ taxes, today, current }: { taxes: boolean; today: string; current?: string }) {
-  /** Hoy y mañana van directos; lo demás enseña los controles de fecha. */
+  /** Today and tomorrow go straight in; the rest shows the date controls. */
   const [tab, setTab] = useState<"today" | "tomorrow" | "more">("today");
   const [chosen, setZoom] = useState<Zoom>("day");
   const zoom = tab === "more" ? chosen : "day";
-  // Sin fecha es hoy, también después de medianoche.
+  // Without a date it is today, also after midnight.
   const [picked, setPicked] = useState<string>();
   const [reference, setReference] = useReference();
   const [usage, setUsage] = useState(() => localStorage.getItem(USAGE_KEY) !== "no");
@@ -117,7 +117,7 @@ export function PriceExplorer({ taxes, today, current }: { taxes: boolean; today
     setZoom("day");
     setPicked(d === today ? undefined : d);
   };
-  // Mientras llega lo nuevo no se enseña lo anterior con otro título.
+  // While the new data arrives, the old isn't shown under another title.
   const ready = data?.view === zoom && data.from === start(date, zoom) ? data : undefined;
   const text = TEXT[zoom];
   const label = taxes ? "con impuestos" : "sin impuestos";
@@ -163,7 +163,7 @@ export function PriceExplorer({ taxes, today, current }: { taxes: boolean; today
                 max={last}
                 value={date}
                 onChange={(e) => {
-                  // Al teclear el año pasan valores a medias, como 0002.
+                  // Typing the year goes through partial values, like 0002.
                   const d = e.target.value;
                   if (d >= first && d <= last) goTo(d);
                 }}
@@ -252,9 +252,9 @@ function Prices(props: {
   today: string;
   current?: string;
   reference?: number;
-  /** Enseña también lo que ha gastado la casa. */
+  /** Also shows what the home has used. */
   usage: boolean;
-  /** Pliega la más barata, la más cara y la media. */
+  /** Folds away the cheapest, the most expensive and the average. */
   brief: boolean;
   open: (date: string) => void;
   children: string;
@@ -276,7 +276,7 @@ function Prices(props: {
           current: d.date === props.today,
         }))
       : days.flatMap((d) => {
-          // El día que se atrasa el reloj, la hora de las 02 aparece dos veces.
+          // On the day the clock goes back, the 02 hour appears twice.
           const seen = new Set<string>();
           return d.prices.map((p, i) => {
             const range = hours(p, tz);

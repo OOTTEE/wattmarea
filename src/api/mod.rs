@@ -32,7 +32,7 @@ use crate::{
 
 pub const SESSION_COOKIE: &str = "wattmarea_session";
 
-/// Usuario de la sesión. Los manejadores que lo piden exigen login.
+/// The session's user. Handlers that ask for it require login.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct User {
     pub id: Uuid,
@@ -132,7 +132,7 @@ pub fn router(state: AppState) -> Router {
             "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
         ))
         .layer(header("x-content-type-options", "nosniff"))
-        // Los enlaces de los mails llevan un token.
+        // Links in emails carry a token.
         .layer(header("referrer-policy", "no-referrer"))
         .with_state(state)
 }

@@ -15,7 +15,7 @@ pub struct Config {
     pub mail_from: String,
     pub telegram_token: Option<String>,
     pub telegram_base_url: String,
-    /// Solo para desarrollo: sustituye el servidor de Shelly por un simulador.
+    /// Development only: replaces the Shelly server with a simulator.
     pub shelly_base_url: Option<Url>,
 }
 
@@ -26,7 +26,7 @@ fn var(name: &str) -> Option<String> {
 fn flag(name: &str, default: bool) -> anyhow::Result<bool> {
     match var(name) {
         None => Ok(default),
-        Some(v) => v.parse().with_context(|| format!("{name} debe ser true o false")),
+        Some(v) => v.parse().with_context(|| format!("{name} must be true or false")),
     }
 }
 
@@ -35,36 +35,36 @@ impl Config {
         let public_url: Url = var("PUBLIC_URL")
             .unwrap_or_else(|| "http://localhost:8090".into())
             .parse()
-            .context("PUBLIC_URL no es válida")?;
+            .context("PUBLIC_URL is not valid")?;
         if !matches!(public_url.scheme(), "http" | "https") {
-            bail!("PUBLIC_URL debe empezar por http:// o https://");
+            bail!("PUBLIC_URL must start with http:// or https://");
         }
         let mut app_secret = [0u8; 32];
         hex::decode_to_slice(
-            var("APP_SECRET").context("Falta APP_SECRET (openssl rand -hex 32)")?,
+            var("APP_SECRET").context("APP_SECRET is missing (openssl rand -hex 32)")?,
             &mut app_secret,
         )
-        .context("APP_SECRET debe tener 64 caracteres hexadecimales")?;
+        .context("APP_SECRET must be 64 hexadecimal characters")?;
 
         Ok(Self {
-            database_url: var("DATABASE_URL").context("Falta DATABASE_URL")?,
+            database_url: var("DATABASE_URL").context("DATABASE_URL is missing")?,
             bind: var("BIND")
                 .unwrap_or_else(|| "127.0.0.1:8090".into())
                 .parse()
-                .context("BIND no es válido")?,
+                .context("BIND is not valid")?,
             public_url,
             app_secret,
             web_dir: var("WEB_DIR").unwrap_or_else(|| "web/dist".into()).into(),
             registration_open: flag("REGISTRATION_OPEN", true)?,
             trust_proxy: flag("TRUST_PROXY", false)?,
-            smtp_url: var("SMTP_URL").context("Falta SMTP_URL")?,
-            mail_from: var("MAIL_FROM").context("Falta MAIL_FROM")?,
+            smtp_url: var("SMTP_URL").context("SMTP_URL is missing")?,
+            mail_from: var("MAIL_FROM").context("MAIL_FROM is missing")?,
             telegram_token: var("TELEGRAM_BOT_TOKEN"),
             telegram_base_url: var("TELEGRAM_BASE_URL").unwrap_or_else(|| "https://api.telegram.org".into()),
             shelly_base_url: var("SHELLY_BASE_URL")
                 .map(|v| v.parse())
                 .transpose()
-                .context("SHELLY_BASE_URL no es válida")?,
+                .context("SHELLY_BASE_URL is not valid")?,
         })
     }
 

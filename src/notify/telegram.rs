@@ -39,7 +39,7 @@ impl Telegram {
     }
 
     async fn finish(&self, method: &str, req: RequestBuilder) -> anyhow::Result<Value> {
-        // La URL contiene el token del bot: nunca debe llegar a los errores.
+        // The URL contains the bot's token: it must never reach the errors.
         let res = req.send().await.map_err(|e| e.without_url())?;
         let mut body: Value = res.json().await.map_err(|e| e.without_url())?;
         if body["ok"] != true {
@@ -52,19 +52,19 @@ impl Telegram {
         self.username
             .get_or_try_init(|| async {
                 let me = self.call("getMe", json!({})).await?;
-                Ok(me["username"].as_str().context("el bot no tiene nombre")?.to_owned())
+                Ok(me["username"].as_str().context("the bot has no name")?.to_owned())
             })
             .await
             .map(String::as_str)
     }
 
-    /// Publica el menú de consultas que muestra Telegram.
+    /// Publishes the command menu that Telegram shows.
     pub async fn set_commands(&self, commands: &[(&str, &str)]) -> anyhow::Result<()> {
         let list: Vec<_> = commands.iter().map(|(c, d)| json!({ "command": c, "description": d })).collect();
         self.call("setMyCommands", json!({ "commands": list })).await.map(drop)
     }
 
-    /// Espera mensajes nuevos.
+    /// Waits for new messages.
     pub async fn updates(&self, offset: i64) -> anyhow::Result<Vec<Update>> {
         let res = self
             .call(
@@ -73,7 +73,7 @@ impl Telegram {
             )
             .await?;
         res.as_array()
-            .context("respuesta de getUpdates")?
+            .context("getUpdates response")?
             .iter()
             .map(|u| {
                 let msg = &u["message"];
@@ -100,13 +100,13 @@ impl Telegram {
             .collect()
     }
 
-    /// Mensaje con botones. Cada uno lleva su texto y lo que devuelve al pulsarlo (64 bytes como mucho).
+    /// Message with buttons. Each has its text and what it returns when pressed (64 bytes at most).
     pub async fn ask(&self, chat: &str, text: &str, buttons: &[(String, String)]) -> anyhow::Result<()> {
         let payload = json!({ "chat_id": chat, "text": text, "reply_markup": keyboard(buttons) });
         self.call("sendMessage", payload).await.map(drop)
     }
 
-    /// Cierra el botón pulsado y sustituye la pregunta.
+    /// Closes the pressed button and replaces the question.
     pub async fn answer_press(&self, p: &Press, reply: Option<&Reply>) -> anyhow::Result<()> {
         let note = if reply.is_some() { "" } else { "Este botón ya no sirve." };
         self.call("answerCallbackQuery", json!({ "callback_query_id": p.id, "text": note })).await?;
@@ -121,14 +121,14 @@ impl Telegram {
     }
 }
 
-/// Dos botones por fila.
+/// Two buttons per row.
 fn keyboard(buttons: &[(String, String)]) -> Value {
     let button = |(text, data): &(String, String)| json!({ "text": text, "callback_data": data });
     let rows: Vec<Vec<_>> = buttons.chunks(2).map(|row| row.iter().map(button).collect()).collect();
     json!({ "inline_keyboard": rows })
 }
 
-/// Un botón pulsado.
+/// A pressed button.
 pub struct Press {
     pub id: String,
     pub chat: String,
@@ -138,7 +138,7 @@ pub struct Press {
 
 pub struct Update {
     pub id: i64,
-    /// Chat y texto, solo en conversaciones privadas.
+    /// Chat and text, only in private conversations.
     pub private_text: Option<(String, String)>,
     pub press: Option<Press>,
 }
@@ -146,7 +146,7 @@ pub struct Update {
 #[async_trait]
 impl Notifier for Telegram {
     async fn send(&self, address: &str, msg: &Message) -> anyhow::Result<()> {
-        // Telegram cuenta los caracteres en UTF-16.
+        // Telegram counts characters in UTF-16.
         let fits = msg.body.encode_utf16().count() <= MAX_CAPTION;
         if let Some(png) = &msg.image {
             let mut form = Form::new()

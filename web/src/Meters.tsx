@@ -180,7 +180,7 @@ function Row(props: {
           {[
             m.power_w !== null && fmt.watts(m.power_w),
             m.excluded && "excluida del total",
-            // «Otro» a secas no dice nada.
+            // A bare «Otro» says nothing.
             m.appliances.some((a) => a !== "other") && applianceNames(m.appliances),
             !m.last_poll_at && !m.last_poll_error && "primera lectura en menos de 5 minutos",
           ]
@@ -188,7 +188,7 @@ function Row(props: {
             .join(" · ")}
         </span>
         {m.last_poll_error && <span className="note bad small">⚠ {m.last_poll_error}</span>}
-        {/* Unos pocos vatios negativos son ruido de la medida. */}
+        {/* A few negative watts are measurement noise. */}
         {m.power_w !== null && m.power_w < -10 && (
           <span className="note bad small">
             ⚠ Potencia negativa: la pinza puede estar al revés. Es normal si tienes placas solares.
@@ -210,7 +210,7 @@ const values = (d: FormData): Values => ({
   appliances: d.getAll("appliances") as Appliance[],
 });
 
-/** Nombre, exclusión y aparatos. `others`: hay más pinzas que suman. */
+/** Name, exclusion and appliances. `others`: there are more clamps that add up. */
 function Options({ m, others }: { m?: Meter; others: boolean }) {
   const [excluded, setExcluded] = useState(m?.excluded ?? false);
   return (

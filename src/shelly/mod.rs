@@ -1,4 +1,4 @@
-//! API cloud de Shelly: envío de la tarifa en vivo y lectura del medidor.
+//! Shelly cloud API: sending the live tariff and reading the meter.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -16,9 +16,9 @@ use url::Url;
 pub struct ShellyClient {
     http: reqwest::Client,
     base_override: Option<Url>,
-    /// Por cuenta: cuándo se puede volver a preguntar. Bloqueado mientras hay una petición en curso.
+    /// Per account: when it can be asked again. Locked while a request is in progress.
     turns: Mutex<HashMap<String, Arc<Mutex<Instant>>>>,
-    /// Claves que solo acepta la ruta clásica: evita repetir el rechazo en cada lectura.
+    /// Keys only accepted by the classic route: avoids repeating the rejection on every reading.
     legacy_keys: Mutex<HashSet<String>>,
 }
 
@@ -26,14 +26,14 @@ pub struct ShellyClient {
 pub struct Reading {
     pub channel: i16,
     pub power_w: f64,
-    /// Energía importada acumulada.
+    /// Accumulated imported energy.
     pub total_wh: f64,
-    /// Potencia aparente. No la dan todos los modelos.
+    /// Apparent power. Not every model provides it.
     pub apparent_va: Option<f64>,
     pub voltage: Option<f64>,
 }
 
-/// Solo https y *.shelly.cloud: evita que un usuario dirija el servidor a otras redes.
+/// Only https and *.shelly.cloud: keeps a user from pointing the server at other networks.
 fn check_host(url: &Url) -> anyhow::Result<()> {
     let ok = url.scheme() == "https"
         && url.host_str().is_some_and(|h| h.ends_with(".shelly.cloud"))
@@ -46,12 +46,12 @@ fn check_host(url: &Url) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Valida la URL que muestra la app: https://<servidor>/v2/users/pp-ltu/<token>
+/// Validates the URL shown by the app: https://<server>/v2/users/pp-ltu/<token>
 pub fn parse_tariff_url(raw: &str) -> anyhow::Result<Url> {
     let url: Url = raw.trim().parse().context("La URL de tarifa no es válida")?;
     check_host(&url)?;
     let parts: Vec<_> = url.path_segments().into_iter().flatten().collect();
-    // Algunas guías usan "user" en lugar de "users".
+    // Some guides use "user" instead of "users".
     if !matches!(parts.as_slice(), ["v2", "users" | "user", "pp-ltu", token] if !token.is_empty())
         || url.query().is_some()
     {
@@ -60,7 +60,7 @@ pub fn parse_tariff_url(raw: &str) -> anyhow::Result<Url> {
     Ok(url)
 }
 
-/// Acepta "shelly-21-eu.shelly.cloud" con o sin https:// y devuelve solo el host.
+/// Accepts "shelly-21-eu.shelly.cloud" with or without https:// and returns only the host.
 pub fn parse_server(raw: &str) -> anyhow::Result<String> {
     let raw = raw.trim();
     let full = if raw.contains("://") { raw.to_owned() } else { format!("https://{raw}") };
@@ -69,7 +69,7 @@ pub fn parse_server(raw: &str) -> anyhow::Result<String> {
     Ok(url.host_str().context("El servidor no es válido")?.to_owned())
 }
 
-/// Quita los espacios y saltos de línea que se cuelan al copiar la clave.
+/// Removes the spaces and line breaks that slip in when copying the key.
 pub fn parse_auth_key(raw: &str) -> anyhow::Result<String> {
     let key: String = raw.split_whitespace().collect();
     if key.contains("://") || key.contains("pp-ltu") {
@@ -91,12 +91,12 @@ struct KeyRejected;
 #[error("Shelly: demasiadas peticiones. Espera un minuto y repite")]
 struct TooManyRequests;
 
-/// Pausa entre la respuesta de Shelly y la petición siguiente. El límite es de una por segundo.
+/// Pause between Shelly's response and the next request. The limit is one per second.
 const PAUSE: Duration = Duration::from_millis(1100);
-/// Espera antes de repetir una petición rechazada por exceso.
+/// Wait before repeating a request rejected for exceeding the limit.
 const RETRY_PAUSE: Duration = Duration::from_millis(2500);
 
-/// Shelly usa el 401 tanto para una clave no válida como para el exceso de peticiones.
+/// Shelly uses 401 both for an invalid key and for too many requests.
 fn auth_error(status: u16, body: &Value) -> anyhow::Error {
     let errors = &body["errors"];
     if errors.get("invalid_token").is_some() {
@@ -109,8 +109,8 @@ fn auth_error(status: u16, body: &Value) -> anyhow::Error {
     }
 }
 
-/// Gen2+: em1:N con em1data:N (Pro EM), switch:N y pm1:N (enchufes y relés con medición).
-/// Gen1: emeters[N] (Shelly EM) y meters[N] (enchufes).
+/// Gen2+: em1:N with em1data:N (Pro EM), switch:N and pm1:N (plugs and relays with metering).
+/// Gen1: emeters[N] (Shelly EM) and meters[N] (plugs).
 pub fn parse_readings(status: &Value) -> Vec<Reading> {
     let mut out = Vec::new();
     if let Some(emeters) = status["emeters"].as_array() {
@@ -159,7 +159,7 @@ pub fn parse_readings(status: &Value) -> Vec<Reading> {
     out
 }
 
-/// Máximo de dispositivos por petición en la v2.
+/// Maximum devices per request in v2.
 pub const MAX_DEVICES: usize = 10;
 
 fn readings_of(online: &Value, status: &Value) -> anyhow::Result<Vec<Reading>> {
@@ -168,9 +168,9 @@ fn readings_of(online: &Value, status: &Value) -> anyhow::Result<Vec<Reading>> {
     }
     let readings = parse_readings(status);
     if readings.is_empty() {
-        // Solo nombres de campos, para poder dar soporte a otros modelos.
+        // Field names only, to be able to support other models.
         let keys: Vec<_> = status.as_object().into_iter().flatten().map(|(k, _)| k).collect();
-        tracing::warn!(?keys, "medidor no reconocido");
+        tracing::warn!(?keys, "meter not recognized");
         bail!("El dispositivo no tiene un medidor compatible");
     }
     Ok(readings)
@@ -179,7 +179,7 @@ fn readings_of(online: &Value, status: &Value) -> anyhow::Result<Vec<Reading>> {
 impl ShellyClient {
     pub fn new(base_override: Option<Url>) -> anyhow::Result<Self> {
         if base_override.is_some() {
-            tracing::warn!("SHELLY_BASE_URL activo: se usa un simulador, no Shelly");
+            tracing::warn!("SHELLY_BASE_URL is set: using a simulator, not Shelly");
         }
         Ok(Self {
             http: reqwest::Client::builder()
@@ -204,9 +204,9 @@ impl ShellyClient {
         url
     }
 
-    /// Envía el precio en €/kWh. Quien llama debe respetar el máximo de 1 por minuto.
+    /// Sends the price in €/kWh. The caller must respect the maximum of 1 per minute.
     pub async fn push_price(&self, tariff_url: &Url, price: Decimal) -> anyhow::Result<()> {
-        // Los errores de reqwest incluyen la URL, que contiene el token: se quita siempre.
+        // reqwest errors include the URL, which contains the token: it is always removed.
         let res = self
             .http
             .post(self.target(tariff_url.clone()))
@@ -218,7 +218,7 @@ impl ShellyClient {
             bail!("Shelly respondió {}", res.status());
         }
         let body: Value = res.json().await.map_err(|e| e.without_url())?;
-        // Shelly responde repitiendo el precio aceptado.
+        // Shelly responds by repeating the accepted price.
         let sent = f64::try_from(price)?;
         match body["price"].as_f64() {
             Some(p) if (p - sent).abs() < 0.0001 => Ok(()),
@@ -227,13 +227,13 @@ impl ShellyClient {
         }
     }
 
-    /// Lee todos los canales de un dispositivo.
+    /// Reads every channel of a device.
     pub async fn read(&self, server: &str, auth_key: &str, device: &str) -> anyhow::Result<Vec<Reading>> {
         self.read_many(server, auth_key, &[device]).await?.remove(0)
     }
 
-    /// Lee varios dispositivos de una cuenta, como mucho `MAX_DEVICES`. El resultado sigue su orden.
-    /// Un dispositivo que falla no impide leer los demás.
+    /// Reads several devices of an account, `MAX_DEVICES` at most. The result keeps their order.
+    /// A device that fails doesn't prevent reading the others.
     pub async fn read_many(
         &self,
         server: &str,
@@ -242,7 +242,7 @@ impl ShellyClient {
     ) -> anyhow::Result<Vec<anyhow::Result<Vec<Reading>>>> {
         if !self.legacy_keys.lock().await.contains(auth_key) {
             match self.status_v2(server, auth_key, devices).await {
-                // Shelly no siempre acepta la misma clave en las dos rutas.
+                // Shelly doesn't always accept the same key on both routes.
                 Err(e) if e.is::<KeyRejected>() => {}
                 r => return r,
             }
@@ -259,7 +259,7 @@ impl ShellyClient {
             }
         }
         if out.iter().any(Result::is_ok) && self.legacy_keys.lock().await.insert(auth_key.to_owned()) {
-            tracing::info!("Shelly: clave rechazada en v2 y aceptada en v1");
+            tracing::info!("Shelly: key rejected on v2 and accepted on v1");
         }
         Ok(out)
     }
@@ -287,7 +287,7 @@ impl ShellyClient {
             .collect())
     }
 
-    /// Ruta clásica, marcada como obsoleta por Shelly.
+    /// Classic route, marked as deprecated by Shelly.
     async fn status_v1(&self, server: &str, key: &str, device: &str) -> anyhow::Result<(Value, Value)> {
         let url: Url = format!("https://{server}/device/status").parse()?;
         let form = [("id", device), ("auth_key", key)];
@@ -298,15 +298,15 @@ impl ShellyClient {
         Ok((res["data"]["online"].take(), res["data"]["device_status"].take()))
     }
 
-    /// Una petición a la vez por cuenta, con una pausa contada desde la respuesta anterior: si se
-    /// contara desde el envío, una conexión lenta haría que dos llegaran juntas a Shelly.
+    /// One request at a time per account, with a pause counted from the previous response: if it were
+    /// counted from sending, a slow connection would make two reach Shelly together.
     async fn request(&self, key: &str, req: reqwest::RequestBuilder) -> anyhow::Result<Value> {
         let turn = self.turn(key).await;
         let mut free_at = turn.lock().await;
         tokio::time::sleep_until(*free_at).await;
         let again = req.try_clone();
         let mut res = send(req).await;
-        // La app de Shelly u otro programa con la misma clave también gastan el límite.
+        // The Shelly app or another program with the same key also uses up the limit.
         if let (Err(e), Some(again)) = (&res, again)
             && e.is::<TooManyRequests>()
         {
@@ -320,14 +320,14 @@ impl ShellyClient {
     async fn turn(&self, key: &str) -> Arc<Mutex<Instant>> {
         let mut map = self.turns.lock().await;
         let now = Instant::now();
-        // Se olvidan las cuentas sin peticiones en curso ni pausa pendiente.
+        // Accounts with no request in progress or pause pending are forgotten.
         map.retain(|_, t| Arc::strong_count(t) > 1 || t.try_lock().is_ok_and(|at| *at > now));
         map.entry(key.to_owned()).or_insert_with(|| Arc::new(Mutex::new(now))).clone()
     }
 }
 
 async fn send(req: reqwest::RequestBuilder) -> anyhow::Result<Value> {
-    // Los errores de reqwest incluyen la URL, que contiene la clave.
+    // reqwest errors include the URL, which contains the key.
     let res = req.send().await.map_err(|e| e.without_url())?;
     match res.status().as_u16() {
         200 => Ok(res.json().await.map_err(|e| e.without_url())?),
@@ -405,7 +405,7 @@ mod tests {
         assert_eq!((plug.total_wh, plug.apparent_va, plug.voltage), (42.0, Some(115.0), Some(230.0)));
         let pm = one(json!({"pm1:0": {"apower": 8.0, "aenergy": {"total": 1.0}}}));
         assert_eq!((pm.power_w, pm.apparent_va), (8.0, None));
-        // La primera generación cuenta en vatios-minuto.
+        // The first generation counts in watt-minutes.
         let old = one(json!({"meters": [{"power": 60.0, "total": 600}]}));
         assert_eq!(old.total_wh, 10.0);
         let em = one(json!({"em1:0": {"act_power": 300.0, "aprt_power": 310.0, "voltage": 231.0},
@@ -414,13 +414,13 @@ mod tests {
         let em =
             one(json!({"emeters": [{"power": 30.0, "reactive": -40.0, "voltage": 229.0, "total": 1.0}]}));
         assert_eq!(em.apparent_va, Some(50.0));
-        // Un relé sin medición no es un medidor.
+        // A relay without metering isn't a meter.
         assert!(parse_readings(&json!({"switch:0": {"output": true}, "meters": [{"power": 0}]})).is_empty());
     }
 
     const STATUS: &str = r#"[{"id":"em","online":1,"status":{"em1:0":{"act_power":1.0},"em1data:0":{"total_act_energy":2.0}}}]"#;
 
-    /// Dos lecturas a la vez, con la primera respuesta lenta: la segunda espera a que termine.
+    /// Two simultaneous readings, with a slow first response: the second waits for it to finish.
     #[tokio::test]
     async fn requests_are_spaced_from_the_previous_response() {
         use wiremock::{Mock, MockServer, ResponseTemplate, matchers::any};
@@ -446,7 +446,7 @@ mod tests {
     #[tokio::test]
     async fn too_many_requests_is_retried_once() {
         use wiremock::{Mock, MockServer, ResponseTemplate, matchers::any};
-        // Shelly lo indica de dos formas.
+        // Shelly signals it in two ways.
         let limit = [
             ResponseTemplate::new(429),
             ResponseTemplate::new(401).set_body_json(json!({"errors": {"max_req": "x"}})),
@@ -462,7 +462,7 @@ mod tests {
             Mock::given(any()).respond_with(refused).mount(&server).await;
             let c = ShellyClient::new(Some(server.uri().parse().unwrap())).unwrap();
             assert_eq!(c.read("x", "k", "em").await.unwrap()[0].power_w, 1.0);
-            // Si sigue rechazando, no insiste.
+            // If it keeps rejecting, it doesn't insist.
             assert!(c.read("x", "k", "em").await.unwrap_err().is::<TooManyRequests>());
             assert_eq!(server.received_requests().await.unwrap().len(), 4);
         });

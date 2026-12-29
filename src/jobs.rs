@@ -1,4 +1,4 @@
-//! Tareas periódicas. Cada función hace una pasada y recibe la hora, para poder probarla.
+//! Periodic jobs. Each function does one pass and receives the time, so that it can be tested.
 
 use std::{
     collections::{HashMap, hash_map::Entry},
@@ -19,13 +19,13 @@ use crate::{
     standby,
 };
 
-/// Cuentas de Shelly que se leen a la vez.
+/// Shelly accounts read at the same time.
 const PARALLEL_ACCOUNTS: usize = 10;
 const SUMMARY_TIME: NaiveTime = NaiveTime::from_hms_opt(8, 0, 0).unwrap();
 const SUMMARY_DEADLINE: NaiveTime = NaiveTime::from_hms_opt(12, 0, 0).unwrap();
-/// Reintento de un envío fallido. El mínimo que admite Shelly es un minuto.
+/// Retry of a failed push. The minimum Shelly accepts is one minute.
 const TARIFF_RETRY: TimeDelta = TimeDelta::minutes(5);
-/// Separación mínima entre envíos, con margen sobre el minuto.
+/// Minimum gap between pushes, with some margin over the minute.
 const TARIFF_MIN_GAP: TimeDelta = TimeDelta::seconds(65);
 
 fn every<F, Fut>(name: &'static str, secs: u64, state: AppState, job: F)
@@ -39,7 +39,7 @@ where
         loop {
             tick.tick().await;
             if let Err(e) = job(state.clone()).await {
-                tracing::error!(job = name, error = format!("{e:#}"), "tarea fallida");
+                tracing::error!(job = name, error = format!("{e:#}"), "job failed");
             }
         }
     });
@@ -73,14 +73,14 @@ pub fn spawn_all(state: &AppState) {
     if state.notifiers.telegram.is_some() {
         let s = state.clone();
         tokio::spawn(async move {
-            let tg = s.notifiers.telegram.as_ref().expect("comprobado arriba");
+            let tg = s.notifiers.telegram.as_ref().expect("checked above");
             if let Err(e) = tg.set_commands(bot::COMMANDS).await {
-                tracing::warn!(error = format!("{e:#}"), "no se pudo publicar el menú del bot");
+                tracing::warn!(error = format!("{e:#}"), "could not publish the bot menu");
             }
             let mut offset = 0;
             loop {
                 if let Err(e) = bot::poll(&s, &mut offset).await {
-                    tracing::warn!(error = format!("{e:#}"), "Telegram no responde");
+                    tracing::warn!(error = format!("{e:#}"), "Telegram is not responding");
                     tokio::time::sleep(Duration::from_secs(15)).await;
                 }
             }
@@ -88,7 +88,7 @@ pub fn spawn_all(state: &AppState) {
     }
 }
 
-/// Los precios de mañana se publican sobre las 20:15, hora de Madrid.
+/// Tomorrow's prices are published around 20:15, Madrid time.
 fn tomorrow_published(now: DateTime<Utc>) -> bool {
     now.with_timezone(&Tz::Europe__Madrid).time() >= NaiveTime::from_hms_opt(20, 15, 0).unwrap()
 }
@@ -99,7 +99,7 @@ pub async fn refresh_prices(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<
     if tomorrow_published(now) {
         s.prices.ensure_day(today + Days::new(1)).await?;
     }
-    // Días con consumo y sin precio, por ejemplo si el servidor estuvo apagado.
+    // Days with usage and no price, for example if the server was off.
     let missing: Vec<NaiveDate> = sqlx::query_scalar(
         "SELECT DISTINCT (e.hour AT TIME ZONE 'Europe/Madrid')::date AS day FROM energy_hourly e
          WHERE e.hour > $1 - interval '62 days' AND e.hour <= $1 AND NOT EXISTS (
@@ -136,7 +136,7 @@ pub async fn enqueue_daily(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<(
             continue;
         }
         let prices = s.prices.day(zone, date).await?;
-        // Mismos impuestos, mismo mensaje: la gráfica se dibuja una sola vez.
+        // Same taxes, same message: the chart is drawn only once.
         let mut ready: HashMap<Decimal, notify::Message> = HashMap::new();
         for (channel, etax, vat) in channels {
             let factor = tax_factor(etax, vat);
@@ -150,7 +150,7 @@ pub async fn enqueue_daily(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<(
     Ok(())
 }
 
-/// A partir de las 8:00, el gasto del día anterior a quien lo tenga activado.
+/// From 8:00, yesterday's spending to whoever has it turned on.
 pub async fn enqueue_summaries(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
     for zone in ZONES {
         let time = now.with_timezone(&zone.tz).time();
@@ -159,12 +159,12 @@ pub async fn enqueue_summaries(s: &AppState, now: DateTime<Utc>) -> anyhow::Resu
         }
         let today = zone.today(now);
         let yesterday = today - Days::new(1);
-        // Si faltan los precios de ayer se espera a tenerlos, pero no más allá de mediodía.
+        // If yesterday's prices are missing, wait for them, but not past midday.
         if time < SUMMARY_DEADLINE && !s.prices.is_complete(zone, yesterday).await? {
             continue;
         }
         let (from, to) = day_bounds(yesterday, zone.tz);
-        // Sin una lectura de hoy, el consumo de ayer puede estar incompleto.
+        // Without a reading from today, yesterday's usage may be incomplete.
         let channels: Vec<(Uuid, Uuid)> = sqlx::query_as(
             "SELECT c.id, u.id FROM notification_channels c JOIN users u ON u.id = c.user_id
              WHERE c.verified_at IS NOT NULL AND c.receives_spending AND u.zone = $1
@@ -189,7 +189,7 @@ pub async fn enqueue_summaries(s: &AppState, now: DateTime<Utc>) -> anyhow::Resu
     Ok(())
 }
 
-/// Avisa si sube el consumo fantasma, a quien recibe el gasto. Como mucho, una vez cada 14 días.
+/// Warns whoever receives the spending if standby power rises. Once every 14 days at most.
 pub async fn enqueue_standby(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
     for zone in ZONES {
         if now.with_timezone(&zone.tz).time() < SUMMARY_TIME {
@@ -229,7 +229,7 @@ struct TariffAccount {
     vat_pct: Decimal,
 }
 
-/// Envía el precio a Shelly una vez por tramo, nunca más de una vez por minuto.
+/// Sends the price to Shelly once per slot, never more than once a minute.
 pub async fn push_tariffs(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
     for zone in ZONES {
         let Some(price) = s.prices.at(zone.id, now).await? else {
@@ -242,7 +242,7 @@ pub async fn push_tariffs(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()
             .await?;
             continue;
         };
-        // Anotar el intento antes de enviar garantiza el límite aunque el proceso se reinicie.
+        // Recording the attempt before sending guarantees the limit even if the process restarts.
         let accounts: Vec<TariffAccount> = sqlx::query_as(
             "UPDATE shelly_accounts a SET last_tariff_attempt_at = $2
              FROM users u
@@ -267,7 +267,7 @@ pub async fn push_tariffs(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()
                 s.shelly.push_price(&shelly::parse_tariff_url(&url)?, kwh).await
             }
             .await;
-            // Se compara la configuración: si cambió durante el envío, el siguiente ciclo repite.
+            // The configuration is compared: if it changed during the push, the next cycle repeats it.
             match result {
                 Ok(()) => {
                     sqlx::query(
@@ -288,7 +288,7 @@ pub async fn push_tariffs(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()
                     .await?;
                 }
                 Err(e) => {
-                    tracing::warn!(user = %a.user_id, error = format!("{e:#}"), "tarifa no enviada");
+                    tracing::warn!(user = %a.user_id, error = format!("{e:#}"), "tariff not sent");
                     sqlx::query("UPDATE shelly_accounts SET last_tariff_error = $2 WHERE user_id = $1")
                         .bind(a.user_id)
                         .bind(format!("{e:#}"))
@@ -301,7 +301,7 @@ pub async fn push_tariffs(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()
     Ok(())
 }
 
-/// Una cuenta de Shelly con sus medidores activos, en el mismo orden en las tres listas.
+/// A Shelly account with its active meters, in the same order in all three lists.
 #[derive(sqlx::FromRow)]
 struct MeterAccount {
     user_id: Uuid,
@@ -313,10 +313,10 @@ struct MeterAccount {
 }
 
 impl MeterAccount {
-    /// Lee todos los medidores. Falla entero si falla la cuenta; si no, cada medidor por separado.
+    /// Reads every meter. Fails as a whole if the account fails; otherwise, each meter separately.
     async fn read(&self, s: &AppState) -> anyhow::Result<Vec<(Uuid, anyhow::Result<Reading>)>> {
         let key = s.cipher.decrypt(self.user_id, "auth_key", &self.auth_key_enc)?;
-        // Varios canales pueden ser del mismo dispositivo: se pide una sola vez.
+        // Several channels may belong to the same device: it is requested only once.
         let mut devices: Vec<&str> = self.shelly_ids.iter().map(String::as_str).collect();
         devices.sort_unstable_by_key(|d| d.to_lowercase());
         devices.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
@@ -328,7 +328,7 @@ impl MeterAccount {
             .zip(&self.channels)
             .map(|((id, device), channel)| {
                 let i =
-                    devices.iter().position(|d| d.eq_ignore_ascii_case(device)).expect("está en la lista");
+                    devices.iter().position(|d| d.eq_ignore_ascii_case(device)).expect("it is in the list");
                 let reading = match &results[i] {
                     Ok(list) => list
                         .iter()
@@ -343,7 +343,7 @@ impl MeterAccount {
     }
 }
 
-/// Aplica `job` a cada cuenta, varias a la vez. Una que falla no detiene las demás.
+/// Applies `job` to each account, several at a time. One that fails doesn't stop the others.
 async fn for_each_account<F, Fut>(s: &AppState, accounts: Vec<MeterAccount>, job: F) -> anyhow::Result<()>
 where
     F: Fn(AppState, MeterAccount) -> Fut,
@@ -387,7 +387,7 @@ pub async fn poll_meters(s: &AppState) -> anyhow::Result<()> {
             Ok(r) => r,
             Err(e) => a.ids.iter().map(|id| (*id, Err(anyhow::anyhow!("{e:#}")))).collect(),
         };
-        // La misma hora para todos: permite sumar varios medidores generales.
+        // The same time for all: it allows adding up several main meters.
         let at = Utc::now();
         for (id, reading) in results {
             let result = match reading {
@@ -396,7 +396,7 @@ pub async fn poll_meters(s: &AppState) -> anyhow::Result<()> {
             };
             let error = result.err().map(|e| format!("{e:#}"));
             if let Some(e) = &error {
-                tracing::warn!(user = %a.user_id, device = %id, error = e, "medidor no leído");
+                tracing::warn!(user = %a.user_id, device = %id, error = e, "meter not read");
             }
             sqlx::query(
                 "UPDATE devices SET last_poll_error = $2,
@@ -413,7 +413,7 @@ pub async fn poll_meters(s: &AppState) -> anyhow::Result<()> {
     .await
 }
 
-/// Potencia cada 10 segundos, solo en cuentas con el asistente activado.
+/// Power every 10 seconds, only in accounts with the assistant turned on.
 pub async fn poll_fine(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
     let accounts: Vec<MeterAccount> = sqlx::query_as(
         "SELECT a.user_id, a.server, a.auth_key_enc, array_agg(d.id ORDER BY d.id) AS ids,
@@ -431,8 +431,8 @@ pub async fn poll_fine(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
         let results = match a.read(&s).await {
             Ok(r) => r,
             Err(e) => {
-                // 20 s, 40 s, 80 s... hasta 10 minutos.
-                tracing::warn!(user = %a.user_id, error = format!("{e:#}"), "lectura rápida fallida");
+                // 20 s, 40 s, 80 s... up to 10 minutes.
+                tracing::warn!(user = %a.user_id, error = format!("{e:#}"), "fast reading failed");
                 sqlx::query(
                     "UPDATE shelly_accounts SET fine_failures = fine_failures + 1,
                        fine_retry_at = $2 + least(600, 20 * power(2, least(fine_failures, 10)))
@@ -446,9 +446,9 @@ pub async fn poll_fine(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
             }
         };
         let at = Utc::now();
-        // Un medidor desconectado ya queda anotado en la lectura de cada 5 minutos.
+        // A disconnected meter is already recorded by the 5-minute reading.
         for (id, r) in results.into_iter().filter_map(|(id, r)| Some((id, r.ok()?))) {
-            // Si entretanto se ha desactivado el asistente o quitado el medidor, no se guarda.
+            // If the assistant was turned off or the meter removed in the meantime, nothing is stored.
             sqlx::query(
                 "INSERT INTO power_fine (device_id, taken_at, power_w, apparent_va, voltage)
                  SELECT d.id, $2, $3, $4, $5 FROM devices d JOIN users u ON u.id = d.user_id
@@ -474,12 +474,12 @@ pub async fn poll_fine(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
     .await
 }
 
-/// Guarda los totales de los días terminados.
+/// Stores the totals of the finished days.
 pub async fn close_days(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
     for zone in ZONES {
         let n = energy::close_days(&s.db, zone, now).await?;
         if n > 0 {
-            tracing::info!(zone = zone.id, n, "días cerrados");
+            tracing::info!(zone = zone.id, n, "days closed");
         }
     }
     Ok(())
@@ -498,7 +498,7 @@ pub async fn cleanup(s: &AppState) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Obliga a reenviar el precio cuando cambia algo que lo afecta.
+/// Forces the price to be sent again when something affecting it changes.
 pub async fn invalidate_tariff(db: &sqlx::PgPool, user: Uuid) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE shelly_accounts SET last_tariff_slot = NULL, last_tariff_error = NULL WHERE user_id = $1",

@@ -20,7 +20,7 @@ async fn main() -> anyhow::Result<()> {
         .acquire_timeout(Duration::from_secs(10))
         .connect(&config.database_url)
         .await
-        .context("no se pudo conectar a PostgreSQL")?;
+        .context("could not connect to PostgreSQL")?;
     MIGRATOR.run(&db).await?;
 
     let bind = config.bind;
@@ -28,7 +28,7 @@ async fn main() -> anyhow::Result<()> {
     jobs::spawn_all(&state);
 
     let listener = tokio::net::TcpListener::bind(bind).await?;
-    tracing::info!(version = VERSION, %bind, "Wattmarea en marcha");
+    tracing::info!(version = VERSION, %bind, "Wattmarea is running");
     axum::serve(listener, api::router(state).into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown(shutdown())
         .await?;

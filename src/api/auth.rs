@@ -30,7 +30,7 @@ impl FromRequestParts<AppState> for ClientIp {
     type Rejection = Infallible;
 
     async fn from_request_parts(parts: &mut Parts, s: &AppState) -> Result<Self, Infallible> {
-        // El último valor es el que añade nuestro proxy; los anteriores los puede inventar el cliente.
+        // The last value is the one our proxy adds; the client can make up the earlier ones.
         let forwarded = s
             .config
             .trust_proxy
@@ -96,17 +96,17 @@ fn limit_mail(s: &AppState, ip: &str, email: &str) -> AppResult<()> {
     }
 }
 
-/// En segundo plano: el tiempo de respuesta no revela si la cuenta existe.
+/// In the background: the response time doesn't reveal whether the account exists.
 fn send_mail(s: &AppState, to: String, subject: &'static str, body: String) {
     let s = s.clone();
     tokio::spawn(async move {
         if let Err(e) = s.notifiers.email.send(&to, &Message::text(subject, body)).await {
-            tracing::error!(error = format!("{e:#}"), "no se pudo enviar el mail de cuenta");
+            tracing::error!(error = format!("{e:#}"), "could not send the account email");
         }
     });
 }
 
-/// El token va tras `#`, así no llega a logs de servidores ni proxies.
+/// The token goes after `#`, so it doesn't reach server or proxy logs.
 pub fn link(s: &AppState, page: &str, token: &str) -> String {
     format!("{}/#/{page}?token={token}", s.config.public_url.as_str().trim_end_matches('/'))
 }
@@ -294,7 +294,7 @@ pub async fn reset(State(s): State<AppState>, Json(r): Json<Reset>) -> AppResult
     check_password(&r.password)?;
     let token = crypto::hash_token(&r.token);
     let invalid = || AppError::bad("El enlace no es válido o ha caducado.");
-    // Se comprueba antes de calcular el hash, que es caro.
+    // Checked before computing the hash, which is expensive.
     let valid: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM email_tokens WHERE token_hash = $1 AND kind = 'reset' AND expires_at > now())",
     )
@@ -313,7 +313,7 @@ pub async fn reset(State(s): State<AppState>, Json(r): Json<Reset>) -> AppResult
     .fetch_optional(&mut *tx)
     .await?;
     let email = email.ok_or_else(invalid)?;
-    // Cierra las sesiones abiertas y anula los demás enlaces.
+    // Closes the open sessions and voids the other links.
     sqlx::query("DELETE FROM email_tokens WHERE email = $1 AND kind = 'reset'")
         .bind(&email)
         .execute(&mut *tx)

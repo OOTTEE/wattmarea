@@ -16,7 +16,7 @@ use crate::{
     prices::{FIRST_DAY, PricePoint, bands, bands_of, day_bounds, final_kwh},
 };
 
-/// Lo que se espera a las descargas antes de responder con lo que haya.
+/// How long to wait for downloads before responding with what there is.
 const PATIENCE: Duration = Duration::from_secs(15);
 const TEN_MINUTES: Duration = Duration::from_secs(600);
 
@@ -29,7 +29,7 @@ fn view(p: &PricePoint, factor: Decimal) -> Value {
     })
 }
 
-/// Precios de un día, cada uno con su franja.
+/// A day's prices, each with its band.
 fn list(day: &[PricePoint], factor: Decimal) -> Vec<Value> {
     day.iter()
         .zip(bands(day))
@@ -69,14 +69,14 @@ pub struct HistoryQuery {
     date: Option<NaiveDate>,
 }
 
-/// Media ponderada por duración, por si un día viene en cuartos de hora.
+/// Average weighted by duration, in case a day comes in quarter hours.
 fn mean(day: &[PricePoint]) -> Decimal {
     let secs: i64 = day.iter().map(|p| i64::from(p.duration_secs)).sum();
     let sum: Decimal = day.iter().map(|p| p.price_mwh * Decimal::from(p.duration_secs)).sum();
     sum / Decimal::from(secs.max(1))
 }
 
-/// Precios de un día, una semana o un mes. Los días pasados que faltan se descargan y se guardan.
+/// Prices for a day, a week or a month. Missing past days are downloaded and stored.
 pub async fn history(
     user: User,
     State(s): State<AppState>,
@@ -89,7 +89,7 @@ pub async fn history(
     if date < FIRST_DAY || date > last {
         return Err(AppError::bad("No hay precios de esa fecha."));
     }
-    // Primer día y siguiente al último.
+    // First day and the one after the last.
     let (from, to) = match q.view {
         Span::Day => (date, date + Days::new(1)),
         Span::Week => {
@@ -97,7 +97,7 @@ pub async fn history(
             (monday, monday + Days::new(7))
         }
         Span::Month => {
-            let first = date.with_day(1).expect("el día 1 existe");
+            let first = date.with_day(1).expect("day 1 exists");
             (first, first + Months::new(1))
         }
     };
@@ -109,7 +109,7 @@ pub async fn history(
         }
         Ok(days)
     };
-    // Los de mañana los trae la tarea periódica cuando se publican.
+    // Tomorrow's are fetched by the periodic job when they are published.
     let missing = |days: &BTreeMap<NaiveDate, Vec<PricePoint>>| -> Vec<NaiveDate> {
         let covered = |d: &NaiveDate| {
             let (a, b) = day_bounds(*d, zone.tz);
@@ -123,18 +123,18 @@ pub async fn history(
     };
     let mut days = load().await?;
     let mut absent = missing(&days);
-    // Un día que falla no se pide sin parar, ni una cuenta puede pedir años de golpe.
+    // A day that fails isn't requested endlessly, nor can an account request years at once.
     let wanted: Vec<NaiveDate> =
         absent.iter().copied().filter(|d| s.limiter.hit(format!("prices:{d}"), 3, TEN_MINUTES)).collect();
     if !wanted.is_empty() && s.limiter.hit(format!("prices-user:{}", user.id), 40, TEN_MINUTES) {
         if tokio::time::timeout(PATIENCE, s.prices.ensure_days(&wanted)).await.is_err() {
-            tracing::warn!(%from, %to, "la descarga de precios tarda demasiado");
+            tracing::warn!(%from, %to, "the price download is taking too long");
         }
         days = load().await?;
         absent = missing(&days);
     }
 
-    // Lo que ha gastado la casa, para verlo junto al precio. De lo futuro no hay nada.
+    // What the home has used, to see it next to the price. There is nothing for the future.
     let (a, b) = (day_bounds(from, zone.tz).0, day_bounds(to, zone.tz).0);
     let mut by_hour = BTreeMap::new();
     let mut by_day = BTreeMap::new();
@@ -167,7 +167,7 @@ pub async fn history(
                 "mean": both(*mean),
                 "min": both(values().min().unwrap_or_default()),
                 "max": both(values().max().unwrap_or_default()),
-                // Comparado con los demás días del periodo.
+                // Compared with the other days in the period.
                 "band": band,
                 "kwh": by_day.get(date),
                 "prices": if q.view == Span::Month { Vec::new() } else { priced(day, factor) },

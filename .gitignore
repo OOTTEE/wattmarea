@@ -4,7 +4,7 @@
 *.env
 .idea/
 /deploy
-# Tablero de tareas local: describe fallos sin arreglar.
+# Local task board: it describes unfixed issues.
 .kanbanbot/
-# Mapa de la lógica de negocio (MCP Trama), local.
+# Map of the business logic (Trama MCP), local.
 /trama/

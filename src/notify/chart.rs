@@ -1,4 +1,4 @@
-//! Gráfica de precios de un día en PNG, para Telegram y mail.
+//! Chart of a day's prices as PNG, for Telegram and email.
 
 use std::{fmt::Write, sync::LazyLock};
 
@@ -14,10 +14,10 @@ const LEFT: f64 = 70.0;
 const RIGHT: f64 = 24.0;
 const TOP: f64 = 128.0;
 const BOTTOM: f64 = 52.0;
-/// €/kWh hasta los que llega siempre el eje, como en la web: así un día barato se ve barato.
+/// €/kWh the axis always reaches, as on the web: that way a cheap day looks cheap.
 const SCALE: f64 = 0.5;
 
-// Pasan la comprobación para daltonismo; además se rotulan el mínimo y el máximo.
+// They pass the color blindness check; the minimum and maximum are labeled as well.
 const fn color(band: Band) -> &'static str {
     match band {
         Band::Low => "#257de0",
@@ -28,7 +28,7 @@ const fn color(band: Band) -> &'static str {
 const INK: &str = "#191919";
 const MUTED: &str = "#5f6368";
 
-/// La imagen del contenedor no trae fuentes: van dentro del binario.
+/// The container image ships no fonts: they go inside the binary.
 static FONTS: LazyLock<usvg::FontdbResolver> = LazyLock::new(|| {
     usvg::FontdbResolver::new(|| {
         let mut db = usvg::fontdb::Database::new();
@@ -39,7 +39,7 @@ static FONTS: LazyLock<usvg::FontdbResolver> = LazyLock::new(|| {
 });
 
 pub struct Bar {
-    /// Hora local, "HH:MM".
+    /// Local time, "HH:MM".
     pub label: String,
     pub value: f64,
     pub band: Band,
@@ -142,10 +142,10 @@ fn svg(date: NaiveDate, bars: &[Bar]) -> String {
 }
 
 pub fn render(date: NaiveDate, bars: &[Bar]) -> anyhow::Result<Vec<u8>> {
-    anyhow::ensure!(!bars.is_empty(), "no hay precios que dibujar");
+    anyhow::ensure!(!bars.is_empty(), "there are no prices to draw");
     let resolvers = usvg::Resolvers { font: &*FONTS, ..Default::default() };
     let tree = usvg::Tree::from_data(svg(date, bars).as_bytes(), &usvg::Options::default(), &resolvers)?;
-    let mut pixmap = tiny_skia::Pixmap::new(W as u32, H as u32).context("tamaño de imagen")?;
+    let mut pixmap = tiny_skia::Pixmap::new(W as u32, H as u32).context("image size")?;
     resvg::render(&tree, tiny_skia::Transform::identity(), &mut pixmap.as_mut());
     Ok(pixmap.encode_png()?)
 }
@@ -178,7 +178,7 @@ mod tests {
     #[test]
     fn cheap_days_look_cheap() {
         let date = NaiveDate::from_ymd_opt(2026, 12, 25).unwrap();
-        // El eje llega a 0,5 aunque el día sea barato, y crece si hace falta.
+        // The axis reaches 0.5 even if the day is cheap, and grows if needed.
         let top = |v: f64| {
             let text = svg(date, &bars(24, |_| v));
             ["0,5", "0,6", "0,8"].map(|t| text.contains(&format!(">{t}</text>")))
@@ -193,7 +193,7 @@ mod tests {
         let date = NaiveDate::from_ymd_opt(2026, 12, 25).unwrap();
         let png = render(date, &bars(24, |_| 0.1)).unwrap();
         let img = tiny_skia::Pixmap::decode_png(&png).unwrap();
-        // Zona del título: sin fuente quedaría en blanco.
+        // Title area: without a font it would be blank.
         let dark = (20..400).any(|x| (20..50).any(|y| img.pixel(x, y).unwrap().red() < 60));
         assert!(dark);
     }

@@ -5,7 +5,7 @@ import { Note, useAction, useLoad } from "./ui";
 const FEW = 6;
 const pct = new Intl.NumberFormat("es-ES", { style: "percent", maximumFractionDigits: 0 });
 
-/** Usos de aparatos encontrados por el asistente. No aparece si está desactivado. */
+/** Appliance uses found by the assistant. It doesn't appear if it is turned off. */
 export function Activations() {
   const { data, error, reload } = useLoad<Data>("/assistant/activations", 60_000);
   const { busy, note, run } = useAction();
@@ -85,17 +85,17 @@ export function Activations() {
   );
 }
 
-/** Sin respuesta. Lo que se asigna solo no la necesita, pero se puede corregir. */
+/** Without an answer. What is assigned automatically doesn't need one, but can be corrected. */
 const waiting = (data: Data) => data.activations.filter((a) => !a.label && !sure(a, data));
 const LA: Appliance[] = ["washer", "dryer", "fridge", "hob"];
 
-/** La pregunta más reciente, para responder de un toque. No aparece si no hay ninguna. */
+/** The latest question, to answer with one tap. It doesn't appear if there is none. */
 export function Question() {
   const { data, reload } = useLoad<Data>("/assistant/activations", 60_000);
   const { busy, note, run } = useAction();
   if (!data?.enabled) return null;
   const pending = waiting(data);
-  // Mientras está en marcha, su forma todavía cambia.
+  // While it is running, its shape still changes.
   const a = pending.find((x) => !x.running);
   if (!a) return note ? <Note note={note} /> : null;
   const [kind, p] = a.guesses[0] ?? ["unknown", 1];
@@ -146,7 +146,7 @@ function Use(props: { a: Activation; data: Data; busy: boolean; onAnswer: (kind:
   const others = a.label
     ? []
     : a.guesses.filter(([k, p]) => k !== "unknown" && p >= 0.1 && APPLIANCES[k] !== name);
-  // En la misma pinza y a la vez que otro que gastó más: es otro aparato, no un trozo de aquel.
+  // On the same clamp and at the same time as another that used more: it is another appliance, not a piece of it.
   const during = data.activations.find(
     (b) =>
       b.id !== a.id &&

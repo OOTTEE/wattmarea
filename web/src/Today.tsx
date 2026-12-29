@@ -12,7 +12,7 @@ import { useLoad } from "./ui";
 const MINUTE = 60_000;
 const pct = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 2 });
 
-/** Desglose de una hora. El IVA se aplica también sobre el impuesto eléctrico. */
+/** Breakdown of an hour. VAT also applies to the electricity tax. */
 function Taxes({ price, etax, vat, included }: { price: Price; etax: number; vat: number; included: boolean }) {
   const total = price.price_kwh - price.base_kwh;
   const electricity = (price.base_kwh * etax) / 100;
@@ -41,7 +41,7 @@ function Taxes({ price, etax, vat, included }: { price: Price; etax: number; vat
   );
 }
 
-/** Precios de mañana, solo cuando hacen falta para aconsejar: hoy ya no queda ninguna hora barata. */
+/** Tomorrow's prices, only when needed for the advice: there are no cheap hours left today. */
 function useTomorrow(data: Prices | undefined) {
   const [found, setFound] = useState<{ date: string; prices: DayPrice[] }>();
   const at = data?.current?.starts_at;
@@ -52,11 +52,11 @@ function useTomorrow(data: Prices | undefined) {
     let live = true;
     api<PriceHistory>("GET", `/prices/history?view=day&date=${date}`).then(
       (r) => live && r.days[0] && setFound({ date, prices: r.days[0].prices }),
-      // Sin ellos, el consejo solo mira hoy.
+      // Without them, the advice only looks at today.
       () => {},
     );
     return () => void (live = false);
-    // Se vuelve a mirar en cada hora: se publican por la tarde.
+    // Checked again every hour: they are published in the evening.
   }, [needed, date, at, found?.date]);
   return found?.date === date ? found?.prices : undefined;
 }

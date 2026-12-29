@@ -1,4 +1,4 @@
-//! Cuándo se usa cada pinza excluida: tramos de uso para la línea de tiempo.
+//! When each excluded clamp is used: stretches of use for the timeline.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -14,12 +14,12 @@ use crate::{
     prices::{Band, PricePoint, Zone, bands, day_bounds},
 };
 
-/// Potencia media a partir de la cual se considera en uso. Por debajo queda el reposo: relojes, pilotos.
+/// Average power from which it counts as in use. Below it is idle: clocks, indicator lights.
 pub const MIN_WATTS: f64 = 10.0;
 
-/// Pinza: identificador de Shelly en minúsculas y canal.
+/// Clamp: Shelly identifier in lowercase and channel.
 type Key = (String, i16);
-/// Inicio y fin.
+/// Start and end.
 type Span = (DateTime<Utc>, DateTime<Utc>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
@@ -50,8 +50,8 @@ impl Range {
         })
     }
 
-    /// Horas que agrupa cada marca. `None`: el uso real, sin agrupar.
-    /// En los periodos largos un uso de media hora ocuparía menos de un píxel.
+    /// Hours grouped by each mark. `None`: the actual use, ungrouped.
+    /// Over long periods a half-hour use would take up less than a pixel.
     pub fn step_hours(self) -> Option<u32> {
         match self {
             Self::Day | Self::Week => None,
@@ -61,7 +61,7 @@ impl Range {
         }
     }
 
-    /// Referencias del eje, en la hora local.
+    /// Axis references, in local time.
     pub fn ticks(self, from: DateTime<Utc>, to: DateTime<Utc>, zone: &Zone) -> Vec<DateTime<Utc>> {
         let days = zone.today(from).iter_days().take_while(|d| *d <= zone.today(to));
         let midnights = |keep: fn(&NaiveDate) -> bool| -> Vec<DateTime<Utc>> {
@@ -86,7 +86,7 @@ impl Range {
     }
 }
 
-/// Uso dentro de una misma hora, con su coste. `None` si falta el precio.
+/// Use within a single hour, with its cost. `None` if the price is missing.
 #[derive(Debug, Clone, PartialEq)]
 struct Piece {
     from: DateTime<Utc>,
@@ -101,12 +101,12 @@ struct Piece {
 pub struct Segment {
     pub from: DateTime<Utc>,
     pub to: DateTime<Utc>,
-    /// Tiempo en uso. Menor que `to - from` si la marca agrupa varias horas.
+    /// Time in use. Less than `to - from` if the mark groups several hours.
     pub on_secs: i64,
     pub kwh: f64,
     pub cost: Option<Decimal>,
     pub cost_base: Option<Decimal>,
-    /// Franja de precio; en una marca agrupada, aquella en la que más se gastó.
+    /// Price band; in a grouped mark, the one where most was used.
     pub band: Option<Band>,
 }
 
@@ -132,7 +132,7 @@ impl Segment {
     }
 }
 
-/// Une los tramos seguidos de la misma franja.
+/// Joins consecutive stretches in the same band.
 fn join(pieces: &[Piece]) -> Vec<Segment> {
     let mut out: Vec<Segment> = Vec::new();
     for p in pieces {
@@ -144,20 +144,20 @@ fn join(pieces: &[Piece]) -> Vec<Segment> {
     out
 }
 
-/// Inicio y fin de la marca de `step` horas locales en la que cae `t`.
+/// Start and end of the mark of `step` local hours that `t` falls in.
 fn bucket(t: DateTime<Utc>, step: u32, zone: &Zone) -> (DateTime<Utc>, DateTime<Utc>) {
     let local = t.with_timezone(&zone.tz);
     if step == 1 {
-        let start = t.duration_trunc(TimeDelta::hours(1)).expect("hora en rango");
+        let start = t.duration_trunc(TimeDelta::hours(1)).expect("hour in range");
         return (start, start + TimeDelta::hours(1));
     }
     let (from, to) = day_bounds(local.date_naive(), zone.tz);
-    // Las 6, 12 y 18 h existen siempre: los cambios de hora son de madrugada.
+    // 6, 12 and 18 h always exist: clock changes happen at night.
     let at = |h: u32| match h {
         0 => from,
         24 => to,
         _ => {
-            let naive = local.date_naive().and_hms_opt(h, 0, 0).expect("hora válida");
+            let naive = local.date_naive().and_hms_opt(h, 0, 0).expect("valid hour");
             zone.tz.from_local_datetime(&naive).earliest().map_or(from, |x| x.to_utc())
         }
     };
@@ -189,19 +189,19 @@ fn group(pieces: &[Piece], step: u32, zone: &Zone, to: DateTime<Utc>) -> Vec<Seg
 pub struct DeviceUsage {
     pub id: String,
     pub name: String,
-    /// Reconocido por el asistente, no medido por una pinza propia.
+    /// Recognized by the assistant, not measured by its own clamp.
     pub detected: bool,
     pub on_secs: i64,
     pub kwh: f64,
-    /// Sin las horas que no tienen precio.
+    /// Without the hours that have no price.
     pub cost: Decimal,
     pub cost_base: Decimal,
-    /// Periodos con lecturas. Fuera de ellos no se sabe si se usó.
+    /// Periods with readings. Outside them it isn't known whether it was used.
     pub measured: Vec<Span>,
     pub segments: Vec<Segment>,
 }
 
-/// Franja de cada hora, comparada con las demás de su día.
+/// Band of each hour, compared with the others in its day.
 fn hour_bands(prices: &[PricePoint], zone: &Zone) -> HashMap<DateTime<Utc>, Band> {
     prices
         .chunk_by(|a, b| zone.today(a.starts_at) == zone.today(b.starts_at))
@@ -217,11 +217,11 @@ struct Step {
     t1: DateTime<Utc>,
     wh1: f64,
     used: bool,
-    /// Primera lectura, o primera tras un hueco.
+    /// First reading, or first after a gap.
     starts: bool,
 }
 
-/// Precio en €/MWh de cada hora, con y sin impuestos, según la zona y los impuestos de entonces.
+/// Price in €/MWh of each hour, with and without taxes, for the zone and taxes of the time.
 pub async fn hour_prices(
     db: &PgPool,
     user: Uuid,
@@ -245,13 +245,13 @@ pub async fn hour_prices(
     Ok(rows.into_iter().map(|(h, cost, base)| (h, (cost, base))).collect())
 }
 
-/// Coste con y sin impuestos de un consumo, con un precio de `hour_prices`.
+/// Cost with and without taxes of some usage, with a price from `hour_prices`.
 pub fn price_wh(wh: f64, price: Option<&(Decimal, Decimal)>) -> (Option<Decimal>, Option<Decimal>) {
     let mwh = Decimal::try_from(wh / 1e6).unwrap_or_default();
     price.map(|p| ((mwh * p.0).round_dp(6), (mwh * p.1).round_dp(6))).unzip()
 }
 
-/// Un hueco de más de 15 minutos entre lecturas no dice cuándo se usó: no se dibuja.
+/// A gap of more than 15 minutes between readings doesn't say when it was used: it isn't drawn.
 pub async fn of(
     db: &PgPool,
     prices: &[PricePoint],
@@ -261,7 +261,7 @@ pub async fn of(
     from: DateTime<Utc>,
     to: DateTime<Utc>,
 ) -> anyhow::Result<Vec<DeviceUsage>> {
-    // Una pinza tiene varias etapas en `devices` si se ha dejado de excluir y se ha vuelto a excluir.
+    // A clamp has several stages in `devices` if it stopped being excluded and was excluded again.
     let stages: HashMap<Uuid, Key> = sqlx::query_as::<_, (Uuid, String, i16)>(
         "SELECT id, lower(shelly_id), channel FROM devices WHERE user_id = $1 AND role = 'sub'",
     )
@@ -271,7 +271,7 @@ pub async fn of(
     .into_iter()
     .map(|(id, shelly_id, channel)| (id, (shelly_id, channel)))
     .collect();
-    // Solo las lecturas con uso y los extremos de cada periodo medido: en un año son una pequeña parte.
+    // Only the readings in use and the ends of each measured period: over a year they are a small part.
     let steps: Vec<Step> = sqlx::query_as(
         "SELECT * FROM (
              SELECT device, t0, wh0, t1, wh1, ends, coalesce(t1 - t0 > interval '15 minutes', true) AS starts,
@@ -298,7 +298,7 @@ pub async fn of(
     for s in &steps {
         let spans = measured.entry(s.device).or_default();
         if s.starts {
-            // El periodo anterior terminó en la lectura previa al hueco.
+            // The previous period ended at the reading before the gap.
             if let (Some(last), Some(t0)) = (spans.last_mut(), s.t0) {
                 last.1 = t0;
             }
@@ -314,7 +314,7 @@ pub async fn of(
             if a >= b {
                 continue;
             }
-            // El primer tramo puede haber empezado antes del periodo.
+            // The first stretch may have started before the period.
             let wh = share.wh * (b - a).as_seconds_f64() / (b - start).as_seconds_f64();
             let (cost, cost_base) = price_wh(wh, price_of.get(&share.hour));
             pieces.entry(&stages[&s.device]).or_default().push(Piece {
@@ -375,7 +375,7 @@ pub async fn of(
         };
         out.push(row(k.id(), name, true, Vec::new(), pieces));
     }
-    // Orden fijo: las filas no cambian de sitio al cambiar de periodo.
+    // Fixed order: rows don't move when the period changes.
     out.sort_by_cached_key(|d| (d.name.to_lowercase(), d.id.clone()));
     Ok(out)
 }
@@ -408,7 +408,7 @@ mod tests {
 
     #[test]
     fn groups_by_local_day_with_the_band_of_most_consumption() {
-        // Las 23:30 UTC ya son del día siguiente en Madrid.
+        // 23:30 UTC is already the next day in Madrid.
         let pieces = [
             piece(t(23, 23, 30), 30, 500.0, Band::High),
             piece(t(24, 12, 0), 60, 100.0, Band::Low),
@@ -416,7 +416,7 @@ mod tests {
         ];
         let s = group(&pieces, 24, &ZONES[0], t(24, 20, 0));
         assert_eq!(s.len(), 1);
-        assert_eq!((s[0].from, s[0].to), (t(23, 23, 0), t(24, 20, 0)), "hasta ahora, no hasta medianoche");
+        assert_eq!((s[0].from, s[0].to), (t(23, 23, 0), t(24, 20, 0)), "until now, not until midnight");
         assert_eq!((s[0].on_secs, s[0].band), (9000, Some(Band::High)));
         let six = group(&pieces, 6, &ZONES[0], t(24, 20, 0));
         assert_eq!(six.iter().map(|x| x.from).collect::<Vec<_>>(), [t(23, 23, 0), t(24, 11, 0)]);

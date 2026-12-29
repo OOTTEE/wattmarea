@@ -17,14 +17,14 @@ use crate::{
     shelly::{MAX_DEVICES, Reading, parse_auth_key, parse_server, parse_tariff_url},
 };
 
-/// Estado de la conexión. Nunca incluye la clave ni la URL de tarifa.
+/// Connection state. It never includes the key or the tariff URL.
 #[derive(Default, Serialize, sqlx::FromRow)]
 pub struct Status {
     tariff_configured: bool,
     last_tariff_slot: Option<DateTime<Utc>>,
     last_tariff_price: Option<Decimal>,
     last_tariff_error: Option<String>,
-    /// Servidor de la clave guardada, si la hay.
+    /// Server of the stored key, if any.
     server: Option<String>,
     #[sqlx(skip)]
     meters: Vec<Meter>,
@@ -34,12 +34,12 @@ pub struct Status {
 struct Meter {
     id: Uuid,
     name: String,
-    /// No suma al total de la casa: mide una línea que otra pinza ya cuenta.
+    /// Doesn't add to the home's total: it measures a line another clamp already counts.
     excluded: bool,
     appliances: Vec<String>,
     device_id: String,
     channel: i16,
-    /// Última potencia leída. Negativa si la pinza está al revés o se vierte a la red.
+    /// Last power read. Negative if the clamp is reversed or power is exported to the grid.
     power_w: Option<f64>,
     last_poll_at: Option<DateTime<Utc>>,
     last_poll_error: Option<String>,
@@ -77,7 +77,7 @@ pub async fn put_tariff(
 ) -> AppResult<StatusCode> {
     let url = parse_tariff_url(&r.url).map_err(|e| AppError::bad(e.to_string()))?;
     let enc = s.cipher.encrypt(user.id, "tariff_url", url.as_str())?;
-    // Conserva last_tariff_attempt_at para respetar el límite de un envío por minuto.
+    // Keeps last_tariff_attempt_at to respect the limit of one push per minute.
     sqlx::query(
         "INSERT INTO shelly_accounts (user_id, tariff_url_enc) VALUES ($1, $2)
          ON CONFLICT (user_id) DO UPDATE SET tariff_url_enc = excluded.tariff_url_enc",
@@ -101,7 +101,7 @@ pub async fn delete_tariff(user: User, State(s): State<AppState>) -> AppResult<S
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Sin servidor ni clave se usan los que ya tiene la cuenta.
+/// Without a server or key, the account's existing ones are used.
 #[derive(Deserialize)]
 pub struct MeterAccess {
     #[serde(default)]
@@ -172,7 +172,7 @@ const APPLIANCES: &[&str] = &[
 #[derive(Deserialize)]
 pub struct MeterSettings {
     name: String,
-    /// Si no se indica, la pinza suma al total de la instalación.
+    /// If not given, the clamp adds to the installation's total.
     #[serde(default)]
     excluded: bool,
     #[serde(default)]
@@ -184,7 +184,7 @@ impl MeterSettings {
         if self.excluded { "sub" } else { "main" }
     }
 
-    /// Nombre y aparatos ya comprobados. Una pinza que suma no lleva aparatos.
+    /// Name and appliances already checked. A clamp that adds to the total carries no appliances.
     fn check(&self) -> AppResult<(&str, Vec<&str>)> {
         let mut list: Vec<&str> = self.appliances.iter().map(String::as_str).collect();
         if list.iter().any(|a| !APPLIANCES.contains(a)) {
@@ -231,7 +231,7 @@ pub async fn add_meter(
     let enc = s.cipher.encrypt(user.id, "auth_key", &a.key)?;
     let now = Utc::now();
     let mut tx = s.db.begin().await?;
-    // Bloquea la cuenta: dos altas a la vez no pueden superar el máximo.
+    // Locks the account: two simultaneous additions can't exceed the maximum.
     sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE").bind(user.id).execute(&mut *tx).await?;
     let count: i64 =
         sqlx::query_scalar("SELECT count(*) FROM devices WHERE user_id = $1 AND retired_at IS NULL")
@@ -267,7 +267,7 @@ pub async fn add_meter(
     .await?;
     let id = id.ok_or_else(|| AppError::bad("Ese canal ya está añadido."))?;
     tx.commit().await?;
-    // La comprobación ya ha leído el contador: sirve como primera base.
+    // The check has already read the counter: it serves as the first baseline.
     energy::record(&s.db, user.id, id, now, reading).await?;
     Ok(Json(json!({ "id": id })))
 }
@@ -290,8 +290,8 @@ pub async fn update_meter(
     .bind(appliances)
     .execute(&mut *tx)
     .await?;
-    // Pasar a sumar o dejar de hacerlo vale desde ahora: se retira la etapa anterior, con sus
-    // lecturas, y empieza otra. Así el histórico no cambia.
+    // Starting or ceasing to add to the total applies from now: the previous stage is retired, with
+    // its readings, and another one starts. That way the history doesn't change.
     let previous: Option<Uuid> = sqlx::query_scalar(
         "UPDATE devices SET retired_at = now()
          WHERE id = $1 AND user_id = $2 AND retired_at IS NULL AND role <> $3 RETURNING id",
@@ -324,7 +324,7 @@ fn found(rows: u64) -> AppResult<StatusCode> {
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Retira el medidor y conserva sus lecturas. Con el último se borra también la clave.
+/// Retires the meter and keeps its readings. With the last one, the key is deleted too.
 pub async fn remove_meter(
     user: User,
     State(s): State<AppState>,

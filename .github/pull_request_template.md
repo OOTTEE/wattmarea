@@ -1,16 +1,16 @@
-## Qué cambia y por qué
+## What changes and why
 
-## Comprobado
+## Checked
 
-<!-- Qué has probado y qué ha quedado sin probar. -->
+<!-- What you tested and what is left untested. -->
 
-- [ ] `./check.sh` pasa
-- [ ] Si se ve en la web: mirado en escritorio, 360 px y modo oscuro
+- [ ] `./check.sh` passes
+- [ ] If it shows in the web app: looked at on desktop, 360 px and dark mode
 
-## Documentación
+## Documentation
 
-<!-- Escribe siempre la decisión: «Actualizado: …» o «No hace falta: motivo». La tabla de AGENTS.md dice qué mirar. -->
+<!-- Always write the decision: "Updated: …" or "Not needed: reason". The table in AGENTS.md says what to check. -->
 
 - **README:**
-- **Wiki:** <!-- Página y texto propuesto. Se publica al salir la versión. -->
-- **`docs/`, `CHANGELOG.md` y `AGENTS.md`:**
+- **Wiki:** <!-- Page and proposed text. It is published when the version comes out. -->
+- **`docs/`, `CHANGELOG.md` and `AGENTS.md`:**

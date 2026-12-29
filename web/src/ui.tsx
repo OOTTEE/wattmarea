@@ -1,7 +1,7 @@
 import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api, message } from "./api";
 
-/** Carga una ruta y la repite cada `everyMs`. Si caduca la sesión, vuelve al login. */
+/** Loads a route and repeats it every `everyMs`. If the session expires, it goes back to the login. */
 export function useLoad<T>(path: string, everyMs?: number) {
   const [data, setData] = useState<T>();
   const [error, setError] = useState<string>();
@@ -10,7 +10,7 @@ export function useLoad<T>(path: string, everyMs?: number) {
   const reload = useCallback(async () => {
     try {
       const next = await api<T>("GET", path);
-      // Al cambiar rápido de vista, una respuesta tardía no sustituye a la actual.
+      // When switching views quickly, a late response doesn't replace the current one.
       if (current.current !== path) return;
       setData(next);
       setError(undefined);
@@ -29,7 +29,7 @@ export function useLoad<T>(path: string, everyMs?: number) {
   return { data, error, reload };
 }
 
-/** Ejecuta una acción y muestra si está en curso y su resultado. */
+/** Runs an action and shows whether it is in progress and its result. */
 export function useAction() {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ ok: boolean; text: string }>();

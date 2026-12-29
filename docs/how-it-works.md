@@ -1,0 +1,87 @@
+# How Wattmarea works
+
+The details of the calculations, the data that is stored and how to extend it. To install and configure it, see the [Wiki](https://github.com/OOTTEE/wattmarea/wiki).
+
+## Price and cost
+
+- The PVPC comes from ESIOS (Red Eléctrica), with apiDatos as a fallback for mainland Spain. Tomorrow's prices are fetched from 20:15, Madrid time. Past days are downloaded the first time they are opened and stay in the database. Before 1 June 2021 the PVPC was a different tariff and isn't shown.
+- Final price = PVPC × (1 + electricity tax) × (1 + VAT). The percentages are edited in Ajustes and also apply to past prices, even if they were different then.
+- Usage comes from the difference in the meter counter every 5 minutes. Gaps of more than 15 minutes are spread over the hours and marked as estimated.
+- The bands split the distance between the day's lowest and highest price into three equal parts. If every hour costs the same, they are all "medium".
+- The PVPC already includes the energy tolls and charges. It doesn't include contracted power, the social discount levy or the meter rental: «Coste completo» adds them.
+
+## Simulated bill
+
+`src/bill.rs` calculates the same lines as a PVPC (2.0TD) bill and rounds each one to the cent:
+
+| Line | Calculation |
+|---|---|
+| Contracted power | kW × €/kW per year × days ÷ days in the year, for peak, off-peak and the retail margin |
+| Energy | kWh × PVPC of each hour. Tolls and charges are split out to show them, not added |
+| Social discount levy and meter | €/day × days |
+| Electricity tax | On contracted power, energy and the social discount levy |
+| VAT | On all of the above and the meter |
+
+- **Peak, mid-peak and off-peak** come from the toll ESIOS publishes for each hour (`prices.toll_mwh`), which already accounts for holidays and zones. The fallback source doesn't split it: those kWh go entirely into the energy cost.
+- **Regulated prices** are in `REFERENCES`, with the date they apply from. Each year's prices must be added when they come out in the BOE, Spain's official gazette; until then the latest ones are used and the screen says so. Each account can set its own.
+- **Period:** it runs from one meter closing to the next. With the last day of a real bill, the others are counted in months; without it, they are calendar months.
+- **Changes in contract or taxes** are stored with their date (`bill_terms`, `tax_rates`) and don't alter earlier bills. The taxes are those of the last day of the period.
+- **Hours without readings:** before the first reading or after the last one, your average usage at that hour is used, with its real price. It needs one day of readings.
+- **Forecast:** for the hours to come, that same usage and the average energy price at that hour since 14 days before the period. It doesn't know about future holidays.
+- **Full cost:** adds the fixed part of each day with readings to the day, month and year totals. It isn't split by hour or appliance, because turning them off doesn't reduce it.
+- **It doesn't calculate** the social discount, solar surplus or the minimum tax.
+
+## Sending to Shelly and readings
+
+- The price is sent in €/kWh when the hour changes. Shelly accepts one update per minute at most; the last attempt is stored in the database so that this holds after a restart too.
+- Clamps are read every 5 minutes from the Shelly cloud. Every clamp adds to the total, except excluded ones, whose usage is subtracted from «Resto de la casa». Changing this counts from that moment and doesn't alter the history.
+
+## The advice in Hoy
+
+It looks for the next hours in the cheap band that cost at least 10% less than now. If there are none left today, it looks at tomorrow as soon as prices are out.
+
+## When devices are used
+
+The timeline in «Aparatos» has one row per excluded clamp and covers from 24 hours to 1 year.
+
+- "In use" is an average of more than 10 W between two readings, every 5 minutes. A very short use takes up the whole interval.
+- The color and height are the price band of each hour: cheap, medium or expensive.
+- Up to 1 week, the intervals are the measured ones. At 1 month each mark groups 1 hour; at 3 months, 6 hours; and at 6 months and 1 year, one day. It takes the color of the band where most was used.
+- Gaps of more than 15 minutes without readings are left blank.
+- Devices averaging less than 60 W in use, or 0.1 kWh each time, such as lights, share a row that can be expanded.
+
+## Standby power
+
+- Each day's value is the 5th percentile of the home's power. Only finished days with more than 20 hours of readings count.
+- The median of the last 7 days is shown. The cost uses the average price of the last 30 days, not weighted by hour, because it is constant usage.
+- Whoever receives the spending report is alerted if 3 days in a row exceed the norm by more than 25% and 10 W; once every 14 days at most.
+- If the home exports to the grid it isn't calculated: the clamp no longer measures all the usage.
+- It barely includes the fridge: the lowest moments of the day coincide with its motor being off.
+
+## Appliance assistant
+
+Off by default, and in testing until it is right often enough in each home. It recognizes appliances by the shape of their consumption: it finds switch-ons, groups them into uses, compares them with what is usual for each appliance and learns from your answers. The full algorithm is in [Appliance detection](appliance-detection.md).
+
+- It reads the power every 10 seconds (`power_fine`) and keeps it for 14 days, about 15 MB per meter. If Shelly fails or rate-limits, it waits longer each time, up to 10 minutes.
+- On the home's total it doesn't see anything using less than 300 W, except the [fridge](appliance-detection.md#the-fridge), which is estimated separately. On an appliance clamp, from 50 W for 10 minutes.
+- What is confirmed, or recognized with 85% or more, appears as estimated in «En qué se va» and «Cuándo se usan».
+
+## History
+
+| Table | Contents | Approximate size per home and year |
+|---|---|---|
+| `energy_samples` | Power and counter every 5 minutes | 11 MB |
+| `energy_hourly` | kWh per hour, with its zone and taxes | 1 MB |
+| `energy_daily` | Total of each closed day, with the cost already fixed | less than 0.1 MB |
+| `fridge_days` | Average fridge power estimated each night | less than 0.1 MB |
+| `device_hourly` | kWh per hour of each clamp excluded from the total | 1 MB |
+
+None of this is deleted by itself; `fridge_days` is deleted with the assistant's data. If you change or disconnect the meter, its readings are kept.
+
+The charts in notifications use Liberation Sans (SIL OFL license, in `assets/fonts`).
+
+## Extending it
+
+- **Canary Islands:** how ESIOS applies local time is still to be confirmed; that is why it isn't offered as a zone.
+- **Another country:** implement `PriceProvider` (`src/prices/mod.rs`) and add its zone to `ZONES`.
+- **Another channel:** implement `Notifier` (`src/notify/mod.rs`) and add the type to the `notification_channels` table.

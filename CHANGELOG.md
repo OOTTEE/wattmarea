@@ -1,70 +1,70 @@
-# Cambios
+# Changelog
 
-Formato de [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y [versionado semántico](https://semver.org/lang/es/). Qué sube cada número está en el [guía de desarrollo](docs/desarrollo.md#versiones).
+Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [semantic versioning](https://semver.org/). Which number goes up is explained in the [development guide](docs/development.md#versions).
 
-## [Sin publicar]
+## [Unreleased]
 
 ## [0.4.1] - 2026-12-28
 
-### Corregido
+### Fixed
 
-- Muchos inicios de sesión a la vez ya no agotan la memoria del servidor: las contraseñas se comprueban de dos en dos.
+- Many simultaneous logins no longer exhaust the server's memory: passwords are checked two at a time.
 
 ## [0.4.0] - 2026-12-28
 
-### Añadido
+### Added
 
-- Cada versión se publica también como imagen de contenedor ya compilada, para x86 y ARM de 64 bits.
-- La nevera aparece en «En qué se va» con su consumo estimado, sin necesidad de otra pinza. Se calcula por el ritmo de su motor de madrugada y necesita el asistente activado.
+- Each version is also published as a prebuilt container image, for 64-bit x86 and ARM.
+- The fridge appears in «En qué se va» with its estimated usage, without needing another clamp. It is calculated from the rhythm of its motor at night and needs the assistant turned on.
 
 ## [0.3.0] - 2026-12-27
 
-### Añadido
+### Added
 
-- La página de entrada dice si es buen momento para gastar y a qué hora baja el precio.
-- El último uso sin nombre se confirma con un toque desde la entrada.
+- The home page says whether it's a good time to use power and when the price drops.
+- The latest unnamed use can be confirmed with one tap from the home page.
 
-### Cambiado
+### Changed
 
-- El panel se reparte en tres páginas: Hoy, Consumo y Aparatos. «Salir» está en Ajustes.
-- Consumo: un solo selector de periodo para el gasto y los dispositivos, y se abre en el mes.
-- Aparatos: cada pinza lleva dentro lo que se reconoce en ella, y lo que gasta poco va junto.
-- El consumo de la casa sale debajo de los precios, con las mismas horas, y tiene un color propio en toda la web.
-- El desglose de impuestos se abre con «Ver impuestos».
-- Ajustes: cada medidor ocupa una línea; el identificador, la última lectura y «Quitar» están al editarlo.
+- The dashboard is split into three pages: Hoy, Consumo and Aparatos. «Salir» is in Ajustes.
+- Consumo: a single period selector for spending and devices, and it opens on the month.
+- Aparatos: each clamp contains what is recognized on it, and what uses little is grouped together.
+- The home's usage appears below the prices, on the same hours, and has its own color across the web app.
+- The tax breakdown opens with «Ver impuestos».
+- Ajustes: each meter takes one line; the identifier, the last reading and «Quitar» appear when editing it.
 
-### Corregido
+### Fixed
 
-- Accesibilidad: las gráficas se leen con el teclado y un lector de pantalla, la franja de cada uso se distingue sin el color, las zonas de pulsación son mayores y cada página tiene su título.
+- Accessibility: charts can be read with the keyboard and a screen reader, the price band of each use can be told apart without color, tap targets are larger and each page has its own title.
 
 ## [0.2.0] - 2026-12-27
 
-### Añadido
+### Added
 
-- La web, los registros y `wattmarea --version` dicen qué versión está en marcha.
-- Asistente: «Otro…» en Telegram abre la lista completa de aparatos.
-- Asistente: el panel enseña qué parte del consumo tiene nombre y cuánto falta para dejar de estar en pruebas.
+- The web app, the logs and `wattmarea --version` say which version is running.
+- Assistant: «Otro…» in Telegram opens the full list of appliances.
+- Assistant: the panel shows how much of the usage has a name and what is left before it is out of testing.
 
-### Cambiado
+### Changed
 
-- Asistente: un horno con varias resistencias es un solo uso.
-- Asistente: responder «Otro» enseña qué no confundir.
-- Asistente: al cambiar el detector se revisan los 14 días guardados, sin perder respuestas.
-- Asistente: el panel muestra primero lo pendiente de responder.
+- Assistant: an oven with several heating elements is a single use.
+- Assistant: answering «Otro» teaches what not to confuse.
+- Assistant: when the detector changes, the 14 stored days are reviewed without losing answers.
+- Assistant: the panel shows what is waiting for an answer first.
 
 ## [0.1.0] - 2026-12-27
 
-Primera versión numerada. Reúne todo lo anterior.
+First numbered version. It gathers everything before it.
 
-### Añadido
+### Added
 
-- Precio PVPC por horas, con impuestos, explorador de otros días y avisos por Telegram y mail.
-- Envío del precio a Shelly como tarifa en vivo.
-- Consumo y coste de la casa y de cada pinza, histórico y consumo fantasma.
-- Factura simulada del PVPC y coste completo.
-- Asistente de aparatos, en pruebas.
+- Hourly PVPC price, with taxes, an explorer for other days, and notifications by Telegram and email.
+- Sending the price to Shelly as a live tariff.
+- Usage and cost of the home and of each clamp, history and standby power.
+- Simulated PVPC bill and full cost.
+- Appliance assistant, in testing.
 
-[Sin publicar]: https://github.com/OOTTEE/wattmarea/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/OOTTEE/wattmarea/compare/v0.4.1...HEAD
 [0.4.1]: https://github.com/OOTTEE/wattmarea/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/OOTTEE/wattmarea/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/OOTTEE/wattmarea/compare/v0.2.0...v0.3.0

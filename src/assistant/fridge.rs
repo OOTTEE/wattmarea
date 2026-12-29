@@ -1,7 +1,7 @@
-//! Estima el consumo de la nevera por su ritmo de madrugada, cuando casi nada lo tapa.
+//! Estimates the fridge's usage from its rhythm at night, when almost nothing hides it.
 //!
-//! Gasta demasiado poco para el detector general: lo que la distingue es que su motor arranca y para
-//! toda la noche con una potencia y unos tiempos parecidos.
+//! It uses too little for the general detector: what sets it apart is that its motor starts and stops
+//! all night long with similar power and timing.
 
 use std::collections::BTreeMap;
 
@@ -22,28 +22,28 @@ use crate::{
 
 pub const KIND: &str = "fridge";
 
-/// Horas que se miran, desde la medianoche.
+/// Hours looked at, from midnight.
 const NIGHT: TimeDelta = TimeDelta::hours(8);
-/// Margen para que el detector general cierre antes los usos de la noche.
+/// Margin so that the general detector closes the night's uses first.
 const SETTLE: TimeDelta = TimeDelta::minutes(30);
-/// Noches que se pueden recuperar: las lecturas rápidas se borran a los 14 días.
+/// Nights that can be recovered: fast readings are deleted after 14 days.
 const KEPT: u64 = 13;
-/// Lecturas a cada lado de un salto: 90 segundos. Descarta el pico de arranque del motor.
+/// Readings on each side of a step: 90 seconds. Discards the motor's starting spike.
 const SIDE: usize = 9;
-/// Con huecos mayores entre esas lecturas, el salto no es fiable.
+/// With larger gaps between those readings, the step isn't reliable.
 const MAX_SPREAD: TimeDelta = TimeDelta::minutes(4);
-/// Salto que puede ser el motor de una nevera.
+/// A step that could be a fridge's motor.
 const MIN_JUMP: f64 = 20.0;
 const MAX_JUMP: f64 = 200.0;
-/// Minutos en marcha y parado de un ciclo.
+/// Minutes running and stopped in a cycle.
 const ON: (f64, f64) = (5.0, 120.0);
 const OFF: (f64, f64) = (5.0, 90.0);
-/// Cuánto puede alejarse un ciclo de lo normal esa noche, en proporción.
+/// How far a cycle can be from that night's norm, in proportion.
 const SAME_WATTS: f64 = 1.6;
 const SAME_TIME: f64 = 2.0;
-/// Ciclos parecidos para darla por reconocida.
+/// Similar cycles needed to consider it recognized.
 const MIN_CYCLES: usize = 3;
-/// Un día sin dato usa la mediana de los últimos conocidos, si no son muy antiguos.
+/// A day without a value uses the median of the last known ones, if they aren't too old.
 const TYPICAL_DAYS: usize = 7;
 const RECENT: u64 = 14;
 
@@ -54,8 +54,8 @@ struct Cycle {
     watts: f64,
 }
 
-/// Saltos de potencia que se mantienen, grandes y pequeños. De varios seguidos en el mismo sentido
-/// queda el mayor.
+/// Power steps that hold, large and small. Of several in a row in the same direction,
+/// the largest is kept.
 fn steps(samples: &[Sample]) -> Vec<(DateTime<Utc>, f64)> {
     let mut out: Vec<(DateTime<Utc>, f64)> = Vec::new();
     let mut last = None;
@@ -84,13 +84,13 @@ fn steps(samples: &[Sample]) -> Vec<(DateTime<Utc>, f64)> {
     out
 }
 
-/// Ciclos completos: arranque, parada y arranque siguiente, sin ningún otro salto en medio.
+/// Complete cycles: start, stop and next start, with no other step in the middle.
 fn cycles(samples: &[Sample], busy: &[(DateTime<Utc>, DateTime<Utc>)]) -> Vec<Cycle> {
     let level = |from: DateTime<Utc>, to: DateTime<Utc>| {
         let edge = TimeDelta::seconds(20);
         median(samples.iter().filter(|s| s.at >= from + edge && s.at <= to - edge).map(|s| s.watts))
     };
-    // Un hueco puede esconder una parada: ese ciclo no vale.
+    // A gap may hide a stop: that cycle isn't valid.
     let whole = |from, to| {
         let inside: Vec<_> = samples.iter().filter(|s| s.at >= from && s.at <= to).collect();
         inside.windows(2).all(|w| w[1].at - w[0].at <= MAX_SPREAD)
@@ -115,7 +115,7 @@ fn cycles(samples: &[Sample], busy: &[(DateTime<Utc>, DateTime<Utc>)]) -> Vec<Cy
         .collect()
 }
 
-/// Potencia media de la nevera en una noche, contando sus paradas. Nada si no se reconoce un ritmo.
+/// Average fridge power over a night, counting its stops. Nothing if no rhythm is recognized.
 fn mean_watts(samples: &[Sample], busy: &[(DateTime<Utc>, DateTime<Utc>)]) -> Option<f64> {
     let all = cycles(samples, busy);
     let typical = |of: fn(&Cycle) -> f64| median(all.iter().map(of));
@@ -127,7 +127,7 @@ fn mean_watts(samples: &[Sample], busy: &[(DateTime<Utc>, DateTime<Utc>)]) -> Op
             near(c.watts, watts, SAME_WATTS) && near(c.on, on, SAME_TIME) && near(c.off, off, SAME_TIME)
         })
         .collect();
-    // Si la mayoría no se parece, no es un motor con termostato: son luces u otros aparatos sueltos.
+    // If most of them aren't alike, it isn't a motor with a thermostat: it is lights or other appliances.
     if same.len() < MIN_CYCLES || same.len() * 2 <= all.len() {
         return None;
     }
@@ -135,14 +135,14 @@ fn mean_watts(samples: &[Sample], busy: &[(DateTime<Utc>, DateTime<Utc>)]) -> Op
     Some(energy / same.iter().map(|c| c.on + c.off).sum::<f64>())
 }
 
-/// Mira las madrugadas terminadas que faltan, en las cuentas con el asistente activado.
+/// Looks at the finished nights still missing, in accounts with the assistant turned on.
 pub async fn estimate(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
     let users: Vec<(Uuid, String)> =
         sqlx::query_as("SELECT id, zone FROM users WHERE assistant_enabled").fetch_all(&s.db).await?;
     for (user, zone) in users {
         let Some(zone) = Zone::find(&zone) else { continue };
         if let Err(e) = estimate_user(&s.db, user, zone, now).await {
-            tracing::error!(%user, error = format!("{e:#}"), "no se ha podido estimar la nevera");
+            tracing::error!(%user, error = format!("{e:#}"), "could not estimate the fridge");
         }
     }
     Ok(())
@@ -190,7 +190,7 @@ async fn estimate_user(db: &PgPool, user: Uuid, zone: &Zone, now: DateTime<Utc>)
     Ok(())
 }
 
-/// Potencia de un día: la de su noche o, si no se reconoció, la habitual de los días anteriores.
+/// A day's power: that of its night or, if it wasn't recognized, the usual one of the previous days.
 fn watts_on(nights: &BTreeMap<NaiveDate, f64>, day: NaiveDate) -> Option<f64> {
     nights.get(&day).copied().or_else(|| {
         let recent = nights.range(day - Days::new(RECENT)..day).rev().take(TYPICAL_DAYS);
@@ -198,8 +198,8 @@ fn watts_on(nights: &BTreeMap<NaiveDate, f64>, day: NaiveDate) -> Option<f64> {
     })
 }
 
-/// Consumo estimado en cada una de las horas `measured`, que son las que tienen consumo de la casa.
-/// Una pinza que ya mide la nevera la sustituye.
+/// Estimated usage in each of the `measured` hours, which are the ones with home usage.
+/// A clamp that already measures the fridge replaces it.
 pub async fn hours(
     db: &PgPool,
     user: Uuid,
@@ -226,7 +226,7 @@ pub async fn hours(
     if nights.is_empty() {
         return Ok(Hours::new());
     }
-    // Los medidores antiguos tienen fecha de alta infinita, que no cabe en DateTime.
+    // Old meters have an infinite start date, which doesn't fit in DateTime.
     let meters: Vec<(DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
         "SELECT greatest(created_at, $3), least(coalesce(retired_at, $4), $4) FROM devices
          WHERE user_id = $1 AND role = 'sub' AND $2 = ANY(appliances)
@@ -243,7 +243,7 @@ pub async fn hours(
         .filter(|h| !meters.iter().any(|m| known::hour(m.0) <= *h && *h < m.1))
         .filter_map(|h| {
             let watts = watts_on(&nights, zone.today(h))?;
-            // La hora en curso solo cuenta hasta ahora.
+            // The current hour only counts until now.
             let part = (now - h).as_seconds_f64() / 3600.0;
             Some((h, watts * part.clamp(0.0, 1.0)))
         })
@@ -255,7 +255,7 @@ mod tests {
     use super::super::detect::tests::t;
     use super::*;
 
-    /// Una lectura cada 10 s; cada (minutos, vatios) va detrás del anterior.
+    /// One reading every 10 s; each (minutes, watts) follows the previous one.
     fn signal(levels: &[(i64, f64)]) -> Vec<Sample> {
         let mut out = Vec::new();
         for (minutes, watts) in levels {
@@ -265,7 +265,7 @@ mod tests {
         }
         out
     }
-    /// `n` ciclos de 30 minutos en marcha y 15 parado, con 60 W sobre 100 W.
+    /// `n` cycles of 30 minutes running and 15 stopped, with 60 W on top of 100 W.
     fn fridge(n: usize) -> Vec<(i64, f64)> {
         [vec![(15, 100.0)], [(30, 160.0), (15, 100.0)].repeat(n)].concat()
     }
@@ -281,7 +281,7 @@ mod tests {
 
     #[test]
     fn loose_loads_are_not_a_fridge() {
-        // Luces y otros aparatos: ni la potencia ni los tiempos se repiten.
+        // Lights and other appliances: neither the power nor the timing repeats.
         let lights = [
             (20, 100.0),
             (8, 130.0),
@@ -296,7 +296,7 @@ mod tests {
             (30, 100.0),
         ];
         assert_eq!(mean_watts(&signal(&lights), &[]), None);
-        // Más potencia de la que gasta una nevera.
+        // More power than a fridge uses.
         let heater = [vec![(10, 100.0)], [(20, 600.0), (10, 100.0)].repeat(8)].concat();
         assert_eq!(mean_watts(&signal(&heater), &[]), None);
     }

@@ -1,4 +1,4 @@
-//! PVPC publicado por Red Eléctrica. Ninguna de las dos fuentes necesita token.
+//! PVPC published by Red Eléctrica. Neither source needs a token.
 
 use std::str::FromStr;
 
@@ -29,36 +29,35 @@ struct EsiosRow {
     dia: String,
     pcb: String,
     cym: String,
-    /// Peajes y cargos, ya incluidos en el precio.
+    /// Tolls and charges, already included in the price.
     teupcb: Option<String>,
     teucym: Option<String>,
 }
 
 fn spanish_decimal(s: &str) -> anyhow::Result<Decimal> {
-    Decimal::from_str(&s.replace('.', "").replace(',', "."))
-        .with_context(|| format!("precio no válido: {s:?}"))
+    Decimal::from_str(&s.replace('.', "").replace(',', ".")).with_context(|| format!("invalid price: {s:?}"))
 }
 
 pub fn parse_esios(date: NaiveDate, body: &Value) -> anyhow::Result<Option<Vec<PricePoint>>> {
     let Some(rows) = body.get("PVPC") else {
-        // Sin publicar: HTTP 200 con {"message": "No values for specified archive"}.
+        // Not published: HTTP 200 with {"message": "No values for specified archive"}.
         if body.get("message").is_some() {
             return Ok(None);
         }
-        bail!("respuesta de ESIOS desconocida");
+        bail!("unknown ESIOS response");
     };
     let rows: Vec<EsiosRow> = serde_json::from_value(rows.clone())?;
     let expected = date.format("%d/%m/%Y").to_string();
     if rows.iter().any(|r| r.dia != expected) {
-        bail!("ESIOS devolvió otro día");
+        bail!("ESIOS returned another day");
     }
-    // Se usa el orden y no "Hora": los días de cambio de hora tienen 23 o 25 filas.
+    // The order is used instead of "Hora": days with a clock change have 23 or 25 rows.
     let column = |f: fn(&EsiosRow) -> &str| {
         rows.iter().map(|r| spanish_decimal(f(r))).collect::<anyhow::Result<Vec<_>>>()
     };
     let mut out = slots(date, "ES-PCB", "esios", &column(|r| &r.pcb)?)?;
     out.extend(slots(date, "ES-CYM", "esios", &column(|r| &r.cym)?)?);
-    // Los tramos van en el orden de las filas, primero una zona y luego la otra.
+    // Slots follow the order of the rows, first one zone and then the other.
     let tolls = rows.iter().map(|r| &r.teupcb).chain(rows.iter().map(|r| &r.teucym));
     for (p, toll) in out.iter_mut().zip(tolls) {
         p.toll_mwh = toll.as_deref().map(spanish_decimal).transpose()?;
@@ -79,7 +78,7 @@ impl PriceProvider for Esios {
     }
 }
 
-/// Reserva: solo publica el PVPC peninsular.
+/// Fallback: it only publishes the mainland PVPC.
 pub struct ApiDatos {
     http: reqwest::Client,
     base: String,
@@ -97,15 +96,15 @@ pub fn parse_apidatos(date: NaiveDate, body: &Value) -> anyhow::Result<Option<Ve
     if body.get("errors").is_some() {
         return Ok(None);
     }
-    let included = body["included"].as_array().context("falta included")?;
+    let included = body["included"].as_array().context("included is missing")?;
     let Some(series) = included.iter().find(|s| s["id"] == PVPC_ID) else {
         return Ok(None);
     };
     let values = series["attributes"]["values"]
         .as_array()
-        .context("faltan valores")?
+        .context("values are missing")?
         .iter()
-        .map(|v| Decimal::from_str(&v["value"].to_string()).context("valor no numérico"))
+        .map(|v| Decimal::from_str(&v["value"].to_string()).context("non-numeric value"))
         .collect::<anyhow::Result<Vec<_>>>()?;
     Ok(Some(slots(date, "ES-PCB", "apidatos", &values)?))
 }
@@ -121,7 +120,7 @@ impl PriceProvider for ApiDatos {
             "{}/es/datos/mercados/precios-mercados-tiempo-real?start_date={date}T00:00&end_date={date}T23:59&time_trunc=hour",
             self.base
         );
-        // Sin publicar responde con error HTTP y un JSON con "errors".
+        // When not published it answers with an HTTP error and a JSON with "errors".
         let body = self.http.get(url).header("Accept", "application/json").send().await?.json().await?;
         parse_apidatos(date, &body)
     }

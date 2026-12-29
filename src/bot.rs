@@ -1,4 +1,4 @@
-//! Respuestas del bot de Telegram. Solo atiende a chats vinculados a una cuenta.
+//! Telegram bot replies. It only serves chats linked to an account.
 
 use std::time::Duration;
 
@@ -29,7 +29,7 @@ const NOT_LINKED: &str =
 const NOT_ASKED: &str =
     "El asistente solo habla con la persona elegida en Wattmarea, en Ajustes, Asistente de aparatos.";
 
-/// Espera mensajes y los atiende. Un fallo de base de datos se devuelve para repetirlos.
+/// Waits for messages and handles them. A database failure is returned so that they are retried.
 pub async fn poll(s: &AppState, offset: &mut i64) -> anyhow::Result<()> {
     let Some(tg) = &s.notifiers.telegram else { return Ok(()) };
     for u in tg.updates(*offset).await? {
@@ -45,7 +45,7 @@ pub async fn poll(s: &AppState, offset: &mut i64) -> anyhow::Result<()> {
                 tg.send(chat, &answer(s, chat, text, Utc::now()).await?).await
             };
             if let Err(e) = sent {
-                tracing::warn!(error = format!("{e:#}"), "no se pudo responder en Telegram");
+                tracing::warn!(error = format!("{e:#}"), "could not reply on Telegram");
             }
         }
         if let Some(p) = &u.press
@@ -53,7 +53,7 @@ pub async fn poll(s: &AppState, offset: &mut i64) -> anyhow::Result<()> {
         {
             let reply = assistant::press(s, &p.chat, &p.data, Utc::now()).await?;
             if let Err(e) = tg.answer_press(p, reply.as_ref()).await {
-                tracing::warn!(error = format!("{e:#}"), "no se pudo responder a un botón de Telegram");
+                tracing::warn!(error = format!("{e:#}"), "could not answer a Telegram button");
             }
         }
         *offset = u.id + 1;
@@ -61,7 +61,7 @@ pub async fn poll(s: &AppState, offset: &mut i64) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// En algunos clientes llega como /ahora@nombre_del_bot.
+/// Some clients send it as /ahora@bot_name.
 fn command(word: &str) -> String {
     word.to_lowercase().trim_start_matches('/').split('@').next().unwrap_or_default().to_owned()
 }
@@ -132,7 +132,7 @@ pub async fn answer(s: &AppState, chat: &str, text: &str, now: DateTime<Utc>) ->
                     "Conecta en Ajustes un medidor de toda la casa para ver tu gasto.",
                 ));
             }
-            let month = today.with_day(1).expect("el día 1 existe");
+            let month = today.with_day(1).expect("day 1 exists");
             let yesterday = today - Days::new(1);
             let days = energy::days(&s.db, user.id, zone, month.min(yesterday), today + Days::new(1)).await?;
             let of = |d| days.get(&d).cloned().unwrap_or_default();
@@ -153,7 +153,7 @@ fn help() -> String {
     format!("Puedes preguntarme:\n{}\n\nPara dejar de recibir avisos: /baja", list.join("\n"))
 }
 
-/// Cuenta, destinatario y si puede consultar el gasto.
+/// Account, recipient and whether they may query the spending.
 async fn user_of(s: &AppState, chat: &str) -> anyhow::Result<Option<(User, Uuid, bool)>> {
     let row: Option<(Uuid, bool, Uuid)> = sqlx::query_as(
         "SELECT id, receives_spending, user_id FROM notification_channels
@@ -173,12 +173,12 @@ async fn user_of(s: &AppState, chat: &str) -> anyhow::Result<Option<(User, Uuid,
 
 enum Link {
     Done,
-    /// El chat ya es de esa cuenta: no se gasta la invitación.
+    /// The chat already belongs to that account: the invitation isn't used up.
     Already,
     Invalid,
 }
 
-/// Acepta una invitación (un solo uso) y guarda el chat.
+/// Accepts an invitation (single use) and stores the chat.
 async fn link(s: &AppState, code: &str, chat: &str) -> anyhow::Result<Link> {
     let mut tx = s.db.begin().await?;
     let invited: Option<(Uuid, Uuid)> = sqlx::query_as(
@@ -197,9 +197,9 @@ async fn link(s: &AppState, code: &str, chat: &str) -> anyhow::Result<Link> {
     .fetch_optional(&mut *tx)
     .await?;
     if owner == Some(user) {
-        return Ok(Link::Already); // Sin commit, la invitación se conserva.
+        return Ok(Link::Already); // Without a commit, the invitation is kept.
     }
-    // Un chat pertenece a una sola cuenta: si no, no se sabría de quién es el gasto.
+    // A chat belongs to a single account: otherwise it wouldn't be clear whose spending it is.
     sqlx::query("DELETE FROM notification_channels WHERE kind = 'telegram' AND address = $1")
         .bind(chat)
         .execute(&mut *tx)

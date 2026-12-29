@@ -11,16 +11,16 @@ export const bandName = (b: Band) => BANDS.find(([k]) => k === b)![1];
 export interface Bar {
   key: string;
   label: string;
-  /** Etiqueta para pantallas estrechas. */
+  /** Label for narrow screens. */
   narrow?: string;
   value: number;
-  /** Segunda línea del detalle y columna extra de la tabla. */
+  /** Second line of the detail and extra column of the table. */
   extra?: string;
   current?: boolean;
   band?: Band;
-  /** Otra medida del mismo momento, con su propia escala. Falta si no hay datos. */
+  /** Another measure of the same moment, with its own scale. Missing if there is no data. */
   also?: number;
-  /** Raya vertical antes de la barra. */
+  /** Vertical line before the bar. */
   divider?: boolean;
 }
 
@@ -28,11 +28,11 @@ const H = 220;
 const TOP = 22;
 const BOTTOM = 24;
 const LEFT = 44;
-/** Alto de la gráfica de debajo y de su título. */
+/** Height of the chart below and of its title. */
 const ALSO = 56;
 const ALSO_TITLE = 26;
 
-/** Paso "redondo" para unas cuatro líneas de referencia. */
+/** "Round" step for about four reference lines. */
 function step(range: number) {
   const raw = range / 4;
   const pow = 10 ** Math.floor(Math.log10(raw));
@@ -40,8 +40,8 @@ function step(range: number) {
 }
 
 /**
- * Escala que incluye el cero. `unit` es el máximo si todos los valores son cero.
- * Con `atLeast` el eje llega siempre hasta ahí, para poder comparar unos días con otros.
+ * Scale that includes zero. `unit` is the maximum if every value is zero.
+ * With `atLeast` the axis always reaches that far, to be able to compare days with each other.
  */
 export function ticksFor(values: number[], unit = 1, atLeast = 0) {
   const max = Math.max(atLeast, ...values);
@@ -53,8 +53,8 @@ export function ticksFor(values: number[], unit = 1, atLeast = 0) {
 }
 
 /**
- * Una gráfica se recorre con las flechas, como un control deslizante: así un lector de pantalla dice cada valor.
- * Con `img` ni recibiría las flechas ni leería lo que cambia.
+ * A chart is navigated with the arrow keys, like a slider: that way a screen reader says each value.
+ * With `img` it would neither receive the arrow keys nor read what changes.
  */
 export const slider = (title: string, active: number | undefined, count: number, text?: string, more?: string) =>
   ({
@@ -72,21 +72,21 @@ export function BarChart(props: {
   format: (n: number) => string;
   unit: string;
   extraName?: string;
-  /** Una etiqueta cada tantas barras, o `given` para poner las que no estén vacías. */
+  /** One label every so many bars, or `given` to show the ones that aren't empty. */
   labelEvery?: number | "given";
-  /** Muestra el título encima. */
+  /** Shows the title above. */
   caption?: boolean;
-  /** Alto mínimo del eje vertical. */
+  /** Minimum height of the vertical axis. */
   atLeast?: number;
-  /** Línea de puntos a esta altura. */
+  /** Dotted line at this height. */
   reference?: number;
-  /** Otra gráfica pequeña debajo, con las mismas horas y su propia escala, con los valores de `also`. */
+  /** Another small chart below, with the same hours and its own scale, with the values of `also`. */
   also?: { name: string; unit: string; format: (n: number) => string; atLeast?: number };
-  /** Nombre de la marca de la barra actual. */
+  /** Name of the current bar's mark. */
   here?: string;
-  /** Con `false`, la leyenda no lleva el intervalo de valores. */
+  /** With `false`, the legend doesn't show the range of values. */
   legendRange?: boolean;
-  /** Abre el día de una barra: clic, Intro o segundo toque. */
+  /** Opens a bar's day: click, Enter or second tap. */
   onPick?: (i: number) => void;
 }) {
   const { bars, format, unit } = props;
@@ -115,12 +115,12 @@ export function BarChart(props: {
     const l = x(i);
     return `M${l},${y0}V${y1 + s * r}Q${l},${y1} ${l + r},${y1}H${l + bw - r}Q${l + bw},${y1} ${l + bw},${y1 + s * r}V${y0}Z`;
   };
-  /** Barra bajo el puntero. */
+  /** Bar under the pointer. */
   const at = (e: React.MouseEvent<HTMLElement>) => {
     const i = Math.floor((e.clientX - e.currentTarget.getBoundingClientRect().left - LEFT) / band);
     return i >= 0 && i < bars.length ? i : undefined;
   };
-  // Con el dedo, el primer toque enseña el detalle y el segundo abre.
+  // With a finger, the first tap shows the detail and the second one opens it.
   const tap = useRef({ touch: false, again: false });
   const most = props.also ? Math.max(0, ...bars.map((b) => b.also ?? 0)) : 0;
   const total = H + (most > 0 ? ALSO_TITLE + ALSO : 0);

@@ -1,14 +1,14 @@
 import { useState } from "react";
 
 const KEY = "wattmarea-taxes";
-/** `no` y `yes` son los valores de cuando era un interruptor. */
+/** `no` and `yes` are the values from when it was a switch. */
 export type Mode = "no" | "yes" | "full";
 const saved = (): Mode => {
   const v = localStorage.getItem(KEY);
   return v === "no" || v === "full" ? v : "yes";
 };
 
-/** Qué incluyen los importes. Se recuerda en este navegador y vale para todas las páginas. */
+/** What the amounts include. It is remembered in this browser and applies to every page. */
 export function useAmounts() {
   const [mode, setMode] = useState(saved);
   const select = (

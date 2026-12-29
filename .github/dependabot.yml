@@ -1,4 +1,4 @@
-# Un pull request a la semana por grupo, para no llenar el repositorio de ellos.
+# One pull request a week per group, so as not to flood the repository.
 version: 2
 updates:
   - package-ecosystem: cargo
@@ -20,5 +20,5 @@ updates:
     schedule:
       interval: weekly
     groups:
-      acciones:
+      actions:
         patterns: ["*"]

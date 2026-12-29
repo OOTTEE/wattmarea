@@ -12,7 +12,7 @@ services:
       interval: 3s
       retries: 20
 
-  # Buzón de desarrollo: http://localhost:8025
+  # Development mailbox: http://localhost:8025
   mail:
     image: docker.io/axllent/mailpit:latest
     ports: ["127.0.0.1:1025:1025", "127.0.0.1:8025:8025"]

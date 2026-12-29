@@ -1,4 +1,4 @@
-//! Consumo de los aparatos ya reconocidos, para sumarlo junto a los medidos.
+//! Usage of the appliances already recognized, to add it next to the measured ones.
 
 use std::collections::BTreeMap;
 
@@ -8,18 +8,18 @@ use uuid::Uuid;
 
 use super::{Span, classify};
 
-/// Vatios-hora de cada hora.
+/// Watt-hours of each hour.
 pub type Hours = BTreeMap<DateTime<Utc>, f64>;
 
-/// Un aparato en un sitio, con todos sus usos del periodo.
+/// An appliance in one place, with all its uses in the period.
 #[derive(Debug)]
 pub struct Known {
     pub kind: String,
-    /// Pinza que lo mide junto a otros: identificador y nombre. Sin ella, está en el resto de la casa.
+    /// Clamp that measures it along with others: identifier and name. Without it, it is in the rest of the home.
     pub meter: Option<(String, String)>,
-    /// Cero en la nevera, que está siempre en marcha.
+    /// Zero for the fridge, which is always running.
     pub uses: usize,
-    /// Ordenados y sin solaparse.
+    /// Sorted and without overlaps.
     pub spans: Vec<Span>,
 }
 
@@ -45,10 +45,10 @@ pub fn wh(s: &Span) -> f64 {
 }
 
 pub fn hour(t: DateTime<Utc>) -> DateTime<Utc> {
-    t.duration_trunc(TimeDelta::hours(1)).expect("hora en rango")
+    t.duration_trunc(TimeDelta::hours(1)).expect("hour in range")
 }
 
-/// Parte los tramos en las horas en punto, donde cambia el precio.
+/// Splits the stretches on the hour, where the price changes.
 pub fn split_hours(spans: &[Span]) -> Vec<Span> {
     let mut out = Vec::new();
     for s in spans {
@@ -62,7 +62,7 @@ pub fn split_hours(spans: &[Span]) -> Vec<Span> {
     out
 }
 
-/// Suma los tramos que coinciden, como dos fuegos de la misma vitro, y recorta al periodo.
+/// Adds up overlapping stretches, like two rings of the same hob, and trims to the period.
 fn flatten(spans: &[Span], from: DateTime<Utc>, to: DateTime<Utc>) -> Vec<Span> {
     let mut cuts: Vec<_> = spans.iter().flat_map(|s| [s.from, s.to]).map(|t| t.clamp(from, to)).collect();
     cuts.sort_unstable();
@@ -83,7 +83,7 @@ struct Row {
     heats: Json<Vec<Span>>,
 }
 
-/// Lo que ha confirmado una persona y lo que se reconoce con seguridad. Lo dudoso no cuenta.
+/// What a person has confirmed and what is recognized with confidence. Doubtful uses don't count.
 pub async fn known(
     db: &PgPool,
     user: Uuid,
@@ -108,7 +108,7 @@ pub async fn known(
     .await?;
     let mut by: BTreeMap<(Option<String>, String), Known> = BTreeMap::new();
     for r in rows {
-        // Un ciclo largo puede tocar el periodo solo con una pausa.
+        // A long cycle may touch the period only with a pause.
         if !r.heats.iter().any(|h| h.from < to && h.to > from) {
             continue;
         }
@@ -125,7 +125,7 @@ pub async fn known(
     Ok(by.into_values().map(|k| Known { spans: flatten(&k.spans, from, to), ..k }).collect())
 }
 
-/// Recorta lo estimado para que en ninguna hora supere lo disponible, que sí está medido.
+/// Trims the estimate so that in no hour it exceeds what is available, which is measured.
 pub fn cap(parts: &mut [&mut Hours], available: &Hours) {
     let mut sums = Hours::new();
     for (h, wh) in parts.iter().flat_map(|p| p.iter()) {

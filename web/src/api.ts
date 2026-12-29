@@ -30,7 +30,7 @@ export const message = (e: unknown) => (e instanceof Error ? e.message : String(
 
 export interface Me {
   email: string;
-  /** Versión del servidor. */
+  /** Server version. */
   version: string;
   zone: string;
   electricity_tax_pct: number;
@@ -40,9 +40,9 @@ export interface Me {
 export interface Price {
   starts_at: string;
   duration_secs: number;
-  /** Con impuestos. */
+  /** With taxes. */
   price_kwh: number;
-  /** Sin impuestos, como lo publica Red Eléctrica. */
+  /** Before taxes, as published by Red Eléctrica. */
   base_kwh: number;
 }
 export type Band = "low" | "mid" | "high";
@@ -56,16 +56,16 @@ export interface Prices {
 }
 export type Zoom = "day" | "week" | "month";
 type Both = { price_kwh: number; base_kwh: number };
-/** Precios de un día, una semana o un mes. En el mes, `prices` viene vacío. */
+/** Prices for a day, a week or a month. For the month, `prices` comes empty. */
 export interface PriceHistory {
   view: Zoom;
   from: string;
   to: string;
   first: string;
   timezone: string;
-  /** Días que no se han podido descargar. */
+  /** Days that could not be downloaded. */
   missing: number;
-  /** `kwh`: lo que ha gastado la casa, en el día (solo en el mes) o en esa hora. */
+  /** `kwh`: what the home used, on that day (month only) or in that hour. */
   days: {
     date: string;
     mean: Both;
@@ -80,7 +80,7 @@ export interface Total {
   kwh: number;
   cost: number;
   cost_base: number;
-  /** Potencia, bono social y contador, con impuestos. No está en `cost`. Cero en horas y dispositivos. */
+  /** Contracted power, social discount and meter, with taxes. Not in `cost`. Zero for hours and devices. */
   fixed: number;
   estimated: boolean;
   kwh_without_price: number;
@@ -90,7 +90,7 @@ export interface Energy {
   power: { at: string; watts: number } | null;
   today: Total;
   month: Total;
-  /** Están los datos del contrato: se conoce la parte fija. */
+  /** The contract data is there: the fixed part is known. */
   contract: boolean;
 }
 export interface BillLine {
@@ -108,7 +108,7 @@ interface BillTax {
 export interface BillTotals {
   days: number;
   kwh: number;
-  /** Parte de `kwh` que no se ha medido. */
+  /** Part of `kwh` that wasn't measured. */
   estimated_kwh: number;
   kwh_without_price: number;
   kwh_without_toll: number;
@@ -123,7 +123,7 @@ export interface BillTotals {
   vat: BillTax;
   total: number;
 }
-/** Precios regulados, sin impuestos. */
+/** Regulated prices, before taxes. */
 interface BillPrices<T> {
   peak_kw_year: T;
   valley_kw_year: T;
@@ -133,13 +133,13 @@ interface BillPrices<T> {
 }
 export interface BillPage {
   today: string;
-  /** Primer día con consumo. */
+  /** First day with usage. */
   first: string | null;
-  /** Sin valor en un precio: se usa el de referencia. */
+  /** A price with no value uses the reference one. */
   terms: (BillPrices<number | null> & { valid_from: string; power_peak_kw: number; power_valley_kw: number }) | null;
   last_cut: string | null;
   reference: BillPrices<number>;
-  /** Faltan los precios regulados del año. */
+  /** The year's regulated prices are missing. */
   outdated: boolean;
   bill: {
     from: string;
@@ -148,7 +148,7 @@ export interface BillPage {
     now: BillTotals;
     forecast: BillTotals | null;
     missing_hours: number;
-    /** Las horas sin lecturas se han estimado. */
+    /** The hours without readings were estimated. */
     filled: boolean;
   } | null;
 }
@@ -157,7 +157,7 @@ interface HistoryBase {
   view: View;
   date: string;
   today: string;
-  /** Primer día con consumo. */
+  /** First day with usage. */
   first: string | null;
   timezone: string;
   total: Total;
@@ -173,15 +173,15 @@ export interface DeviceUsage {
   name: string;
   appliances: Appliance[];
   active: boolean;
-  /** Solo si empezó a medirse con el periodo ya empezado. */
+  /** Only if it started measuring once the period had begun. */
   since: string | null;
-  /** Veces que se ha usado. Solo en los reconocidos por el asistente: su consumo es una estimación. Cero: siempre en marcha. */
+  /** Times it was used. Only for those recognized by the assistant: their usage is an estimate. Zero: always running. */
   uses: number | null;
-  /** Aparatos reconocidos dentro de esta pinza. Ya están en su total. */
+  /** Appliances recognized inside this clamp. They are already in its total. */
   parts: { kind: Appliance; uses: number; total: Total }[];
   power: { at: string; watts: number } | null;
   total: Total;
-  /** Consumo de cada barra. Faltan las que no tienen. */
+  /** Usage of each bar. Those without any are missing. */
   series: Record<string, Total>;
 }
 export type DevicesUsage = HistoryBase & { devices: DeviceUsage[]; rest: Total; slots: string[] };
@@ -198,10 +198,10 @@ export type Range = keyof typeof RANGES;
 export interface UsageSegment {
   from: string;
   to: string;
-  /** Menor que la duración si la marca agrupa varias horas. */
+  /** Less than the duration if the mark groups several hours. */
   on_secs: number;
   kwh: number;
-  /** Falta si no hay precio. */
+  /** Missing if there is no price. */
   cost: number | null;
   cost_base: number | null;
   band: Band | null;
@@ -212,32 +212,32 @@ export interface UsageTimeline {
   to: string;
   first: string | null;
   timezone: string;
-  /** Horas que agrupa cada marca. Sin valor, los tramos son exactos. */
+  /** Hours grouped by each mark. With no value, the stretches are exact. */
   step_hours: number | null;
   min_watts: number;
   ticks: string[];
   devices: {
     id: string;
     name: string;
-    /** Reconocido por el asistente, no medido por una pinza propia. */
+    /** Recognized by the assistant, not measured by its own clamp. */
     detected: boolean;
     on_secs: number;
     kwh: number;
     cost: number;
     cost_base: number;
-    /** Periodos con lecturas. */
+    /** Periods with readings. */
     measured: [string, string][];
     segments: UsageSegment[];
   }[];
 }
 export interface Standby {
-  /** Días terminados con lecturas suficientes. */
+  /** Finished days with enough readings. */
   days: { date: string; watts: number }[];
   watts: number | null;
   days_used: number;
   days_needed: number;
   rise: { before: number; now: number } | null;
-  /** Vierte a la red: no se puede calcular. */
+  /** Exports to the grid: it can't be calculated. */
   exports: boolean;
   kwh_year: number | null;
   year: { cost: number; cost_base: number } | null;
@@ -266,73 +266,73 @@ export interface Shelly {
   last_tariff_slot: string | null;
   last_tariff_price: number | null;
   last_tariff_error: string | null;
-  /** Servidor de la clave guardada, si la hay. */
+  /** Server of the stored key, if any. */
   server: string | null;
   meters: Meter[];
 }
 export interface Meter {
   id: string;
   name: string;
-  /** No suma al total: mide una línea que otra pinza ya cuenta. */
+  /** Doesn't add to the total: it measures a line another clamp already counts. */
   excluded: boolean;
   appliances: Appliance[];
   device_id: string;
   channel: number;
-  /** Negativa si la pinza está al revés o se vierte a la red. */
+  /** Negative if the clamp is reversed or power is exported to the grid. */
   power_w: number | null;
   last_poll_at: string | null;
   last_poll_error: string | null;
 }
 export interface Activation {
   id: string;
-  /** Pinza en la que se ha visto, si no es la general. */
+  /** Clamp where it was seen, if it isn't the main one. */
   meter: string | null;
   started_at: string;
   ended_at: string;
   running: boolean;
   cut: boolean;
   wh: number;
-  /** `motor`: lo que siguió en marcha después de calentar. */
+  /** `motor`: what kept running after heating. */
   heats: { from: string; to: string; watts: number; motor?: boolean }[];
-  /** De más a menos probable. Suman 1 con «unknown». */
+  /** From most to least likely. They add up to 1 with "unknown". */
   guesses: [Appliance | "unknown", number][];
-  /** Lo que ha dicho una persona. */
+  /** What a person said. */
   label: Appliance | null;
 }
 export interface Activations {
   enabled: boolean;
   known: Appliance[];
   timezone: string;
-  /** Desde aquí se asigna solo. */
+  /** From here on it is assigned automatically. */
   sure: number;
   likely: number;
   activations: Activation[];
-  /** Aciertos en lo que ya tiene respuesta. */
+  /** Accuracy on what already has an answer. */
   hits: { kind: Appliance; right: number; total: number }[];
-  /** Lo que falta para dejar de estar en pruebas. */
+  /** What is left before it stops being in testing. */
   progress: {
     answered: number;
     answered_needed: number;
-    /** De los respondidos, los que se habrían asignado solos. */
+    /** Of the answered ones, those that would have been assigned automatically. */
     sure: number;
     sure_right: number;
     sure_needed: number;
     ready: boolean;
   };
-  /** Consumo con nombre desde que hay lecturas rápidas. */
+  /** Usage with a name since there are fast readings. */
   identified: { from: string; kwh: number; total_kwh: number } | null;
 }
 export interface AssistantStatus {
   enabled: boolean;
-  /** Ya no está en pruebas. */
+  /** No longer in testing. */
   ready: boolean;
-  /** Aparatos que hay en casa. Vacío: todos los conocidos. */
+  /** Appliances in the home. Empty: all the known ones. */
   appliances: Appliance[];
   known: Appliance[];
-  /** A quién se pregunta por Telegram. */
+  /** Who is asked on Telegram. */
   channel: string | null;
   people: { id: string; name: string }[];
-  /** Últimas 24 horas. */
+  /** Last 24 hours. */
   readings: {
     count: number;
     first: string | null;
@@ -373,7 +373,7 @@ export const fmt = {
   watts: (n: number) => `${nf(0).format(n)} W`,
   hour: (iso: string, tz: string) =>
     new Date(iso).toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit", timeZone: tz }),
-  /** Fecha AAAA-MM-DD, sin desplazarla por la zona del navegador. */
+  /** YYYY-MM-DD date, without shifting it by the browser's zone. */
   day: (date: string) =>
     new Date(`${date}T12:00:00Z`).toLocaleDateString("es-ES", {
       day: "numeric",
