@@ -48,3 +48,29 @@ jobs:
           key: cargo-${{ runner.os }}-${{ env.RUST }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: cargo-${{ runner.os }}-${{ env.RUST }}-
       - run: ./check.sh
+
+  # Aparte de check.sh: el resultado depende de los avisos publicados hoy, no solo del código.
+  dependencies:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      CARGO_AUDIT: 0.23.0
+      CARGO_AUDIT_SHA256: 4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: cargo audit
+        run: |
+          name=cargo-audit-x86_64-unknown-linux-musl-v$CARGO_AUDIT
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/audit.tgz" \
+            "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v$CARGO_AUDIT/$name.tgz"
+          echo "$CARGO_AUDIT_SHA256  $RUNNER_TEMP/audit.tgz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/audit.tgz" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/$name/cargo-audit" audit
+      - name: npm audit
+        if: ${{ !cancelled() }}
+        run: npm --prefix web audit
