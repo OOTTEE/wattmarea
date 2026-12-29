@@ -37,6 +37,19 @@ pub struct Tariff {
     pub valley_kwh: Option<Decimal>,
 }
 
+impl Tariff {
+    pub fn pvpc() -> Self {
+        Self {
+            starts_at: DateTime::UNIX_EPOCH,
+            kind: Kind::Pvpc,
+            price_kwh: None,
+            peak_kwh: None,
+            flat_kwh: None,
+            valley_kwh: None,
+        }
+    }
+}
+
 /// From newest to oldest. Empty if it has always been the PVPC.
 pub async fn list(db: &PgPool, user: Uuid) -> sqlx::Result<Vec<Tariff>> {
     sqlx::query_as(

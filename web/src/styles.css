@@ -794,6 +794,25 @@ td {
   font-weight: 600;
   border-bottom: 0;
 }
+.compared {
+  display: grid;
+  gap: 10px;
+}
+.compare th,
+.compare td {
+  vertical-align: baseline;
+}
+.compare tbody th {
+  font-weight: 600;
+}
+.compare small {
+  display: block;
+  font-weight: 400;
+  color: var(--muted);
+}
+.compare td {
+  white-space: nowrap;
+}
 .split {
   display: grid;
   gap: 6px;

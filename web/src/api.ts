@@ -12,6 +12,7 @@ export type {
   BillPage,
   BillTotals,
   Channels,
+  Comparison,
   CurrentTariff,
   DeviceUsage,
   DevicesUsage,

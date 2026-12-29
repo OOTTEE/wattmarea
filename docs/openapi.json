@@ -400,6 +400,7 @@
         "type": "object"
       },
       "BillLine": {
+        "description": "One line of the breakdown: quantity × price (× days).",
         "properties": {
           "amount": {
             "format": "double",
@@ -758,6 +759,56 @@
           "max",
           "recipients",
           "telegram_available"
+        ],
+        "type": "object"
+      },
+      "Comparison": {
+        "properties": {
+          "current": {
+            "$ref": "#/components/schemas/BillTotals",
+            "description": "What the account pays, with its changes. The same as in the simulated bill."
+          },
+          "filled": {
+            "description": "They were filled in with the average usage.",
+            "type": "boolean"
+          },
+          "from": {
+            "format": "date",
+            "type": "string"
+          },
+          "missing_hours": {
+            "description": "Past hours without readings.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "offer": {
+            "$ref": "#/components/schemas/BillTotals"
+          },
+          "pvpc": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BillTotals",
+                "description": "Empty if the account was already on the PVPC the whole period."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "to": {
+            "description": "Last day counted: today if the period hasn't ended.",
+            "format": "date",
+            "type": "string"
+          }
+        },
+        "required": [
+          "current",
+          "filled",
+          "from",
+          "missing_hours",
+          "offer",
+          "pvpc",
+          "to"
         ],
         "type": "object"
       },
@@ -1201,6 +1252,46 @@
           }
         ]
       },
+      "EnergyPrices": {
+        "description": "Prices in €/kWh before taxes. Only the ones its kind uses are needed.",
+        "properties": {
+          "flat_kwh": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/TariffKind"
+          },
+          "peak_kwh": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "price_kwh": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "valley_kwh": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
       "EnergyView": {
         "enum": [
           "day",
@@ -1561,48 +1652,23 @@
         "type": "object"
       },
       "NewTariff": {
-        "properties": {
-          "flat_kwh": {
-            "format": "double",
-            "type": [
-              "number",
-              "null"
-            ]
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/EnergyPrices"
           },
-          "kind": {
-            "$ref": "#/components/schemas/TariffKind"
-          },
-          "peak_kwh": {
-            "format": "double",
-            "type": [
-              "number",
-              "null"
-            ]
-          },
-          "price_kwh": {
-            "format": "double",
-            "type": [
-              "number",
-              "null"
-            ]
-          },
-          "valid_from": {
-            "format": "date",
-            "type": "string"
-          },
-          "valley_kwh": {
-            "format": "double",
-            "type": [
-              "number",
-              "null"
-            ]
+          {
+            "properties": {
+              "valid_from": {
+                "format": "date",
+                "type": "string"
+              }
+            },
+            "required": [
+              "valid_from"
+            ],
+            "type": "object"
           }
-        },
-        "required": [
-          "kind",
-          "valid_from"
-        ],
-        "type": "object"
+        ]
       },
       "NewTerms": {
         "properties": {
@@ -1668,6 +1734,41 @@
           "power_valley_kw"
         ],
         "type": "object"
+      },
+      "Offer": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/EnergyPrices"
+          },
+          {
+            "properties": {
+              "date": {
+                "description": "Any day of the period. Without it, today.",
+                "format": "date",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "peak_kw_year": {
+                "description": "Prices for power, in €/kW per year before taxes. Without them, the regulated ones.",
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "valley_kw_year": {
+                "format": "double",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          }
+        ]
       },
       "PasswordReset": {
         "properties": {
@@ -3477,6 +3578,97 @@
           }
         },
         "summary": "Stores the contracted power and its prices from a day on.",
+        "tags": [
+          "Bill"
+        ]
+      }
+    },
+    "/api/bill/compare": {
+      "post": {
+        "operationId": "compare_tariffs",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Offer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Comparison"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Payload Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "What the bill of a period would have been with an offer and with the PVPC. It stores nothing.",
         "tags": [
           "Bill"
         ]

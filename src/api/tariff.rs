@@ -68,12 +68,43 @@ pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Curren
 
 #[derive(Deserialize, ToSchema)]
 pub struct NewTariff {
-    kind: Kind,
     valid_from: NaiveDate,
+    #[serde(flatten)]
+    prices: EnergyPrices,
+}
+
+/// Prices in €/kWh before taxes. Only the ones its kind uses are needed.
+#[derive(Deserialize, ToSchema)]
+pub struct EnergyPrices {
+    kind: Kind,
     price_kwh: Option<Decimal>,
     peak_kwh: Option<Decimal>,
     flat_kwh: Option<Decimal>,
     valley_kwh: Option<Decimal>,
+}
+
+impl EnergyPrices {
+    /// Checks the prices and leaves out the ones its kind doesn't use.
+    pub fn tariff(&self, starts_at: DateTime<Utc>) -> AppResult<Tariff> {
+        // More than 2 € is a price written in cents.
+        let price = |v: Option<Decimal>| {
+            v.filter(|v| (Decimal::ZERO..=Decimal::TWO).contains(v))
+                .map(Some)
+                .ok_or_else(|| AppError::bad("Pon los precios en €/kWh, entre 0 y 2. Por ejemplo, 0,12."))
+        };
+        let mut t = Tariff { starts_at, ..Tariff::pvpc() };
+        t.kind = self.kind;
+        match self.kind {
+            Kind::Pvpc => {}
+            Kind::Fixed => t.price_kwh = price(self.price_kwh)?,
+            Kind::Periods => {
+                t.peak_kwh = price(self.peak_kwh)?;
+                t.flat_kwh = price(self.flat_kwh)?;
+                t.valley_kwh = price(self.valley_kwh)?;
+            }
+        }
+        Ok(t)
+    }
 }
 
 /// Changes the tariff from a day on.
@@ -93,29 +124,7 @@ pub async fn update(
     if r.valid_from < FIRST_DAY || r.valid_from > zone.today(Utc::now()) {
         return Err(AppError::bad("La fecha no puede ser futura ni anterior al 1 de junio de 2021."));
     }
-    // More than 2 € is a price written in cents.
-    let price = |v: Option<Decimal>| {
-        v.filter(|v| (Decimal::ZERO..=Decimal::TWO).contains(v))
-            .map(Some)
-            .ok_or_else(|| AppError::bad("Pon los precios en €/kWh, entre 0 y 2. Por ejemplo, 0,12."))
-    };
-    let mut t = Tariff {
-        starts_at: day_bounds(r.valid_from, zone.tz).0,
-        kind: r.kind,
-        price_kwh: None,
-        peak_kwh: None,
-        flat_kwh: None,
-        valley_kwh: None,
-    };
-    match r.kind {
-        Kind::Pvpc => {}
-        Kind::Fixed => t.price_kwh = price(r.price_kwh)?,
-        Kind::Periods => {
-            t.peak_kwh = price(r.peak_kwh)?;
-            t.flat_kwh = price(r.flat_kwh)?;
-            t.valley_kwh = price(r.valley_kwh)?;
-        }
-    }
+    let t = r.prices.tariff(day_bounds(r.valid_from, zone.tz).0)?;
     tariff::store(&s.db, &user, &t).await?;
     jobs::invalidate_tariff(&s.db, user.id).await?;
     Ok(StatusCode::NO_CONTENT)
