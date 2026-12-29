@@ -57,7 +57,7 @@ function AuthForm({ mode, onLogin }: { mode: Mode; onLogin: () => void }) {
   );
 }
 
-/** Páginas a las que llevan los enlaces de los mails. */
+/** Pages the links in the emails lead to. */
 const PAGES = {
   verificar: { title: "Confirmar cuenta", action: "Confirmar", path: "/auth/verify", done: "Cuenta creada." },
   restablecer: {

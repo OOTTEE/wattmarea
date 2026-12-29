@@ -1,4 +1,4 @@
-//! Reconoce aparatos por la forma de su consumo y aprende de las respuestas.
+//! Recognizes appliances by the shape of their consumption and learns from the answers.
 
 pub mod classify;
 pub mod detect;
@@ -20,38 +20,38 @@ use crate::{
 use classify::{Features, LIKELY, SURE, UNKNOWN};
 use detect::{Cycle, Heat, Sample};
 
-/// Súbela al cambiar cómo se detecta o clasifica: se revisan de nuevo todas las lecturas guardadas.
+/// Raise it when changing how it detects or classifies: all the stored readings are reviewed again.
 const VERSION: i32 = 1;
-/// Lecturas que se revisan en cada pasada.
+/// Readings reviewed on each pass.
 const WINDOW: TimeDelta = TimeDelta::hours(24);
-/// La primera vez, todas las que se conservan.
+/// The first time, all the ones that are kept.
 const FIRST_WINDOW: TimeDelta = TimeDelta::days(14);
-/// Lo que empieza al borde de la ventana puede venir de antes: no se toca. Más que `detect::HEAT_GAP`.
+/// What starts at the edge of the window may come from before: leave it alone. More than `detect::HEAT_GAP`.
 const EDGE: TimeDelta = TimeDelta::hours(3);
-/// Tiempo sin gastar para dar un uso por terminado. Si vuelve a calentar, se añade al mismo.
+/// Time without consuming to consider a use finished. If it heats again, it is added to the same one.
 const QUIET: TimeDelta = TimeDelta::minutes(20);
-/// Con el final del centrifugado a la vista basta con menos.
+/// With the end of the spin in sight, less is enough.
 const QUIET_MOTOR: TimeDelta = TimeDelta::minutes(10);
-/// Tras enfriar la ropa, lo que quede son volteos para que no se arrugue.
+/// After cooling the clothes, what remains are tumbles so that they don't crease.
 const QUIET_COOLED: TimeDelta = TimeDelta::minutes(5);
-/// Tienen varias resistencias que se encienden por separado, a la vez o por turnos.
+/// They have several heating elements that turn on separately, at once or in turns.
 const MANY_PARTS: &[&str] = &["hob", "oven"];
-/// Al cocinar se apagan y encienden fuegos: con menos pausa que esta es la misma comida.
+/// While cooking, rings go on and off: with a shorter pause than this it is the same meal.
 const COOKING_GAP: TimeDelta = TimeDelta::minutes(10);
-/// Desde aquí, un solo calentamiento puede ser la primera mitad de un lavavajillas.
+/// From here on, a single heating phase may be the first half of a dishwasher cycle.
 const HALF_DISHWASHER: f64 = 0.3;
-/// Menos que esto no merece una línea.
+/// Less than this doesn't deserve a line.
 const MIN_WH: f64 = 15.0;
-/// Una lectura que falta en una pinza se sustituye por la anterior durante este tiempo.
+/// A missing reading on a clamp is replaced by the previous one for this long.
 const HOLD: TimeDelta = TimeDelta::minutes(5);
 
 const MAX_QUESTIONS: i64 = 3;
-/// Consumo mínimo para molestar a alguien.
+/// Minimum usage worth bothering someone for.
 const ASK_WH: f64 = 100.0;
 const ASK_FROM: NaiveTime = NaiveTime::from_hms_opt(9, 0, 0).unwrap();
 const ASK_UNTIL: NaiveTime = NaiveTime::from_hms_opt(22, 0, 0).unwrap();
 const EXPIRY: TimeDelta = TimeDelta::hours(24);
-/// Lo que se espera el ciclo anunciado con /perfilar.
+/// How long to wait for the cycle announced with /perfilar.
 const PROFILE: TimeDelta = TimeDelta::hours(6);
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -59,7 +59,7 @@ pub struct Span {
     pub from: DateTime<Utc>,
     pub to: DateTime<Utc>,
     pub watts: f64,
-    /// Motor después de calentar, no un calentamiento.
+    /// Motor after heating, not a heating phase.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub motor: bool,
 }
@@ -69,7 +69,7 @@ pub type Guesses = Vec<(String, f64)>;
 #[derive(Debug, Clone, sqlx::FromRow, Serialize)]
 pub struct Activation {
     pub id: Uuid,
-    /// Pinza en la que se ha visto, si no es la general.
+    /// Clamp where it was seen, if it isn't the main one.
     pub meter: Option<String>,
     pub started_at: DateTime<Utc>,
     pub ended_at: DateTime<Utc>,
@@ -82,13 +82,13 @@ pub struct Activation {
 }
 
 impl Activation {
-    /// El más probable, sin contar «desconocido» si no llega a ser probable.
+    /// The most likely one, not counting "unknown" if it doesn't reach likely.
     pub fn best(&self) -> Option<(&str, f64)> {
         self.guesses.first().filter(|g| g.0 != UNKNOWN && g.1 >= LIKELY).map(|g| (g.0.as_str(), g.1))
     }
 }
 
-/// Nombre en castellano de un aparato.
+/// An appliance's name in Spanish.
 pub fn name(kind: &str) -> &'static str {
     match kind {
         "washer" => "Lavadora",
@@ -105,12 +105,12 @@ pub fn name(kind: &str) -> &'static str {
     }
 }
 
-/// Lo que se puede responder.
+/// What can be answered.
 pub fn is_label(kind: &str) -> bool {
     kind == "other" || classify::kinds().any(|k| k == kind)
 }
 
-/// Potencia de un sitio donde hay varios aparatos por reconocer.
+/// Power of a place with several appliances to recognize.
 struct Signal {
     device: Option<Uuid>,
     candidates: Vec<&'static str>,
@@ -152,7 +152,7 @@ async fn signals(
     Ok(split(&meters, owned, &rows))
 }
 
-/// Separa la casa, sin lo que miden otras pinzas, de cada pinza con varios aparatos.
+/// Separates the home, minus what other clamps measure, from each clamp with several appliances.
 fn split(meters: &[Meter], owned: &[String], rows: &[(DateTime<Utc>, Uuid, f32)]) -> Vec<Signal> {
     let live = |m: &Meter, at| m.created_at <= at && m.retired_at.is_none_or(|r| r > at);
     let now = |m: &&Meter| m.retired_at.is_none();
@@ -165,7 +165,7 @@ fn split(meters: &[Meter], owned: &[String], rows: &[(DateTime<Utc>, Uuid, f32)]
             .collect(),
         samples: Vec::new(),
     };
-    // Con un solo aparato no hay nada que adivinar: ya se ve por separado.
+    // With a single appliance there is nothing to guess: it is already seen separately.
     let mut groups: Vec<Signal> = meters
         .iter()
         .filter(|m| !m.main && m.appliances.len() > 1)
@@ -180,13 +180,13 @@ fn split(meters: &[Meter], owned: &[String], rows: &[(DateTime<Utc>, Uuid, f32)]
     for chunk in rows.chunk_by(|a, b| a.0 == b.0) {
         let at = chunk[0].0;
         for (_, id, w) in chunk {
-            // Negativa: una pinza al revés. No resta consumo a la casa.
+            // Negative: a reversed clamp. It doesn't subtract usage from the home.
             last.insert(*id, (at, f64::from(*w).max(0.0)));
             if let Some(g) = groups.iter_mut().find(|g| g.device == Some(*id)) {
                 g.samples.push(Sample { at, watts: f64::from(*w).max(0.0) });
             }
         }
-        // Todas las que suman deben haber respondido; si no, el total parecería bajar.
+        // Every one that adds up must have responded; otherwise the total would seem to drop.
         if meters.iter().any(|m| m.main && live(m, at) && last.get(&m.id).is_none_or(|l| l.0 != at)) {
             continue;
         }
@@ -204,7 +204,7 @@ fn split(meters: &[Meter], owned: &[String], rows: &[(DateTime<Utc>, Uuid, f32)]
     groups
 }
 
-/// Busca usos nuevos y actualiza los recientes, en las cuentas con el asistente activado.
+/// Finds new uses and updates the recent ones, in accounts with the assistant turned on.
 pub async fn detect(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
     let users: Vec<(Uuid, Vec<String>)> =
         sqlx::query_as("SELECT id, assistant_appliances FROM users WHERE assistant_enabled")
@@ -212,13 +212,13 @@ pub async fn detect(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
             .await?;
     for (user, owned) in users {
         if let Err(e) = detect_user(&s.db, user, &owned, now).await {
-            tracing::error!(%user, error = format!("{e:#}"), "no se han podido buscar aparatos");
+            tracing::error!(%user, error = format!("{e:#}"), "could not look for appliances");
         }
     }
     Ok(())
 }
 
-/// Tiempo sin gastar hasta dar un uso por terminado.
+/// Time without consuming until a use is considered finished.
 fn patience(c: &Cycle, guesses: &Guesses) -> TimeDelta {
     let half = c.heats.len() == 1 && guesses.iter().any(|g| g.0 == "dishwasher" && g.1 >= HALF_DISHWASHER);
     if c.motor.is_some() {
@@ -232,20 +232,20 @@ fn patience(c: &Cycle, guesses: &Guesses) -> TimeDelta {
     }
 }
 
-/// Un uso con su reparto de probabilidades y los inicios de los trozos que ha absorbido.
+/// A use with its probabilities and the starts of the pieces it has absorbed.
 struct Found {
     cycle: Cycle,
     guesses: Guesses,
     absorbed: Vec<DateTime<Utc>>,
 }
 
-/// El más probable de los conocidos, aunque lo sea poco.
+/// The most likely of the known ones, even if only slightly.
 fn top(guesses: &Guesses) -> Option<&str> {
     guesses.iter().find(|g| g.0 != UNKNOWN).map(|g| g.0.as_str())
 }
 
-/// Otra resistencia del horno, aunque suelta parezca un microondas: está dentro de su uso y da varios
-/// golpes o cambia justo cuando cambia el horno. Un microondas a la vez no hace ninguna de las dos.
+/// Another oven element, even if on its own it looks like a microwave: it is within its use and pulses
+/// several times or changes just when the oven does. A microwave at the same time does neither.
 fn is_element(c: &Cycle, oven: &[Cycle]) -> bool {
     let start = oven.iter().map(Cycle::start).min();
     let end = oven.iter().map(Cycle::end).max();
@@ -259,8 +259,8 @@ fn is_element(c: &Cycle, oven: &[Cycle]) -> bool {
     c.heats.len() > 1 || near(c.start()) || near(c.end())
 }
 
-/// Junta las partes de un mismo uso de la vitro o del horno (`kind`): a la vez o casi seguidas. Manda
-/// lo que haya respondido una persona, y al menos una tiene que ser claramente ese aparato.
+/// Joins the parts of a single use of the hob or the oven (`kind`): at once or almost in a row. What a
+/// person answered wins, and at least one has to be clearly that appliance.
 fn join_cooking(
     kind: &str,
     list: Vec<Found>,
@@ -300,9 +300,9 @@ fn join_cooking(
         }
         let absorbed = meal[1..].iter().map(|f| f.cycle.start()).collect();
         let best = meal.iter().map(|f| &f.guesses).max_by(|a, b| share(a).total_cmp(&share(b)));
-        let best = best.expect("hay al menos dos").clone();
+        let best = best.expect("there are at least two").clone();
         let cycle = detect::join(meal.into_iter().map(|f| f.cycle).collect());
-        // Entero se parece más a los ejemplos, que también son usos enteros.
+        // Whole, it looks more like the examples, which are also whole uses.
         let whole = classify(&cycle);
         let better = top(&whole) == Some(kind) && share(&whole) >= share(&best);
         let guesses = if better { whole } else { best };
@@ -311,9 +311,9 @@ fn join_cooking(
     out
 }
 
-/// Respuestas con su fecha. «Otro» también enseña: a qué no hay que confundir.
+/// Answers with their date. «Otro» teaches too: what not to confuse.
 async fn examples(db: &PgPool, user: Uuid) -> anyhow::Result<Vec<(DateTime<Utc>, String, Features)>> {
-    // Los más recientes: un aparato nuevo sustituye al anterior.
+    // The most recent ones: a new appliance replaces the previous one.
     let rows: Vec<(DateTime<Utc>, String, Vec<f64>)> = sqlx::query_as(
         "SELECT started_at, label, features FROM (
              SELECT started_at, label, features, row_number() OVER (PARTITION BY label ORDER BY started_at DESC) AS n
@@ -336,7 +336,7 @@ async fn detect_user(db: &PgPool, user: Uuid, owned: &[String], now: DateTime<Ut
         .fetch_one(db)
         .await?;
     if version < VERSION {
-        // La primera vuelta junta trozos sueltos que servían de ejemplo; la segunda ya no los usa.
+        // The first round joins loose pieces that served as examples; the second no longer uses them.
         for _ in 0..2 {
             look(db, user, owned, now, known, true).await?;
         }
@@ -351,8 +351,8 @@ async fn detect_user(db: &PgPool, user: Uuid, owned: &[String], now: DateTime<Ut
     learn_announced(db, user, now).await
 }
 
-/// Una pasada. Con `review` mira todas las lecturas guardadas y rehace también lo que se pensó de los
-/// usos ya respondidos, solo con las respuestas anteriores a cada uno: así se mide el acierto.
+/// One pass. With `review` it looks at all the stored readings and also redoes what was thought of the
+/// uses already answered, only with the answers before each one: that is how accuracy is measured.
 async fn look(
     db: &PgPool,
     user: Uuid,
@@ -367,7 +367,7 @@ async fn look(
     for sig in signals(db, user, owned, from).await? {
         let Some(last) = sig.samples.last().map(|x| x.at) else { continue };
         let heats = detect::heats(&sig.samples);
-        // En una pinza de aparatos, lo que gasta poco también es uno de ellos.
+        // On an appliance clamp, what uses little is also one of them.
         let quiet = if sig.device.is_some() { detect::quiet_runs(&sig.samples, &heats) } else { Vec::new() };
         let mut tx = db.begin().await?;
         let labels: BTreeMap<DateTime<Utc>, String> = sqlx::query_as::<_, (DateTime<Utc>, String)>(
@@ -401,7 +401,7 @@ async fn look(
                 Found { cycle: c, guesses, absorbed: Vec::new() }
             })
             .collect();
-        // Primero se juntan y después se descarta el borde: al revés, una comida partida por él se repetiría.
+        // Join first and discard the edge afterwards: the other way around, a meal split by it would be repeated.
         for kind in MANY_PARTS {
             found = join_cooking(kind, found, &labels, guess);
         }
@@ -444,8 +444,8 @@ async fn look(
                 None => None,
             };
             let Some(kind) = kind.filter(|k| MANY_PARTS.contains(k)) else { continue };
-            // Trozos de la misma comida que se guardaron por separado. La limpieza de abajo no borra lo
-            // respondido, y contaría dos veces: su respuesta pasa a la comida entera.
+            // Pieces of the same meal that were stored separately. The cleanup below doesn't delete what was
+            // answered, and it would count twice: its answer moves to the whole meal.
             let inside: Vec<_> = labels
                 .iter()
                 .filter(|(t, l)| **t > c.start() && **t <= c.end() && *l == kind)
@@ -474,7 +474,7 @@ async fn look(
             .execute(&mut *tx)
             .await?;
         }
-        // Con más lecturas, un tramo suelto puede resultar parte de otro. Lo respondido no se borra.
+        // With more readings, a loose stretch may turn out to be part of another. Answered ones aren't deleted.
         sqlx::query(
             "DELETE FROM activations a WHERE user_id = $1 AND device_id IS NOT DISTINCT FROM $2
                AND started_at >= greatest($3, $4) AND label IS NULL AND started_at <> ALL($5)
@@ -483,7 +483,7 @@ async fn look(
         .bind(user)
         .bind(sig.device)
         .bind(trusted)
-        // Las lecturas pueden empezar después que la ventana.
+        // The readings may start later than the window.
         .bind(sig.samples[0].at)
         .bind(found.iter().map(|f| f.cycle.start()).collect::<Vec<_>>())
         .execute(&mut *tx)
@@ -493,7 +493,7 @@ async fn look(
     Ok(())
 }
 
-/// Aplica /perfilar al primer uso que termina después del aviso.
+/// Applies /perfilar to the first use that ends after the announcement.
 async fn learn_announced(db: &PgPool, user: Uuid, now: DateTime<Utc>) -> anyhow::Result<()> {
     let mut tx = db.begin().await?;
     let announced: Option<(String, DateTime<Utc>)> = sqlx::query_as(
@@ -532,7 +532,7 @@ async fn learn_announced(db: &PgPool, user: Uuid, now: DateTime<Utc>) -> anyhow:
     Ok(())
 }
 
-/// Usos recientes, del último al primero.
+/// Recent uses, from last to first.
 pub async fn recent(db: &PgPool, user: Uuid, from: DateTime<Utc>) -> sqlx::Result<Vec<Activation>> {
     sqlx::query_as(
         "SELECT a.id, d.name AS meter, started_at, ended_at, running, cut, wh, heats, guesses, label
@@ -545,7 +545,7 @@ pub async fn recent(db: &PgPool, user: Uuid, from: DateTime<Utc>) -> sqlx::Resul
     .await
 }
 
-/// Aciertos por aparato en lo que ya tiene respuesta: (aparato, acertados, respondidos).
+/// Accuracy per appliance on what already has an answer: (appliance, right, answered).
 pub async fn hits(db: &PgPool, user: Uuid) -> sqlx::Result<Vec<(String, i64, i64)>> {
     sqlx::query_as(
         "SELECT label, count(*) FILTER (WHERE guesses->0->>0 = label), count(*)
@@ -557,16 +557,16 @@ pub async fn hits(db: &PgPool, user: Uuid) -> sqlx::Result<Vec<(String, i64, i64
     .await
 }
 
-/// Respuestas y asignaciones que hacen falta para fiarse.
+/// Answers and assignments needed to trust it.
 const READY_ANSWERS: i64 = 20;
 const READY_SURE: i64 = 5;
 
-/// Cuánto falta para dejar de estar en pruebas.
+/// How much is left before it stops being in testing.
 #[derive(Debug, Serialize)]
 pub struct Progress {
     pub answered: i64,
     pub answered_needed: i64,
-    /// De los respondidos, los que se habrían asignado solos, y cuántos bien.
+    /// Of the answered ones, those that would have been assigned automatically, and how many were right.
     pub sure: i64,
     pub sure_right: i64,
     pub sure_needed: i64,
@@ -594,7 +594,7 @@ pub async fn progress(db: &PgPool, user: Uuid) -> sqlx::Result<Progress> {
     Ok(Progress::new(answered, sure, right))
 }
 
-/// Guarda lo que dice una persona. `None` quita la respuesta anterior.
+/// Stores what a person says. `None` removes the previous answer.
 pub async fn set_label(db: &PgPool, user: Uuid, id: Uuid, label: Option<&str>) -> sqlx::Result<bool> {
     let r = sqlx::query("UPDATE activations SET label = $3 WHERE id = $1 AND user_id = $2")
         .bind(id)
@@ -613,7 +613,7 @@ struct Asked {
     user_id: Uuid,
 }
 
-/// Pregunta por Telegram qué era lo que más ha gastado, con límite diario y sin molestar de noche.
+/// Asks on Telegram what used the most, with a daily limit and without disturbing at night.
 pub async fn ask(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
     let Some(tg) = &s.notifiers.telegram else { return Ok(()) };
     let people: Vec<Asked> = sqlx::query_as(
@@ -658,7 +658,7 @@ pub async fn ask(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
         .fetch_optional(&s.db)
         .await?;
         let Some(a) = next else { continue };
-        // Se anota antes de enviar: un fallo a medias no debe repetir la pregunta sin fin.
+        // Recorded before sending: a partial failure must not repeat the question endlessly.
         let new = sqlx::query(
             "INSERT INTO assistant_questions (activation_id, channel_id, asked_at)
              VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
@@ -672,7 +672,7 @@ pub async fn ask(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
             continue;
         }
         if let Err(e) = tg.ask(&p.address, &question(&a, zone, now), &buttons(&a)).await {
-            tracing::warn!(error = format!("{e:#}"), "no se pudo preguntar por un aparato");
+            tracing::warn!(error = format!("{e:#}"), "could not ask about an appliance");
         }
     }
     Ok(())
@@ -690,7 +690,7 @@ pub fn describe(a: &Activation) -> String {
         m => format!("{} h {} min", m / 60, m % 60),
     };
     let long = minutes(total);
-    // Redondeo a 50 W: más detalle no ayuda a recordar qué era.
+    // Rounded to 50 W: more detail doesn't help to remember what it was.
     let watts = (watts / 50.0).round() * 50.0;
     let text = match heats.len() {
         1 => format!("{long} a unos {watts:.0} W"),
@@ -715,7 +715,7 @@ fn question(a: &Activation, zone: &Zone, now: DateTime<Utc>) -> String {
     )
 }
 
-/// Los tres más probables y el resto de la lista detrás de «Otro».
+/// The three most likely and the rest of the list behind «Otro».
 fn buttons(a: &Activation) -> Vec<(String, String)> {
     let data = |k: &str| format!("a:{}:{k}", a.id);
     let mut out: Vec<_> = a
@@ -730,7 +730,7 @@ fn buttons(a: &Activation) -> Vec<(String, String)> {
     out
 }
 
-/// Todos los aparatos: puede ser uno que no está marcado en Ajustes.
+/// Every appliance: it may be one that isn't marked in Ajustes.
 fn all_buttons(id: Uuid) -> Vec<(String, String)> {
     let data = |k: &str| format!("a:{id}:{k}");
     let mut out: Vec<_> = classify::kinds().map(|k| (name(k).to_owned(), data(k))).collect();
@@ -739,7 +739,7 @@ fn all_buttons(id: Uuid) -> Vec<(String, String)> {
     out
 }
 
-/// Lo que sustituye a un mensaje al pulsar uno de sus botones.
+/// What replaces a message when one of its buttons is pressed.
 #[derive(Debug, PartialEq)]
 pub struct Reply {
     pub text: String,
@@ -752,7 +752,7 @@ impl From<String> for Reply {
     }
 }
 
-/// Atiende un botón. Devuelve lo que sustituye a la pregunta, o `None` si no es para este chat.
+/// Handles a button. Returns what replaces the question, or `None` if it isn't for this chat.
 pub async fn press(
     s: &AppState,
     chat: &str,
@@ -765,7 +765,7 @@ pub async fn press(
         (Some("a"), Some(id), Some(kind)) if matches!(kind, "skip" | "more") || is_label(kind) => {
             let Ok(id) = id.parse::<Uuid>() else { return Ok(None) };
             let mut tx = s.db.begin().await?;
-            // Solo vale la respuesta del chat al que se preguntó, y una vez.
+            // Only the answer from the chat that was asked counts, and only once.
             let row: Option<(DateTime<Utc>, bool)> = sqlx::query_as(
                 "SELECT q.asked_at, q.answered_at IS NOT NULL FROM assistant_questions q
                  JOIN notification_channels c ON c.id = q.channel_id
@@ -847,7 +847,7 @@ pub async fn press(
     }
 }
 
-/// Aparatos que se pueden anunciar con /perfilar. `None` si el chat no es el elegido en Ajustes.
+/// Appliances that can be announced with /perfilar. `None` if the chat isn't the one chosen in Ajustes.
 pub async fn profile_menu(db: &PgPool, chat: &str) -> anyhow::Result<Option<Vec<(String, String)>>> {
     let row: Option<(Uuid, Vec<String>)> = sqlx::query_as(
         "SELECT u.id, u.assistant_appliances FROM users u JOIN notification_channels c ON c.id = u.assistant_channel
@@ -867,7 +867,7 @@ pub async fn profile_menu(db: &PgPool, chat: &str) -> anyhow::Result<Option<Vec<
     Ok(Some(classify::kinds().filter(|k| has(k)).map(|k| (name(k).into(), format!("p:{k}"))).collect()))
 }
 
-/// Ajustes que acepta la web.
+/// Settings the web app accepts.
 pub fn check_owned(list: &[String]) -> anyhow::Result<()> {
     list.iter().all(|k| classify::kinds().any(|x| x == k)).then_some(()).context("Ese aparato no existe.")
 }

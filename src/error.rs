@@ -7,7 +7,7 @@ use serde_json::json;
 
 #[derive(Debug)]
 pub enum AppError {
-    /// Error que puede leer el usuario.
+    /// An error the user may read.
     User(StatusCode, String),
     Internal(anyhow::Error),
 }
@@ -31,7 +31,7 @@ impl IntoResponse for AppError {
         let (status, msg) = match self {
             Self::User(s, m) => (s, m),
             Self::Internal(e) => {
-                tracing::error!(error = format!("{e:#}"), "error interno");
+                tracing::error!(error = format!("{e:#}"), "internal error");
                 (StatusCode::INTERNAL_SERVER_ERROR, "Error interno. Inténtalo de nuevo.".into())
             }
         };

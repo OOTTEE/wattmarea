@@ -5,11 +5,11 @@
   --ink: #191919;
   --muted: #5f6368;
   --line: #e4e6ea;
-  /* Consumo. No es ninguno de los tres colores del precio. */
+  /* Usage. It isn't any of the three price colors. */
   --series: #6b3fa0;
   --low: #257de0;
   --mid: #f2a600;
-  /* El amarillo casi no destaca sobre blanco: lleva borde. */
+  /* Yellow barely stands out on white: it has a border. */
   --mid-edge: #a36b00;
   --high: #ec4647;
   --action: #1b64be;
@@ -570,7 +570,7 @@ input[type="checkbox"] {
 .check input {
   margin-top: 2px;
 }
-/* Con el dedo hace falta más sitio que con el ratón. */
+/* A finger needs more room than a mouse. */
 @media (pointer: coarse) {
   summary {
     padding: 11px 0;
@@ -699,7 +699,7 @@ td {
   padding: 2px 8px;
 }
 
-/* Explorador de precios */
+/* Price explorer */
 .explorer,
 .explorer .jump {
   display: flex;
@@ -720,7 +720,7 @@ td {
   cursor: pointer;
 }
 
-/* Dispositivos de poca potencia, juntos en la línea de tiempo */
+/* Low-power devices, together in the timeline */
 .lane-name .fold {
   min-height: 28px;
   padding: 0;
@@ -746,7 +746,7 @@ td {
   font-weight: 400;
 }
 
-/* Factura simulada */
+/* Simulated bill */
 .bill-totals {
   grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
 }
@@ -810,7 +810,7 @@ details .row {
   margin-top: 12px;
 }
 
-/* Cabecera de página o de panel, con su control a la derecha */
+/* Page or panel header, with its control on the right */
 .head {
   display: flex;
   flex-wrap: wrap;
@@ -835,7 +835,7 @@ select.amounts {
   text-decoration: none;
 }
 
-/* Hoy: qué hacer ahora y lo gastado */
+/* Today: what to do now and what has been spent */
 .answer {
   grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
   gap: 24px;
@@ -917,7 +917,7 @@ dt.capital {
   }
 }
 
-/* Varios desplegables seguidos se leen como una lista */
+/* Several disclosures in a row read as a list */
 .panel > details,
 .panel > figure > details {
   margin-top: 0;

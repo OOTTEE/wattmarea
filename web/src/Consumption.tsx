@@ -10,7 +10,7 @@ import { useLoad } from "./ui";
 
 const MINUTE = 60_000;
 
-/** Con `full` se suma la parte fija, que solo llevan los totales de días. */
+/** With `full` the fixed part is added, which only day totals carry. */
 export const amounts = (taxes: boolean, full = false) => {
   const net = (t: Total) => (taxes ? t.cost : t.cost_base) + (full ? t.fixed : 0);
   return {
@@ -21,7 +21,7 @@ export const amounts = (taxes: boolean, full = false) => {
   };
 };
 
-/** Lo que impide medir la casa: ningún medidor en el total, o la última lectura fallida. */
+/** What prevents measuring the home: no meter in the total, or a failed last reading. */
 export function MeterWarnings() {
   const { data: shelly } = useLoad<Shelly>("/shelly", MINUTE);
   if (!shelly) return null;
@@ -39,7 +39,7 @@ export function MeterWarnings() {
   );
 }
 
-/** Todo el consumo, con un solo periodo para la página. */
+/** All the usage, with a single period for the page. */
 export function Consumption() {
   const { taxes, full, select } = useAmounts();
   const period = usePeriod();
@@ -59,7 +59,7 @@ export function Consumption() {
 
 function HistoryPanel({ taxes, full, period }: { taxes: boolean; full: boolean; period: ReturnType<typeof usePeriod> }) {
   const { data, error } = useLoad<History>(`/energy/history?${period.query}`, MINUTE);
-  // Al cambiar de vista o fecha, los datos anteriores siguen un momento en pantalla.
+  // When the view or date changes, the previous data stays on screen for a moment.
   const kind = data && ("hours" in data ? "day" : "days" in data ? "month" : "year");
   if (!data || !kind) return <section className="panel">{error ?? "Cargando histórico…"}</section>;
 

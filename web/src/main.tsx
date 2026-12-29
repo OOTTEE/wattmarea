@@ -30,7 +30,7 @@ function useHash() {
 
 function App() {
   const { page, token } = useHash();
-  // undefined: cargando; null: sin sesión.
+  // undefined: loading; null: no session.
   const [me, setMe] = useState<Me | null>();
   const [error, setError] = useState<string>();
   const load = useCallback(async () => {
@@ -50,7 +50,7 @@ function App() {
     const name = me ? (PAGES.find(([id]) => id === page)?.[1] ?? "Hoy") : undefined;
     document.title = name ? `${name} · Wattmarea` : "Wattmarea";
     if (shownPage.current === page) return;
-    // Sin recarga, el navegador no avisa de que la página es otra ni vuelve arriba.
+    // Without a reload, the browser neither announces that the page is another one nor scrolls to the top.
     shownPage.current = page;
     main.current?.focus({ preventScroll: true });
     scrollTo(0, 0);

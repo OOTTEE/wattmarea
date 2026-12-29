@@ -1,7 +1,7 @@
 import { APPLIANCES, type Appliance, type AssistantStatus, api, fmt } from "./api";
 import { Form, Note, useAction, useLoad } from "./ui";
 
-/** Con menos cambios, la mediana todavía no dice nada fiable. */
+/** With fewer changes, the median doesn't say anything reliable yet. */
 const ENOUGH = 50;
 const secs = (n: number) => `${Math.round(n)} s`;
 

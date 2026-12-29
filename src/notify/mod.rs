@@ -24,7 +24,7 @@ impl Message {
     }
 }
 
-/// Un canal de avisos. WhatsApp o una app propia se añaden implementando esto.
+/// A notification channel. WhatsApp or an app of our own can be added by implementing this.
 #[async_trait]
 pub trait Notifier: Send + Sync {
     async fn send(&self, address: &str, msg: &Message) -> anyhow::Result<()>;
@@ -56,7 +56,7 @@ impl Notifiers {
     }
 }
 
-/// Crea el aviso una sola vez por canal y día.
+/// Creates the notification only once per channel and day.
 pub async fn enqueue(
     db: &PgPool,
     channel: Uuid,
@@ -92,7 +92,7 @@ struct Due {
     attempts: i32,
 }
 
-/// Los mails llevan un enlace de baja que no necesita cuenta. En Telegram existe /baja.
+/// Emails carry an unsubscribe link that needs no account. Telegram has /baja.
 pub fn add_leave_link(s: &AppState, kind: &str, channel: Uuid, message: &mut Message) {
     if kind == "email" {
         let token = crypto::leave_token(&s.config.app_secret, channel);
@@ -100,10 +100,10 @@ pub fn add_leave_link(s: &AppState, kind: &str, channel: Uuid, message: &mut Mes
     }
 }
 
-/// Envía los avisos pendientes. Devuelve cuántos se han intentado.
+/// Sends the pending notifications. Returns how many were attempted.
 pub async fn deliver_due(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<usize> {
     let db = &s.db;
-    // Los precios de un día que ya ha pasado no interesan.
+    // Prices of a day that has already passed are of no interest.
     sqlx::query(
         "UPDATE notification_outbox SET status = 'failed', last_error = 'caducado'
          WHERE status = 'pending' AND ref_date < ($1 AT TIME ZONE 'Europe/Madrid')::date",
@@ -111,7 +111,7 @@ pub async fn deliver_due(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<usi
     .bind(now)
     .execute(db)
     .await?;
-    // Reservar antes de enviar evita bloquear filas mientras responde el servicio externo.
+    // Reserving before sending avoids locking rows while the external service responds.
     let mut due: Vec<Due> = sqlx::query_as(
         "UPDATE notification_outbox o
          SET attempts = attempts + 1, next_attempt_at = $1 + interval '1 minute' * power(2, attempts + 1)

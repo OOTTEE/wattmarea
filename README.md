@@ -1,66 +1,66 @@
 # Wattmarea
 
-[![Comprobar](https://github.com/OOTTEE/wattmarea/actions/workflows/comprobar.yml/badge.svg)](https://github.com/OOTTEE/wattmarea/actions/workflows/comprobar.yml)
+[![Check](https://github.com/OOTTEE/wattmarea/actions/workflows/check.yml/badge.svg)](https://github.com/OOTTEE/wattmarea/actions/workflows/check.yml)
 
-**Cuánto cuesta la luz ahora, cuánto gasta tu casa y en qué.**
+**What electricity costs right now, how much your home uses, and on what.**
 
-Con la tarifa regulada (PVPC), la luz cambia de precio cada hora: poner la lavadora a las 14:00 o a las 21:00 no cuesta lo mismo. Pero la factura llega un mes después y no dice en qué se fue el dinero.
+On Spain's regulated tariff (PVPC), the price of electricity changes every hour: running the washing machine at 14:00 or at 21:00 does not cost the same. But the bill arrives a month later and doesn't say where the money went.
 
-Wattmarea junta el precio de cada hora con lo que mide tu [Shelly](https://www.shelly.com). Te dice si conviene esperar, cuánto llevas gastado y qué aparatos gastan más. Funciona en tu propio equipo y los datos se quedan en él.
+Wattmarea combines the price of each hour with what your [Shelly](https://www.shelly.com) measures. It tells you whether it's worth waiting, how much you have spent so far and which appliances use the most. It runs on your own machine and your data stays there.
 
-![Si conviene gastar ahora, el precio de cada hora y el consumo de la casa debajo](docs/precio.png)
+![Whether now is a good time to use power, the price of each hour, and the home's usage below](docs/price.png)
 
-## Qué puedes hacer
+## What you can do
 
-- **Decidir de un vistazo.** Si ahora es buen momento y, si no, a qué hora baja el precio.
-- **Saber lo que gastas de verdad.** Hoy, este mes y años anteriores, con el precio de cada hora y una simulación de tu próxima factura.
-- **Ver en qué se va.** El consumo de cada aparato y si lo usas en las horas caras.
-- **Descubrir el consumo fantasma.** Lo que gasta la casa sin usar nada, con aviso si sube.
-- **Enterarte sin abrir la web.** Cada noche, los precios de mañana y el gasto de ayer, por Telegram o mail.
-- **Reconocer aparatos sin más medidores.** Un asistente, en pruebas, distingue lavadora, secadora u horno por la forma de su consumo.
+- **Decide at a glance.** Whether now is a good time and, if not, when the price drops.
+- **Know what you really spend.** Today, this month and past years, at each hour's price, plus a simulation of your next bill.
+- **See where it goes.** The usage of each appliance, and whether you run it in the expensive hours.
+- **Uncover standby power.** What the home uses when nothing is in use, with an alert if it rises.
+- **Stay informed without opening the web app.** Every night, tomorrow's prices and yesterday's spending, by Telegram or email.
+- **Recognize appliances without more meters.** An assistant, still in testing, tells a washing machine, dryer or oven apart by the shape of its consumption.
 
-![En qué se va el consumo y cuándo se usa cada aparato](docs/dispositivos.png)
+![Where the usage goes and when each appliance is used](docs/devices.png)
 
-*Capturas con el consumo de una casa inventada.*
+*Screenshots show the usage of a made-up home. The app is in Spanish for now.*
 
-## Pruébalo
+## Try it
 
-Necesitas la tarifa **PVPC** en la Península, Baleares, Ceuta o Melilla, y un equipo siempre encendido, x86 o ARM de 64 bits. Para medir el gasto, un **Shelly EM o Pro EM**; sin él funcionan los precios y sus avisos.
+You need the **PVPC** tariff in mainland Spain, the Balearic Islands, Ceuta or Melilla, and a 64-bit x86 or ARM machine that is always on. To measure usage, you need a **Shelly EM or Pro EM**; without one, prices and price notifications still work.
 
-Se instala con contenedores, sin compilar nada: **[guía de instalación](https://github.com/OOTTEE/wattmarea/wiki/Instalar)**.
+It installs with containers, with nothing to compile: **[installation guide](https://github.com/OOTTEE/wattmarea/wiki/Install)**.
 
-## Cómo está hecho
+## How it's built
 
 ```mermaid
 flowchart LR
-    ree[ESIOS<br>precios por hora] --> app
-    shelly[Shelly Cloud<br>consumo] <--> app
-    app[Servidor<br>Rust] <--> db[(PostgreSQL)]
-    app <--> web[Web<br>React y TypeScript]
+    ree[ESIOS<br>hourly prices] --> app
+    shelly[Shelly Cloud<br>usage] <--> app
+    app[Server<br>Rust] <--> db[(PostgreSQL)]
+    app <--> web[Web<br>React and TypeScript]
     app <--> tg[Telegram]
-    app --> mail[Mail]
+    app --> mail[Email]
 ```
 
-- **Un solo servicio.** La API y las tareas periódicas van juntas en un programa en Rust, con PostgreSQL como única dependencia.
-- **Dinero exacto.** Los costes se calculan en decimal, no en coma flotante, y el histórico guarda los impuestos de su momento.
-- **Reconocimiento sin IA externa.** El [algoritmo](docs/identificacion.md) es local, se puede explicar y aprende de tus respuestas.
-- **Privacidad.** Las claves de Shelly se guardan cifradas y ligadas a su cuenta.
-- **Pruebas con una base de datos real.** Se ejecutan en GitHub con cada cambio, y cada versión se publica como imagen para x86 y ARM.
+- **A single service.** The API and the periodic jobs live in one Rust program, with PostgreSQL as its only dependency.
+- **Exact money.** Costs are computed in decimal, not floating point, and the history keeps the taxes that applied at the time.
+- **Recognition without external AI.** The [algorithm](docs/appliance-detection.md) runs locally, can be explained and learns from your answers.
+- **Privacy.** Shelly keys are stored encrypted and tied to their account.
+- **Tests against a real database.** They run on GitHub with every change, and each version is published as an image for x86 and ARM.
 
-## Documentación
+## Documentation
 
-| Si quieres | Mira |
+| If you want to | See |
 |---|---|
-| Instalar, configurar, actualizar o resolver un problema | [Wiki](https://github.com/OOTTEE/wattmarea/wiki) |
-| Saber cómo se calcula cada cifra | [Cómo funciona](docs/funcionamiento.md) |
-| Entender cómo se reconocen los aparatos | [Cómo se identifican](docs/identificacion.md) |
-| Cambiar el código o crear una versión | [Desarrollar](docs/desarrollo.md) |
-| Ver qué ha cambiado | [Cambios](CHANGELOG.md) |
+| Install, configure, update or fix a problem | [Wiki](https://github.com/OOTTEE/wattmarea/wiki) |
+| Know how each figure is calculated | [How it works](docs/how-it-works.md) |
+| Understand how appliances are recognized | [Appliance detection](docs/appliance-detection.md) |
+| Change the code or create a version | [Development](docs/development.md) |
+| See what has changed | [Changelog](CHANGELOG.md) |
 
-## Límites
+## Limits
 
-La factura es una simulación: tu medidor y el contador oficial no miden exactamente igual. No calcula el bono social ni los excedentes de placas. Canarias y el mercado libre no están disponibles. Los precios son de [ESIOS](https://www.esios.ree.es/es/pvpc), de Red Eléctrica. Wattmarea no está afiliado a Shelly ni a Red Eléctrica.
+The bill is a simulation: your meter and the official one don't measure exactly the same. It doesn't calculate the social discount or solar surplus. The Canary Islands and the free market are not available. Prices come from [ESIOS](https://www.esios.ree.es/es/pvpc), by Red Eléctrica. Wattmarea is not affiliated with Shelly or Red Eléctrica.
 
-## Licencia
+## License
 
-[MIT no comercial (MITNC)](LICENSE): puedes usar, cambiar y compartir Wattmarea gratis, pero no venderlo ni usarlo con fines comerciales sin permiso. La fuente Liberation Sans tiene [su propia licencia](assets/fonts/LICENSE).
+[MIT Non-Commercial (MITNC)](LICENSE): you can use, change and share Wattmarea for free, but not sell it or use it commercially without permission. The Liberation Sans font has [its own license](assets/fonts/LICENSE).

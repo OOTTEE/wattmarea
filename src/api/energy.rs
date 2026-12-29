@@ -27,7 +27,7 @@ use crate::{
 pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Value>> {
     let zone = user.zone();
     let today = zone.today(Utc::now());
-    let month = today.with_day(1).expect("el día 1 existe");
+    let month = today.with_day(1).expect("day 1 exists");
     let mut days = energy::days(&s.db, user.id, zone, month, today + Days::new(1)).await?;
     let contract = Contract::load(&s.db, user.id).await?;
     contract.add_fixed(&mut days);
@@ -36,7 +36,7 @@ pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Value>
         "power": last.map(|(at, w)| json!({ "at": at, "watts": w })),
         "today": days.get(&today).cloned().unwrap_or_default(),
         "month": Total::sum(days.values()),
-        // Sin él no se conoce la parte fija.
+        // Without it the fixed part isn't known.
         "contract": contract.configured(),
     })))
 }
@@ -55,7 +55,7 @@ pub struct HistoryQuery {
     date: Option<NaiveDate>,
 }
 
-/// Periodo pedido: días `[from, to)` en la zona de la cuenta.
+/// Requested period: days `[from, to)` in the account's zone.
 struct Period {
     view: View,
     date: NaiveDate,
@@ -71,8 +71,8 @@ impl Period {
         if date > today || date.year() < 2000 {
             return Err(AppError::bad("Esa fecha no está en el histórico."));
         }
-        let month = date.with_day(1).expect("el día 1 existe");
-        let year = month.with_month(1).expect("enero existe");
+        let month = date.with_day(1).expect("day 1 exists");
+        let year = month.with_month(1).expect("January exists");
         let (from, to) = match q.view {
             View::Day => (date, date + Days::new(1)),
             View::Month => (month, month + Months::new(1)),
@@ -85,17 +85,17 @@ impl Period {
         (day_bounds(self.from, zone.tz).0, day_bounds(self.to, zone.tz).0)
     }
 
-    /// Barra de la gráfica en la que cae una hora: la hora, el día o el primer día del mes.
+    /// Chart bar an hour falls in: the hour, the day or the first day of the month.
     fn bucket(&self, hour: DateTime<Utc>, zone: &Zone) -> String {
         let day = hour.with_timezone(&zone.tz).date_naive();
         match self.view {
             View::Day => hour.to_rfc3339(),
             View::Month => day.to_string(),
-            View::Year => day.with_day(1).expect("el día 1 existe").to_string(),
+            View::Year => day.with_day(1).expect("day 1 exists").to_string(),
         }
     }
 
-    /// Datos comunes de las respuestas.
+    /// Data shared by the responses.
     async fn describe(&self, s: &AppState, user: &User, out: &mut Value) -> AppResult<()> {
         let zone = user.zone();
         let first = energy::first_hour(&s.db, user.id).await?;
@@ -162,8 +162,8 @@ pub async fn history(
     Ok(Json(out))
 }
 
-/// Aparatos reconocidos por el asistente con su consumo de cada hora.
-/// `measured` es lo que mide cada pinza excluida; se usa para no contar de más.
+/// Appliances recognized by the assistant, with their usage in each hour.
+/// `measured` is what each excluded clamp measures; it is used to avoid counting too much.
 async fn estimates(
     s: &AppState,
     user: Uuid,
@@ -187,7 +187,7 @@ async fn estimates(
     if list.is_empty() {
         return Ok(Vec::new());
     }
-    // Lo que queda por repartir: la casa sin sus pinzas, y cada pinza por separado.
+    // What is left to allocate: the home without its clamps, and each clamp separately.
     let mut available: BTreeMap<Option<String>, Hours> = BTreeMap::new();
     available.insert(None, house.iter().map(|h| (h.hour, h.wh)).collect());
     for h in measured {
@@ -221,7 +221,7 @@ async fn estimates(
         .collect())
 }
 
-/// Parte del consumo de la casa que se sabe de qué aparato es, desde que hay lecturas rápidas.
+/// Share of the home's usage known to belong to some appliance, since there are fast readings.
 pub async fn identified(s: &AppState, user: &User, now: DateTime<Utc>) -> AppResult<Option<Value>> {
     let first: Option<DateTime<Utc>> = sqlx::query_scalar(
         "SELECT min(f.taken_at) FROM power_fine f JOIN devices d ON d.id = f.device_id WHERE d.user_id = $1",
@@ -233,7 +233,7 @@ pub async fn identified(s: &AppState, user: &User, now: DateTime<Utc>) -> AppRes
     let total = Total::of(&energy::hours(&s.db, user.id, from, now).await?).kwh;
     let measured = energy::device_hours(&s.db, user.id, from, now).await?;
     let detected = estimates(s, user.id, (from, now), &measured).await?;
-    // De una pinza con varios aparatos solo cuenta lo reconocido dentro de ella.
+    // From a clamp with several appliances, only what is recognized inside it counts.
     let groups: BTreeSet<(String, i16)> = energy::devices(&s.db, user.id)
         .await?
         .into_iter()
@@ -246,7 +246,7 @@ pub async fn identified(s: &AppState, user: &User, now: DateTime<Utc>) -> AppRes
     Ok((total > 0.0).then(|| json!({ "from": from, "kwh": (wh / 1000.0).min(total), "total_kwh": total })))
 }
 
-/// Consumo de cada pinza excluida del total, de cada aparato reconocido y del resto de la casa.
+/// Usage of each clamp excluded from the total, each recognized appliance and the rest of the home.
 pub async fn devices(
     user: User,
     State(s): State<AppState>,
@@ -255,7 +255,7 @@ pub async fn devices(
     let zone = user.zone();
     let p = Period::new(&q, zone)?;
     let (from, to) = p.bounds(zone);
-    // Todas las barras del periodo, también aquellas en las que un dispositivo no gastó.
+    // Every bar in the period, including those where a device used nothing.
     let (total, slots): (Total, BTreeSet<String>) = match p.view {
         View::Day => {
             let hours = energy::hours(&s.db, user.id, from, to).await?;
@@ -289,13 +289,13 @@ pub async fn devices(
             of_device.add(&h.hour);
             series.entry(p.bucket(h.hour.hour, zone)).or_default().add(&h.hour);
         }
-        // Ni ha medido en este periodo ni podía hacerlo.
+        // It neither measured in this period nor could have.
         if of_device.hours == 0 && (!d.active || d.since.is_some_and(|t| t >= to)) {
             continue;
         }
         measured = Total::sum([&measured, &of_device]);
         let id = format!("{}:{}", d.shelly_id, d.channel);
-        // Ya están dentro de esta pinza: se enseñan, pero no se suman.
+        // They are already inside this clamp: shown, but not added.
         let parts: Vec<Value> = estimates
             .iter()
             .filter(|(k, h)| !h.is_empty() && k.meter.as_ref().is_some_and(|m| m.0 == id))
@@ -303,13 +303,13 @@ pub async fn devices(
             .collect();
         let value = json!({
             "id": id,
-            // Solo en los reconocidos por el asistente.
+            // Only in those recognized by the assistant.
             "uses": null,
             "parts": parts,
             "name": d.name,
             "appliances": d.appliances,
             "active": d.active,
-            // Solo si empezó a medirse con el periodo ya empezado.
+            // Only if it started measuring once the period had begun.
             "since": d.since.filter(|t| *t > from),
             "power": d.power_at.zip(d.power_w).map(|(at, w)| json!({ "at": at, "watts": w })),
             "total": of_device,
@@ -328,7 +328,7 @@ pub async fn devices(
     Ok(Json(out))
 }
 
-/// Consumo fantasma, con su coste al precio medio reciente.
+/// Standby power, with its cost at the recent average price.
 pub async fn standby(user: User, State(s): State<AppState>) -> AppResult<Json<Value>> {
     let zone = user.zone();
     let now = Utc::now();
@@ -348,11 +348,11 @@ pub async fn standby(user: User, State(s): State<AppState>) -> AppResult<Json<Va
 #[derive(Deserialize)]
 pub struct UsageQuery {
     range: Range,
-    /// Final del periodo. Sin él, ahora.
+    /// End of the period. Without it, now.
     to: Option<DateTime<Utc>>,
 }
 
-/// Cuándo se ha usado cada pinza excluida, para la línea de tiempo.
+/// When each excluded clamp was used, for the timeline.
 pub async fn usage(
     user: User,
     State(s): State<AppState>,
@@ -366,10 +366,10 @@ pub async fn usage(
     }
     let mut from = to - q.range.length();
     if q.range.step_hours().is_some() {
-        // Marcas completas también en el borde izquierdo.
+        // Complete marks at the left edge too.
         from = day_bounds(zone.today(from), zone.tz).0;
     }
-    // La franja de una hora depende de los precios de todo su día.
+    // An hour's band depends on the prices of its whole day.
     let days = (day_bounds(zone.today(from), zone.tz).0, day_bounds(zone.today(to), zone.tz).1);
     let prices = s.prices.between(zone, days.0, days.1).await?;
     Ok(Json(json!({

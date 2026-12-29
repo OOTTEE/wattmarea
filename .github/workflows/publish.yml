@@ -1,7 +1,7 @@
-# Al subir una etiqueta vX.Y.Z: comprueba, compila la imagen para cada arquitectura y las publica juntas en ghcr.io.
-#   X.Y.Z y estable           las dos arquitecturas: Docker elige la del equipo
-#   X.Y.Z-amd64, X.Y.Z-arm64  una sola
-name: Publicar
+# When a vX.Y.Z tag is pushed: checks, builds the image for each architecture and publishes them together on ghcr.io.
+#   X.Y.Z, stable, estable    both architectures: Docker picks the one for the machine
+#   X.Y.Z-amd64, X.Y.Z-arm64  a single one
+name: Publish
 on:
   push:
     tags: ["v*.*.*"]
@@ -10,24 +10,24 @@ permissions:
   contents: read
 
 concurrency:
-  group: publicar
+  group: publish
 
 env:
   IMAGE: ghcr.io/oottee/wattmarea
 
 jobs:
-  comprobar:
-    uses: ./.github/workflows/comprobar.yml
+  check:
+    uses: ./.github/workflows/check.yml
 
-  imagen:
-    needs: comprobar
+  image:
+    needs: check
     strategy:
       matrix:
-        # Cada una en una máquina de su tipo: no hace falta compilación cruzada.
+        # Each one on a machine of its kind: no cross-compilation needed.
         include:
           - { arch: amd64, runner: ubuntu-24.04 }
           - { arch: arm64, runner: ubuntu-24.04-arm }
-    name: imagen ${{ matrix.arch }}
+    name: image ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     permissions:
@@ -40,23 +40,23 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: La etiqueta sale de main y coincide con Cargo.toml
+      - name: The tag comes from main and matches Cargo.toml
         run: |
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
-          [[ $GITHUB_REF_NAME == "v$version" ]] || { echo "La etiqueta es $GITHUB_REF_NAME y Cargo.toml dice $version"; exit 1; }
-          git merge-base --is-ancestor HEAD origin/main || { echo "$GITHUB_REF_NAME no está en main"; exit 1; }
+          [[ $GITHUB_REF_NAME == "v$version" ]] || { echo "The tag is $GITHUB_REF_NAME and Cargo.toml says $version"; exit 1; }
+          git merge-base --is-ancestor HEAD origin/main || { echo "$GITHUB_REF_NAME is not in main"; exit 1; }
           echo "VERSION=$version" >> "$GITHUB_ENV"
-      - name: Compilar
+      - name: Build
         run: |
           docker build -f Containerfile -t "$IMAGE:$VERSION-$ARCH" \
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             --label "org.opencontainers.image.version=$VERSION" .
           built=$(docker image inspect --format '{{.Architecture}}' "$IMAGE:$VERSION-$ARCH")
-          [[ $built == "$ARCH" ]] || { echo "La imagen es $built y no $ARCH"; exit 1; }
-      - name: Probar que arranca
-        run: .github/probar-imagen.sh "$IMAGE:$VERSION-$ARCH" "$VERSION"
-      - name: Publicar
+          [[ $built == "$ARCH" ]] || { echo "The image is $built, not $ARCH"; exit 1; }
+      - name: Test that it starts
+        run: .github/test-image.sh "$IMAGE:$VERSION-$ARCH" "$VERSION"
+      - name: Publish
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -64,9 +64,9 @@ jobs:
           docker push "$IMAGE:$VERSION-$ARCH"
           docker logout ghcr.io
 
-  # Solo si las dos arquitecturas han salido bien.
+  # Only if both architectures succeeded.
   version:
-    needs: imagen
+    needs: image
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -77,19 +77,19 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Unir las arquitecturas
+      - name: Join the architectures
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           version=${GITHUB_REF_NAME#v}
           tags=(-t "$IMAGE:$version")
-          # Repetir una versión antigua no debe cambiar «estable».
+          # Re-running an old version must not move "stable". "estable" is its old name: existing installations follow it.
           if [[ $(git tag -l 'v*.*.*' | sort -V | tail -n 1) == "$GITHUB_REF_NAME" ]]; then
-            tags+=(-t "$IMAGE:estable")
+            tags+=(-t "$IMAGE:stable" -t "$IMAGE:estable")
           fi
           docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$TOKEN"
           docker buildx imagetools create "${tags[@]}" "$IMAGE:$version-amd64" "$IMAGE:$version-arm64"
           published=$(docker buildx imagetools inspect --raw "$IMAGE:$version" |
             jq -r '[.manifests[].platform | select(.os == "linux") | .architecture] | sort | join(" ")')
           docker logout ghcr.io
-          [[ $published == "amd64 arm64" ]] || { echo "Arquitecturas publicadas: $published"; exit 1; }
+          [[ $published == "amd64 arm64" ]] || { echo "Published architectures: $published"; exit 1; }

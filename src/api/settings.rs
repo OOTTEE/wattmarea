@@ -40,7 +40,7 @@ pub async fn update(user: User, State(s): State<AppState>, Json(r): Json<Setting
     }
     let mut tx = s.db.begin().await?;
     if (r.electricity_tax_pct, r.vat_pct) != (user.electricity_tax_pct, user.vat_pct) {
-        // Hasta ayer valen los de antes: las facturas anteriores no cambian.
+        // The old ones apply until yesterday: earlier bills don't change.
         sqlx::query(
             "INSERT INTO tax_rates (user_id, valid_from, electricity_tax_pct, vat_pct)
              VALUES ($1, '2000-01-01', $2, $3) ON CONFLICT DO NOTHING",

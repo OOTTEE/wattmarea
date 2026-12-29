@@ -1,14 +1,14 @@
 import { type DayPrice, fmt } from "./api";
 
-/** Menos rebaja no compensa esperar. */
+/** A smaller discount isn't worth waiting for. */
 const WORTH = 0.9;
 
 type Value = (p: DayPrice) => number;
 const end = (p: DayPrice) => new Date(Date.parse(p.starts_at) + p.duration_secs * 1000).toISOString();
 
 /**
- * Qué hacer ahora según el precio. `next` son los precios de mañana, si se conocen.
- * La franja compara cada hora con su día: por eso además se exige que el precio baje de verdad.
+ * What to do now depending on the price. `next` is tomorrow's prices, if known.
+ * The band compares each hour with its own day: that is why the price must also really drop.
  */
 export function advice(today: DayPrice[], next: DayPrice[] | undefined, at: string, value: Value, tz: string) {
   const all = [...today, ...(next ?? [])];
@@ -17,7 +17,7 @@ export function advice(today: DayPrice[], next: DayPrice[] | undefined, at: stri
   if (!now) return undefined;
   const hour = (iso: string) => fmt.hour(iso, tz);
   const the = (iso: string) => `${hour(iso).startsWith("01") ? "la" : "las"} ${hour(iso)}`;
-  /** Desde una posición, horas seguidas que cumplen algo. */
+  /** From a position, consecutive hours that meet a condition. */
   const run = (from: number, ok: (p: DayPrice) => boolean) => {
     let to = from;
     while (to < all.length && ok(all[to]!)) to++;

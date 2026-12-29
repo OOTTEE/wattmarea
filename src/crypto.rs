@@ -13,8 +13,8 @@ use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
-/// Cifra las credenciales de Shelly. El usuario y el campo van autenticados,
-/// así que un valor copiado a otra fila no se puede descifrar.
+/// Encrypts the Shelly credentials. The user and the field are authenticated,
+/// so a value copied to another row can't be decrypted.
 pub struct Cipher(XChaCha20Poly1305);
 
 const NONCE_LEN: usize = 24;
@@ -46,7 +46,7 @@ impl Cipher {
     }
 }
 
-/// Token aleatorio de 256 bits. En la base de datos solo se guarda su hash.
+/// Random 256-bit token. Only its hash is stored in the database.
 pub fn new_token() -> (String, Vec<u8>) {
     let token = URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>());
     let hash = hash_token(&token);
@@ -58,13 +58,13 @@ pub fn hash_token(token: &str) -> Vec<u8> {
 }
 
 fn leave_mac(secret: &[u8; 32], channel: Uuid) -> Hmac<Sha256> {
-    let mut mac = Hmac::<Sha256>::new_from_slice(secret).expect("HMAC admite cualquier clave");
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret).expect("HMAC accepts any key");
     mac.update(b"baja:");
     mac.update(channel.as_bytes());
     mac
 }
 
-/// Token del enlace de baja. Se calcula, no se guarda, y no caduca.
+/// Unsubscribe link token. It is computed, not stored, and doesn't expire.
 pub fn leave_token(secret: &[u8; 32], channel: Uuid) -> String {
     format!("{}.{}", channel.simple(), hex::encode(leave_mac(secret, channel).finalize().into_bytes()))
 }
@@ -79,14 +79,14 @@ pub fn check_leave_token(secret: &[u8; 32], token: &str) -> Option<Uuid> {
 const MAX_PASSWORD_JOBS: usize = 2;
 static PASSWORD_JOBS: Semaphore = Semaphore::const_new(MAX_PASSWORD_JOBS);
 
-/// Cada cálculo de argon2 ocupa 19 MiB: sin límite, unas decenas de logins a la vez agotan la memoria.
-/// Los demás esperan su turno.
+/// Each argon2 computation takes 19 MiB: without a limit, a few dozen simultaneous logins exhaust the memory.
+/// The rest wait their turn.
 async fn password_job<T: Send + 'static>(
     job: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
 ) -> anyhow::Result<T> {
     let permit = PASSWORD_JOBS.acquire().await?;
     tokio::task::spawn_blocking(move || {
-        // Va dentro: si el cliente se desconecta, el cálculo sigue y debe seguir contando.
+        // It goes inside: if the client disconnects, the computation goes on and must keep counting.
         let _permit = permit;
         job()
     })
@@ -103,7 +103,7 @@ pub async fn hash_password(password: String) -> anyhow::Result<String> {
     .await
 }
 
-/// Con `hash = None` hace el mismo trabajo, para no revelar si la cuenta existe.
+/// With `hash = None` it does the same work, so as not to reveal whether the account exists.
 pub async fn verify_password(password: String, hash: Option<String>) -> anyhow::Result<bool> {
     password_job(move || match hash {
         Some(h) => {

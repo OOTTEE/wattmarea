@@ -2,7 +2,7 @@ import { type Standby as Data, fmt } from "./api";
 import { BarChart } from "./Chart";
 import { useLoad } from "./ui";
 
-/** Se calcula con días terminados: basta con mirar de vez en cuando. */
+/** Calculated from finished days: checking now and then is enough. */
 const REFRESH = 10 * 60_000;
 
 export function Standby({ taxes }: { taxes: boolean }) {

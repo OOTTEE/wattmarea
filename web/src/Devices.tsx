@@ -6,17 +6,17 @@ import { useLoad } from "./ui";
 
 const MINUTE = 60_000;
 const EMPTY: Total = { kwh: 0, cost: 0, cost_base: 0, fixed: 0, estimated: false, kwh_without_price: 0, hours: 0 };
-/** Por debajo de esta parte del total, o de 10 Wh, se junta con los demás que apenas gastan. */
+/** Below this share of the total, or 10 Wh, it is grouped with the others that barely use anything. */
 const LITTLE = 0.01;
 const pct = new Intl.NumberFormat("es-ES", { style: "percent", maximumFractionDigits: 0 });
 
-/** En qué se va el consumo del periodo elegido arriba. */
+/** Where the usage goes in the period chosen above. */
 export function Devices({ taxes, period }: { taxes: boolean; period: ReturnType<typeof usePeriod> }) {
   const { data, error } = useLoad<DevicesUsage>(`/energy/devices?${period.query}`, MINUTE);
   if (!data) return <section className="panel">{error ?? "Cargando dispositivos…"}</section>;
   const show = amounts(taxes);
   const little = data.devices.filter((d) => d.total.kwh < Math.max(0.01, data.total.kwh * LITTLE));
-  // Agrupar uno solo no ahorra nada.
+  // Grouping a single one saves nothing.
   const grouped = little.length > 1 ? little : [];
   const row = (d: DeviceUsage) => <Row key={d.id} d={d} data={data} show={show} />;
   return (

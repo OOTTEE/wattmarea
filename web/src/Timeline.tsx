@@ -8,11 +8,11 @@ const DAY = 86_400_000;
 const LENGTH: Record<Range, number> = { "24h": 1, "1w": 7, "1m": 30, "3m": 91, "6m": 182, "1y": 365 };
 const LANE = 22;
 const AXIS = 22;
-/** La franja se ve también en la altura: cuanto más cara, más alta. El color solo no basta. */
+/** The band also shows in the height: the more expensive, the taller. Color alone isn't enough. */
 const HEIGHT = { low: 6, mid: 11, high: 16, none: 6 };
-/** Un uso corto también tiene que verse. */
+/** A short use has to be visible too. */
 const MIN_WIDTH = 2;
-/** Con menos potencia media en uso, o menos kWh en cada uno, se junta con los demás pequeños, como las luces. */
+/** With less average power in use, or fewer kWh each time, it is grouped with the other small ones, like lights. */
 const SMALL_WATTS = 60;
 const SMALL_KWH = 0.1;
 const OPEN_KEY = "wattmarea-small-open";
@@ -23,7 +23,7 @@ type Lane = Omit<UsageTimeline["devices"][number], "segments"> & { segments: Mar
 
 const add = (a: number | null, b: number | null) => (a === null || b === null ? null : a + b);
 
-/** Una sola fila con los usos de varios dispositivos. Los que coinciden o se tocan son una marca. */
+/** A single row with the uses of several devices. Those that overlap or touch are one mark. */
 function together(list: Lane[]): Lane {
   const segments: Mark[] = [];
   const all = list
@@ -67,7 +67,7 @@ function duration(secs: number) {
   return m % 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m / 60} h`;
 }
 
-/** «jue, 24 dic, 14:05–15:20», o solo el día si la marca agrupa un día entero. */
+/** «jue, 24 dic, 14:05–15:20», or just the day if the mark groups a whole day. */
 function when(s: UsageSegment, data: UsageTimeline) {
   const tz = data.timezone;
   if (data.step_hours === 24) return date(s.from, tz);
@@ -79,10 +79,10 @@ function when(s: UsageSegment, data: UsageTimeline) {
 const bandText = (s: UsageSegment, data: UsageTimeline) =>
   !s.band ? "Sin precio" : `${data.step_hours ? "Sobre todo, franja" : "Franja"} ${bandName(s.band).toLowerCase()}`;
 
-/** Una fila por dispositivo, pintada solo cuando se usa y con el color de la franja de precio. */
+/** One row per device, painted only when in use and with the color of the price band. */
 export function Timeline({ taxes }: { taxes: boolean }) {
   const [range, setRange] = useState<Range>("24h");
-  /** Final del periodo. Sin él, ahora. */
+  /** End of the period. Without it, now. */
   const [to, setTo] = useState<string>();
   const { data, error } = useLoad<UsageTimeline>(
     `/energy/usage?range=${range}${to ? `&to=${to}` : ""}`,
@@ -92,7 +92,7 @@ export function Timeline({ taxes }: { taxes: boolean }) {
   const box = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   const [active, setActive] = useState<[row: number, index: number]>();
-  /** Solo se lee en voz alta lo que se recorre con el teclado, no el paso del ratón. */
+  /** Only what is navigated with the keyboard is read aloud, not mouse movement. */
   const [byKey, setByKey] = useState(false);
   const some = !!data && data.devices.length > 0;
   useEffect(() => {
@@ -116,9 +116,9 @@ export function Timeline({ taxes }: { taxes: boolean }) {
   }
 
   const tz = data.timezone;
-  // Las filas vacías solo alejan las que interesan: se nombran debajo.
+  // Empty rows only push away the interesting ones: they are named below.
   const used = data.devices.filter((d) => d.segments.length > 0);
-  /** Pinza en la que se ha reconocido un aparato. El servidor lo nombra «Horno (en Cocina)». */
+  /** Clamp where an appliance was recognized. The server names it «Horno (en Cocina)». */
   const parent = (d: Lane) => (d.detected ? used.find((m) => !m.detected && d.name.endsWith(` (en ${m.name})`)) : undefined);
   const inside = (m: Lane): Lane[] =>
     used.filter((d) => parent(d) === m).map((d) => ({ ...d, inside: true, name: d.name.slice(0, -` (en ${m.name})`.length) }));
@@ -128,7 +128,7 @@ export function Timeline({ taxes }: { taxes: boolean }) {
       inside(d).length === 0 &&
       ((d.on_secs > 0 && (d.kwh * 3.6e6) / d.on_secs < SMALL_WATTS) || d.kwh / d.segments.length < SMALL_KWH),
   );
-  // Agrupar uno solo no ahorra nada.
+  // Grouping a single one saves nothing.
   const small = low.length > 1 ? low : [];
   const devices: Lane[] = used.filter((d) => !small.includes(d) && !parent(d)).flatMap((d) => [d, ...inside(d)]);
   if (small.length) devices.push(together(small), ...(open ? small : []));
@@ -141,7 +141,7 @@ export function Timeline({ taxes }: { taxes: boolean }) {
   const cost = (s: { cost: number | null; cost_base: number | null }) => (taxes ? s.cost : s.cost_base);
   const eur = (s: UsageSegment) => (cost(s) === null ? "sin precio" : fmt.eur(cost(s)!));
 
-  /** Mueve o acerca el periodo. Al llegar al presente, vuelve a seguir el reloj. */
+  /** Moves or zooms the period. On reaching the present, it follows the clock again. */
   const show = (next: Range, end: number) => {
     setRange(next);
     setTo(end >= Date.now() - 60_000 ? undefined : new Date(end).toISOString());
@@ -150,7 +150,7 @@ export function Timeline({ taxes }: { taxes: boolean }) {
   const zoom = (at: number) => finer && show(finer, at + (LENGTH[finer] * DAY) / 2);
 
   const seg = active && devices[active[0]]?.segments[active[1]];
-  /** Marca bajo el puntero, o la más cercana si está a menos de 6 píxeles. */
+  /** Mark under the pointer, or the nearest one if it is less than 6 pixels away. */
   const find = (row: number, px: number) => {
     setByKey(false);
     let best: number | undefined;
@@ -186,7 +186,7 @@ export function Timeline({ taxes }: { taxes: boolean }) {
   const ticks = data.ticks.map((t) => {
     const at = x(t);
     const half = data.range === "24h" ? 10 : 24;
-    // Se omite la etiqueta que pisaría a la anterior o se saldría.
+    // A label that would overlap the previous one or run off the edge is skipped.
     const text = at - half > free && at - half >= 0 && at + half <= width ? label(t) : undefined;
     if (text) free = at + half;
     return { t, at, text };
@@ -254,7 +254,7 @@ export function Timeline({ taxes }: { taxes: boolean }) {
         onPointerLeave={() => setActive(undefined)}
         onBlur={() => setActive(undefined)}
         onKeyDown={(e) => {
-          // El botón de la fila agrupada tiene sus propias teclas.
+          // The grouped row's button has its own keys.
           if (e.target !== e.currentTarget) return;
           if (e.key === "ArrowRight") move(0, 1);
           else if (e.key === "ArrowLeft") move(0, -1);
@@ -271,7 +271,7 @@ export function Timeline({ taxes }: { taxes: boolean }) {
             className={d.inside || small.some((x) => x.id === d.id) ? "small-lane" : undefined}
             onPointerMove={(e) => find(row, e.clientX - e.currentTarget.getBoundingClientRect().left)}
             onClick={(e) => {
-              // Con el dedo, tocar solo muestra el detalle.
+              // With a finger, tapping only shows the detail.
               if ((e.nativeEvent as PointerEvent).pointerType === "touch" || !e.detail) return;
               zoom(t0 + ((e.clientX - e.currentTarget.getBoundingClientRect().left) / width) * (t1 - t0));
             }}

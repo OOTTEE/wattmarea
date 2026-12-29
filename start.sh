@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
-# Arranca Wattmarea en desarrollo: PostgreSQL, buzón de pruebas, web y servidor.
+# Starts Wattmarea for development: PostgreSQL, test mailbox, web and server.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 
 for cmd in cargo npm podman openssl; do
-  command -v "$cmd" >/dev/null || { echo "Falta instalar: $cmd" >&2; exit 1; }
+  command -v "$cmd" >/dev/null || { echo "Not installed: $cmd" >&2; exit 1; }
 done
 
 if [[ ! -f .env ]]; then
   (umask 077 && sed "s/^APP_SECRET=.*/APP_SECRET=$(openssl rand -hex 32)/" .env.example > .env)
-  echo "==> Creado .env"
+  echo "==> Created .env"
 fi
 set -a
 . ./.env
 set +a
 
-echo "==> PostgreSQL y buzón de pruebas"
+echo "==> PostgreSQL and test mailbox"
 podman compose up -d db mail >/dev/null
 ready=false
 for _ in {1..30}; do
@@ -25,18 +25,18 @@ for _ in {1..30}; do
   fi
   sleep 1
 done
-$ready || { echo "PostgreSQL no responde. Mira: podman compose logs db" >&2; exit 1; }
+$ready || { echo "PostgreSQL is not responding. See: podman compose logs db" >&2; exit 1; }
 
 if [[ ! -d web/node_modules || web/package-lock.json -nt web/node_modules/.package-lock.json ]]; then
-  echo "==> Dependencias de la web"
+  echo "==> Web dependencies"
   npm --prefix web ci
 fi
 if [[ ! -f web/dist/index.html || -n "$(find web -path web/node_modules -prune -o -path web/dist -prune -o -type f -newer web/dist/index.html -print -quit)" ]]; then
-  echo "==> Compilando la web"
+  echo "==> Building the web app"
   npm --prefix web run build
 fi
 
-echo "==> Web:   ${PUBLIC_URL:-http://localhost:8090}"
-echo "==> Mails: http://localhost:8025"
-echo "==> Ctrl+C para el servidor. La base de datos sigue activa: podman compose stop"
+echo "==> Web:    ${PUBLIC_URL:-http://localhost:8090}"
+echo "==> Emails: http://localhost:8025"
+echo "==> Ctrl+C stops the server. The database stays up; to stop it: podman compose stop"
 exec cargo run

@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use sqlx::PgPool;
 
-/// Sale de `Cargo.toml`, el único sitio donde se escribe. La cambia `release.sh`.
+/// Comes from `Cargo.toml`, the only place where it is written. `release.sh` changes it.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!();

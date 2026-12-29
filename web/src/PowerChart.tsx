@@ -6,10 +6,10 @@ const H = 200;
 const TOP = 12;
 const BOTTOM = 24;
 const LEFT = 52;
-/** Más tiempo sin lecturas se dibuja como un hueco. */
+/** More time without readings is drawn as a gap. */
 const GAP = 15 * 60_000;
 
-/** Potencia de un día. `from` y `to` son los límites del día, de 23 a 25 horas. */
+/** A day's power. `from` and `to` are the limits of the day, 23 to 25 hours long. */
 export function PowerChart(props: { samples: [string, number][]; from: string; to: string; timezone: string }) {
   const { timezone: tz } = props;
   const box = useRef<HTMLDivElement>(null);
@@ -33,7 +33,7 @@ export function PowerChart(props: { samples: [string, number][]; from: string; t
   const line = points
     .map((p, i) => `${i === 0 || p.t - points[i - 1]!.t > GAP ? "M" : "L"}${x(p.t).toFixed(1)},${y(p.w).toFixed(1)}`)
     .join("");
-  // Una lectura aislada entre dos huecos no forma línea: se marca con un punto.
+  // An isolated reading between two gaps doesn't form a line: it is marked with a dot.
   const alone = points.filter(
     (p, i) => (i === 0 || p.t - points[i - 1]!.t > GAP) && (i === points.length - 1 || points[i + 1]!.t - p.t > GAP),
   );

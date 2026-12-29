@@ -25,7 +25,7 @@ const ENERGY = {
 };
 
 export function Bill() {
-  // Cualquier día del periodo. Sin él, el actual.
+  // Any day of the period. Without it, the current one.
   const [date, setDate] = useState<string>();
   const { data, error, reload } = useLoad<BillPage>(`/bill${date ? `?date=${date}` : ""}`, MINUTE);
   if (!data) return <section className="panel">{error ?? "Calculando la factura…"}</section>;
@@ -299,7 +299,7 @@ function Terms({ data, reload }: { data: BillPage; reload: () => Promise<void> }
   );
 }
 
-/** Total con la parte fija: qué se paga por gastar y qué se paga siempre. */
+/** Total with the fixed part: what is paid for using power and what is always paid. */
 export function FixedSplit({ energy, fixed }: { energy: number; fixed: number }) {
   const total = energy + fixed;
   const parts = [

@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { View, Zoom } from "./api";
 import { Tabs } from "./ui";
 
-/** Suma periodos a una fecha AAAA-MM-DD. En mes y año devuelve el día 1. */
+/** Adds periods to a YYYY-MM-DD date. For month and year it returns the 1st. */
 export function shift(date: string, view: View | Zoom, n: number) {
   const d = new Date(`${date}T12:00:00Z`);
   if (view === "day" || view === "week") d.setUTCDate(d.getUTCDate() + n * (view === "week" ? 7 : 1));
@@ -16,7 +16,7 @@ export function shift(date: string, view: View | Zoom, n: number) {
 const LENGTH = { day: 10, month: 7, year: 4 };
 const period = (date: string, view: View) => date.slice(0, LENGTH[view]);
 
-/** Lunes de la semana de una fecha. */
+/** Monday of a date's week. */
 export const monday = (date: string) => shift(date, "day", -((new Date(`${date}T12:00:00Z`).getUTCDay() + 6) % 7));
 
 export function title(date: string, view: View | Zoom) {
@@ -35,14 +35,14 @@ export function title(date: string, view: View | Zoom) {
   return new Date(`${date}T12:00:00Z`).toLocaleDateString("es-ES", { ...options[view], timeZone: "UTC" });
 }
 
-/** Periodo elegido. Sin fecha es el actual, que decide el servidor en la zona de la cuenta. */
+/** Chosen period. Without a date it is the current one, which the server decides in the account's zone. */
 export function usePeriod() {
   const [view, setView] = useState<View>("month");
   const [date, setDate] = useState<string>();
   return { view, setView, date, setDate, query: `view=${view}${date ? `&date=${date}` : ""}` };
 }
 
-/** Pestañas día, mes y año, y flechas entre el primer día con datos y hoy. */
+/** Day, month and year tabs, and arrows between the first day with data and today. */
 export function PeriodHeader(props: { period: ReturnType<typeof usePeriod>; today: string; first: string | null }) {
   const { today, first } = props;
   const { view, setView, date, setDate } = props.period;

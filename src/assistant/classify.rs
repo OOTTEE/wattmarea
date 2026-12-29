@@ -1,15 +1,15 @@
-//! Decide qué aparato es un ciclo comparando sus rasgos con lo habitual de cada uno.
+//! Decides which appliance a cycle is by comparing its features with what is usual for each one.
 
 use super::detect::Cycle;
 
-/// Vatios, minutos gastando, minutos de principio a fin, calentamientos y oscilación posterior.
-/// En logaritmos: importa la proporción, no la diferencia.
+/// Watts, minutes consuming, minutes from start to end, heating phases and oscillation afterwards.
+/// In logarithms: the ratio matters, not the difference.
 pub type Features = [f64; 5];
 
-/// (mediana, factor que abarca dos de cada tres casos) de cada rasgo.
+/// (median, factor covering two out of three cases) of each feature.
 type Prior = [(f64, f64); 5];
 
-/// Aparatos que se intentan reconocer, con valores orientativos. Los ejemplos de la casa los sustituyen.
+/// Appliances it tries to recognize, with indicative values. The home's own examples replace them.
 const PRIORS: &[(&str, Prior)] = &[
     ("washer", [(2050.0, 1.2), (15.0, 1.8), (20.0, 2.0), (1.5, 1.6), (180.0, 1.7)]),
     ("dishwasher", [(2050.0, 1.2), (16.0, 1.8), (100.0, 2.0), (2.0, 1.5), (25.0, 1.8)]),
@@ -21,28 +21,28 @@ const PRIORS: &[(&str, Prior)] = &[
     ("water_heater", [(1500.0, 1.4), (45.0, 2.0), (60.0, 2.0), (1.5, 1.6), (30.0, 2.0)]),
     ("air", [(1200.0, 1.8), (60.0, 2.5), (100.0, 2.5), (4.0, 3.0), (40.0, 2.0)]),
 ];
-/// Secadora con bomba de calor: mucha menos potencia y sin parar.
+/// Heat pump dryer: much less power and without stopping.
 const HEAT_PUMP: Prior = [(500.0, 1.5), (80.0, 1.7), (80.0, 1.7), (1.0, 1.5), (30.0, 2.5)];
-/// Horno calentando solo unos minutos: mucha potencia y ningún golpe de termostato.
+/// Oven heating for only a few minutes: high power and no thermostat pulses.
 const SHORT_OVEN: Prior = [(3300.0, 1.2), (5.0, 2.0), (6.0, 2.0), (1.2, 1.5), (30.0, 2.0)];
-/// Lo que suma terminar enfriando la ropa a favor de la secadora.
+/// What ending by cooling the clothes adds in favor of the dryer.
 const COOLED: f64 = 2.0;
-/// Margen alrededor de un uso que alguien marcó como «Otro».
+/// Margin around a use that someone marked as «Otro».
 const NEAR_OTHER: f64 = 1.5;
-/// Compite siempre, para no forzar una respuesta.
+/// Always competes, so as not to force an answer.
 pub const UNKNOWN: &str = "unknown";
 const ANYTHING: Prior = [(1500.0, 2.2), (6.0, 3.5), (10.0, 4.0), (2.0, 2.5), (50.0, 3.0)];
 
-/// Peso de los valores orientativos, en número de ejemplos.
+/// Weight of the indicative values, in number of examples.
 const PRIOR_WEIGHT: f64 = 2.0;
-/// Margen mínimo: dos usos del mismo aparato nunca son idénticos.
+/// Minimum margin: two uses of the same appliance are never identical.
 const MIN_SPREAD: f64 = 0.15;
-/// Los rasgos se parecen entre sí: contarlos como independientes daría seguridad de más.
+/// The features are alike: counting them as independent would give too much certainty.
 const TEMPER: f64 = 0.7;
 
-/// Desde aquí se asigna solo.
+/// From here on it is assigned automatically.
 pub const SURE: f64 = 0.85;
-/// Por debajo ni siquiera es probable.
+/// Below this it isn't even likely.
 pub const LIKELY: f64 = 0.5;
 
 pub fn kinds() -> impl Iterator<Item = &'static str> {
@@ -56,7 +56,7 @@ pub fn features(c: &Cycle, motion: f64) -> Features {
         minutes(c.on()),
         minutes(c.heat_end() - c.start()),
         c.heats.len() as f64,
-        // Por debajo de 20 W por minuto es la variación normal de la casa.
+        // Below 20 W per minute it is the home's normal variation.
         motion.max(20.0),
     ]
     .map(f64::ln)
@@ -68,7 +68,7 @@ fn log_density(prior: &Prior, examples: &[&Features], x: &Features) -> f64 {
         .map(|i| {
             let (m0, s0) = (prior[i].0.ln(), prior[i].1.ln());
             let mean = (PRIOR_WEIGHT * m0 + examples.iter().map(|e| e[i]).sum::<f64>()) / (PRIOR_WEIGHT + n);
-            // Hasta tener varios ejemplos no se sabe cuánto varía el aparato.
+            // Until there are several examples, how much the appliance varies isn't known.
             let spread: f64 = examples.iter().map(|e| (e[i] - mean).powi(2)).sum();
             let var = ((PRIOR_WEIGHT * s0 * s0 + spread) / (PRIOR_WEIGHT + n)).max(MIN_SPREAD * MIN_SPREAD);
             -0.5 * ((x[i] - mean).powi(2) / var + var.ln())
@@ -77,8 +77,8 @@ fn log_density(prior: &Prior, examples: &[&Features], x: &Features) -> f64 {
         * TEMPER
 }
 
-/// Cuánto se parece a algo que una persona ha dicho que es «Otro». Solo cuenta si no hay ninguna
-/// respuesta de los candidatos más cerca: una equivocación no debe tapar un aparato conocido.
+/// How much it resembles something a person said is «Otro». It only counts if no answer for the
+/// candidates is closer: one mistake must not hide a known appliance.
 fn like_other(examples: &[(String, Features)], candidates: &[&str], x: &Features) -> Option<f64> {
     let far = |e: &Features| e.iter().zip(x).map(|(a, b)| (a - b).powi(2)).sum::<f64>();
     let nearest = |other: bool| {
@@ -96,7 +96,7 @@ fn like_other(examples: &[(String, Features)], candidates: &[&str], x: &Features
     Some(-0.5 * (d / var + x.len() as f64 * var.ln()) * TEMPER)
 }
 
-/// Lo máximo que se promete según los ejemplos confirmados de ese aparato.
+/// The most that is promised given that appliance's confirmed examples.
 fn cap(examples: usize) -> f64 {
     match examples {
         0 => 0.6,
@@ -105,7 +105,7 @@ fn cap(examples: usize) -> f64 {
     }
 }
 
-/// Probabilidad de cada candidato, de mayor a menor. Suman 1 con `UNKNOWN`.
+/// Probability of each candidate, from highest to lowest. They add up to 1 with `UNKNOWN`.
 pub fn classify(
     x: &Features,
     candidates: &[&str],
@@ -141,13 +141,13 @@ pub fn classify(
         .into_iter()
         .map(|(kind, score, cap)| {
             let p = (score - top).exp() / sum;
-            // Con lecturas perdidas los rasgos son menos fiables.
+            // With missing readings the features are less reliable.
             let limit = if kind == UNKNOWN { 1.0 } else { cap * if cut { 0.8 } else { 1.0 } };
             spare += (p - limit).max(0.0);
             (kind.to_owned(), p.min(limit))
         })
         .collect();
-    out.last_mut().expect("siempre está el desconocido").1 += spare;
+    out.last_mut().expect("the unknown is always there").1 += spare;
     out.sort_by(|a, b| b.1.total_cmp(&a.1));
     out
 }
@@ -172,14 +172,14 @@ mod tests {
             ("washer", f(2000.0, 16.0, 16.0, 1.0, 300.0)),
             ("microwave", f(1200.0, 2.0, 2.0, 1.0, 20.0)),
             ("oven", f(2600.0, 22.0, 50.0, 9.0, 20.0)),
-            // Un solo calentamiento y mucho motor después.
+            // A single heating phase and a lot of motor afterwards.
             ("washer", f(1915.0, 12.8, 12.8, 1.0, 216.0)),
         ] {
             let (got, p) = best(x, &[]);
             assert_eq!(got, kind);
             assert!(p <= 0.6, "sin ejemplos no se promete más: {p}");
         }
-        // Muy lejos de todo lo conocido.
+        // Very far from anything known.
         assert_eq!(best(f(6000.0, 300.0, 300.0, 1.0, 900.0), &[]).0, UNKNOWN);
     }
 
@@ -198,13 +198,13 @@ mod tests {
         assert_eq!(r[0].0, "oven", "{r:?}");
         let r = classify(&f(1120.0, 1.3, 1.3, 1.0, 20.0), kitchen, &[], false, false);
         assert_eq!(r[0].0, "microwave", "{r:?}");
-        // Un hervidor en el total de la casa no pasa a ser un horno.
+        // A kettle on the home's total doesn't become an oven.
         assert_ne!(best(f(2100.0, 3.0, 3.0, 1.0, 20.0), &[]).0, "oven");
     }
 
     #[test]
     fn other_teaches_what_not_to_confuse() {
-        // Un hervidor, y una casa donde la vitro ya se conoce.
+        // A kettle, and a home where the hob is already known.
         let kettle = f(1700.0, 4.0, 5.0, 2.0, 25.0);
         let hob = |k: f64| ("hob".to_owned(), f(1500.0 * k, 12.0 * k, 16.0 * k, 5.0, 25.0));
         let mut examples = vec![hob(0.7), hob(1.0), hob(1.3)];
@@ -215,7 +215,7 @@ mod tests {
         examples.push(("other".to_owned(), f(1650.0, 4.2, 5.0, 2.0, 25.0)));
         assert!(p(&kettle, &examples) < before / 2.0, "{before} {}", p(&kettle, &examples));
         assert_eq!(p(&hob(1.1).1, &examples), usual, "lo que se parece a la vitro no cambia");
-        // Un «Otro» equivocado encima de un ejemplo bueno tampoco lo tapa.
+        // A mistaken «Otro» on top of a good example doesn't hide it either.
         examples.push(("other".to_owned(), hob(1.0).1));
         assert_eq!(p(&hob(1.0).1, &examples), p(&hob(1.0).1, &examples[..3]));
     }
@@ -240,7 +240,7 @@ mod tests {
 
     #[test]
     fn examples_teach_and_unlock_certainty() {
-        // Un lavavajillas raro, con un solo calentamiento corto.
+        // An unusual dishwasher, with a single short heating phase.
         let odd = f(1500.0, 8.0, 8.0, 1.0, 20.0);
         let example = |k: f64| ("dishwasher".to_owned(), f(1500.0 * k, 8.0 * k, 8.0 * k, 1.0, 20.0));
         let p = |n: usize| {

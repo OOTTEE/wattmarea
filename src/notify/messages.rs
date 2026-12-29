@@ -1,4 +1,4 @@
-//! Textos de los avisos y de las respuestas del bot.
+//! Texts of the notifications and of the bot's replies.
 
 use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
@@ -29,7 +29,7 @@ fn hhmm(t: DateTime<Utc>, zone: &Zone) -> String {
     t.with_timezone(&zone.tz).format("%H:%M").to_string()
 }
 
-/// Precios de un día, con gráfica. `prices` no puede estar vacío.
+/// A day's prices, with a chart. `prices` can't be empty.
 pub async fn day_prices(zone: &Zone, date: NaiveDate, prices: &[PricePoint], factor: Decimal) -> Message {
     let rows: Vec<(String, Decimal)> =
         prices.iter().map(|p| (hhmm(p.starts_at, zone), final_kwh(p.price_mwh, factor))).collect();
@@ -52,13 +52,13 @@ pub async fn day_prices(zone: &Zone, date: NaiveDate, prices: &[PricePoint], fac
         .collect();
     let image = match tokio::task::spawn_blocking(move || chart::render(date, &bars)).await {
         Ok(Ok(png)) => Some(png),
-        // Sin gráfica, el texto sigue siendo útil.
+        // Without a chart, the text is still useful.
         Ok(Err(e)) => {
-            tracing::error!(error = format!("{e:#}"), "no se pudo dibujar la gráfica");
+            tracing::error!(error = format!("{e:#}"), "could not draw the chart");
             None
         }
         Err(e) => {
-            tracing::error!(error = %e, "no se pudo dibujar la gráfica");
+            tracing::error!(error = %e, "could not draw the chart");
             None
         }
     };
@@ -75,7 +75,7 @@ pub async fn day_prices(zone: &Zone, date: NaiveDate, prices: &[PricePoint], fac
     }
 }
 
-/// Precio de este momento y la hora más barata que queda hoy.
+/// The price right now and the cheapest hour left today.
 pub fn now(zone: &Zone, current: &PricePoint, today: &[PricePoint], factor: Decimal) -> Message {
     let value = |p: &PricePoint| final_kwh(p.price_mwh, factor);
     let taxes = value(current) - final_kwh(current.price_mwh, Decimal::ONE);
@@ -114,7 +114,7 @@ fn notes(t: &Total) -> String {
     s
 }
 
-/// Resumen del gasto de un día completo. `None` si no hay datos.
+/// Summary of a full day's spending. `None` if there is no data.
 pub fn summary(zone: &Zone, date: NaiveDate, hours: &[HourCost]) -> Option<Message> {
     if hours.is_empty() {
         return None;
@@ -147,7 +147,7 @@ pub fn summary(zone: &Zone, date: NaiveDate, hours: &[HourCost]) -> Option<Messa
     ))
 }
 
-/// El consumo fantasma ha subido y se mantiene.
+/// Standby power has risen and stays up.
 pub fn standby_rise(rise: &Rise) -> Message {
     let (before, now) = (rise.before, rise.now);
     Message::text(

@@ -9,7 +9,7 @@ export function Recipients() {
   const { busy, note, run } = useAction();
   const [adding, setAdding] = useState(false);
   const [kind, setKind] = useState<Recipient["kind"]>("telegram");
-  // Los enlaces solo se muestran al crearlos: el servidor no los guarda.
+  // Links are only shown when created: the server doesn't store them.
   const [links, setLinks] = useState<Record<string, string>>({});
   if (!data) return <section className="panel">{error ?? "Cargando avisos…"}</section>;
 
@@ -75,7 +75,7 @@ export function Recipients() {
                 setAdding(false);
                 return res.url === undefined ? "Añadido." : invited(res.id, res.url);
               } finally {
-                // Si el mail falla, la persona queda en la lista y se puede reenviar.
+                // If the email fails, the person stays in the list and it can be resent.
                 await reload();
               }
             })

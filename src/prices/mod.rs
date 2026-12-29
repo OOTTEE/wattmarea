@@ -36,43 +36,43 @@ pub struct PricePoint {
     pub starts_at: DateTime<Utc>,
     pub duration_secs: i32,
     pub price_mwh: Decimal,
-    /// Peajes y cargos incluidos en `price_mwh`. `None` si la fuente no los separa.
+    /// Tolls and charges included in `price_mwh`. `None` if the source doesn't split them out.
     pub toll_mwh: Option<Decimal>,
     pub currency: String,
     pub source: String,
 }
 
-/// Fuente de precios de un país. Para añadir otro: implementar esto y ampliar `ZONES`.
+/// A country's price source. To add another: implement this and extend `ZONES`.
 #[async_trait]
 pub trait PriceProvider: Send + Sync {
     fn name(&self) -> &'static str;
-    /// `None` si el día todavía no está publicado.
+    /// `None` if the day isn't published yet.
     async fn fetch_day(&self, date: NaiveDate) -> anyhow::Result<Option<Vec<PricePoint>>>;
 }
 
-/// Inicio y fin en UTC de un día local (23, 24 o 25 horas).
+/// Start and end in UTC of a local day (23, 24 or 25 hours).
 pub fn day_bounds(date: NaiveDate, tz: Tz) -> (DateTime<Utc>, DateTime<Utc>) {
     let start = |d: NaiveDate| {
         tz.from_local_datetime(&d.and_time(NaiveTime::MIN))
             .earliest()
-            .expect("la medianoche existe en las zonas admitidas")
+            .expect("midnight exists in the supported zones")
             .to_utc()
     };
     (start(date), start(date + Days::new(1)))
 }
 
-/// Factor de impuestos: el IVA se aplica también sobre el impuesto eléctrico.
+/// Tax factor: VAT also applies to the electricity tax.
 pub fn tax_factor(electricity_tax_pct: Decimal, vat_pct: Decimal) -> Decimal {
     let f = |pct: Decimal| Decimal::ONE + pct / Decimal::ONE_HUNDRED;
     (f(electricity_tax_pct) * f(vat_pct)).round_dp(8)
 }
 
-/// €/MWh sin impuestos → €/kWh final.
+/// €/MWh before taxes → final €/kWh.
 pub fn final_kwh(price_mwh: Decimal, factor: Decimal) -> Decimal {
     (price_mwh / Decimal::ONE_THOUSAND * factor).round_dp(5)
 }
 
-/// Franja de un precio dentro de su día.
+/// Band of a price within its day.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Band {
@@ -91,8 +91,8 @@ impl Band {
     }
 }
 
-/// Divide en tres partes iguales la distancia entre el mínimo y el máximo.
-/// Los impuestos son proporcionales, así que no cambian la franja.
+/// Splits the distance between the minimum and the maximum into three equal parts.
+/// Taxes are proportional, so they don't change the band.
 pub fn bands(prices: &[PricePoint]) -> Vec<Band> {
     bands_of(&prices.iter().map(|p| p.price_mwh).collect::<Vec<_>>())
 }
@@ -116,16 +116,16 @@ pub fn bands_of(prices: &[Decimal]) -> Vec<Band> {
         .collect()
 }
 
-/// Primer día del PVPC con el formato actual. Antes había otra tarifa.
+/// First day of the PVPC in its current format. Before that there was another tariff.
 pub const FIRST_DAY: NaiveDate = NaiveDate::from_ymd_opt(2021, 6, 1).unwrap();
-/// Días que se descargan a la vez.
+/// Days downloaded at the same time.
 const PARALLEL_DAYS: usize = 4;
 
 pub struct PriceService {
-    /// Una descarga de días pasados a la vez: quien espera se encuentra el trabajo hecho.
+    /// One download of past days at a time: whoever waits finds the work done.
     past: tokio::sync::Mutex<()>,
     db: PgPool,
-    /// En orden de preferencia.
+    /// In order of preference.
     providers: Vec<Box<dyn PriceProvider>>,
 }
 
@@ -187,7 +187,7 @@ impl PriceService {
         Ok(covered == (to - from).num_seconds())
     }
 
-    /// Descarga el día si falta en alguna zona. Devuelve si ha quedado completo.
+    /// Downloads the day if any zone is missing it. Returns whether it is now complete.
     pub async fn ensure_day(&self, date: NaiveDate) -> anyhow::Result<bool> {
         for provider in &self.providers {
             if self.all_complete(date).await? && !self.lacks_tolls(date).await? {
@@ -196,18 +196,18 @@ impl PriceService {
             match provider.fetch_day(date).await {
                 Ok(Some(points)) => {
                     self.store(&points).await?;
-                    tracing::info!(%date, source = provider.name(), n = points.len(), "precios guardados");
+                    tracing::info!(%date, source = provider.name(), n = points.len(), "prices stored");
                 }
-                Ok(None) => tracing::debug!(%date, source = provider.name(), "sin publicar"),
+                Ok(None) => tracing::debug!(%date, source = provider.name(), "not published"),
                 Err(e) => {
-                    tracing::warn!(%date, source = provider.name(), error = format!("{e:#}"), "fallo de precios")
+                    tracing::warn!(%date, source = provider.name(), error = format!("{e:#}"), "price source failed")
                 }
             }
         }
         self.all_complete(date).await
     }
 
-    /// Descarga varios días. Se puede interrumpir: lo ya guardado queda.
+    /// Downloads several days. It can be interrupted: what is already stored stays.
     pub async fn ensure_days(&self, dates: &[NaiveDate]) {
         let _turn = self.past.lock().await;
         for chunk in dates.chunks(PARALLEL_DAYS) {
@@ -219,7 +219,7 @@ impl PriceService {
                 if let Some(d) = d
                     && let Err(e) = self.ensure_day(d).await
                 {
-                    tracing::warn!(date = %d, error = format!("{e:#}"), "no se han podido guardar los precios");
+                    tracing::warn!(date = %d, error = format!("{e:#}"), "could not store the prices");
                 }
             };
             tokio::join!(get(days[0]), get(days[1]), get(days[2]), get(days[3]));
@@ -235,7 +235,7 @@ impl PriceService {
         Ok(true)
     }
 
-    /// Se guardó de ESIOS antes de que existiera esa columna. La fuente de reserva nunca los separa.
+    /// Stored from ESIOS before that column existed. The fallback source never splits them.
     async fn lacks_tolls(&self, date: NaiveDate) -> anyhow::Result<bool> {
         let (from, to) = day_bounds(date, ZONES[0].tz);
         Ok(sqlx::query_scalar(
@@ -248,7 +248,7 @@ impl PriceService {
         .await?)
     }
 
-    /// De estos días, los que hay que descargar para tener el precio con sus peajes separados.
+    /// Of these days, the ones to download to have the price with its tolls split out.
     pub async fn incomplete(&self, zone: &Zone, days: &[NaiveDate]) -> anyhow::Result<Vec<NaiveDate>> {
         let mut out = Vec::new();
         for d in days {
@@ -284,14 +284,14 @@ impl PriceService {
     }
 }
 
-/// Convierte los valores de un día, en orden, en tramos de una hora o de 15 minutos.
+/// Turns a day's values, in order, into slots of one hour or 15 minutes.
 fn slots(
     date: NaiveDate,
     zone: &'static str,
     source: &str,
     values: &[Decimal],
 ) -> anyhow::Result<Vec<PricePoint>> {
-    let zone = Zone::find(zone).context("zona desconocida")?;
+    let zone = Zone::find(zone).context("unknown zone")?;
     let (from, to) = day_bounds(date, zone.tz);
     let total = (to - from).num_seconds();
     let n = values.len() as i64;
@@ -300,7 +300,7 @@ fn slots(
     } else if n * 900 == total {
         900
     } else {
-        anyhow::bail!("{n} valores no cubren el día {date}");
+        anyhow::bail!("{n} values do not cover the day {date}");
     };
     Ok(values
         .iter()

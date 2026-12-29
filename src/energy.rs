@@ -1,4 +1,4 @@
-//! Reparto del consumo por horas y cálculo del coste.
+//! Spreads usage over the hours and calculates its cost.
 
 use std::collections::BTreeMap;
 
@@ -13,7 +13,7 @@ use crate::{
     shelly::Reading,
 };
 
-/// Si pasa más tiempo entre lecturas, el reparto por horas es una estimación.
+/// If more time passes between readings, the hourly split is an estimate.
 const MAX_GAP: TimeDelta = TimeDelta::minutes(15);
 
 #[derive(Debug, Clone, PartialEq)]
@@ -23,8 +23,8 @@ pub struct Share {
     pub estimated: bool,
 }
 
-/// Reparte la diferencia del contador según el tiempo que cae en cada hora.
-/// Si el contador baja (reinicio), no se cuenta nada y la lectura es la nueva base.
+/// Spreads the counter difference by the time that falls in each hour.
+/// If the counter goes down (a reset), nothing is counted and the reading is the new baseline.
 pub fn allocate(prev: (DateTime<Utc>, f64), now: (DateTime<Utc>, f64)) -> Vec<Share> {
     let (t0, wh0) = prev;
     let (t1, wh1) = now;
@@ -37,7 +37,7 @@ pub fn allocate(prev: (DateTime<Utc>, f64), now: (DateTime<Utc>, f64)) -> Vec<Sh
     let mut out = Vec::new();
     let mut start = t0;
     while start < t1 {
-        let hour = start.duration_trunc(TimeDelta::hours(1)).expect("hora en rango");
+        let hour = start.duration_trunc(TimeDelta::hours(1)).expect("hour in range");
         let end = (hour + TimeDelta::hours(1)).min(t1);
         out.push(Share { hour, wh: delta * (end - start).as_seconds_f64() / span, estimated });
         start = end;
@@ -45,7 +45,7 @@ pub fn allocate(prev: (DateTime<Utc>, f64), now: (DateTime<Utc>, f64)) -> Vec<Sh
     out
 }
 
-/// Guarda una lectura y suma su consumo a las horas correspondientes.
+/// Stores a reading and adds its usage to the corresponding hours.
 pub async fn record(
     db: &PgPool,
     user: Uuid,
@@ -54,7 +54,7 @@ pub async fn record(
     reading: &Reading,
 ) -> anyhow::Result<()> {
     let mut tx = db.begin().await?;
-    // Bloquea la fila: dos lecturas a la vez no pueden contar el mismo consumo.
+    // Locks the row: two simultaneous readings can't count the same usage.
     let row: Option<(String, Decimal, Decimal, bool)> = sqlx::query_as(
         "SELECT u.zone, u.electricity_tax_pct, u.vat_pct, d.role = 'main'
          FROM devices d JOIN users u ON u.id = d.user_id
@@ -65,7 +65,7 @@ pub async fn record(
     .fetch_optional(&mut *tx)
     .await?;
     let Some((zone, etax, vat, main)) = row else {
-        return Ok(()); // El usuario ha cambiado de medidor entretanto.
+        return Ok(()); // The user has changed meters in the meantime.
     };
     let prev: Option<(DateTime<Utc>, f64)> = sqlx::query_as(
         "SELECT taken_at, total_wh FROM energy_samples WHERE device_id = $1 ORDER BY taken_at DESC LIMIT 1",
@@ -78,7 +78,7 @@ pub async fn record(
     }
     let shares = prev.map(|p| allocate(p, (at, reading.total_wh))).unwrap_or_default();
     if let Some(z) = Zone::find(&zone).filter(|_| main) {
-        // Consumo atrasado en un día ya cerrado: se reabre y se vuelve a calcular.
+        // Late usage on an already closed day: it is reopened and recalculated.
         let days: Vec<NaiveDate> = shares.iter().map(|s| s.hour.with_timezone(&z.tz).date_naive()).collect();
         sqlx::query("DELETE FROM energy_daily WHERE user_id = $1 AND day = ANY($2)")
             .bind(user)
@@ -88,7 +88,7 @@ pub async fn record(
     }
     for s in shares {
         if !main {
-            // Ya está dentro del total de la casa: se guarda aparte y no se suma.
+            // It is already inside the home's total: stored separately and not added.
             sqlx::query(
                 "INSERT INTO device_hourly (device_id, hour, wh) VALUES ($1, $2, $3)
                  ON CONFLICT (device_id, hour) DO UPDATE SET wh = device_hourly.wh + excluded.wh",
@@ -134,9 +134,9 @@ pub struct HourCost {
     pub hour: DateTime<Utc>,
     pub wh: f64,
     pub estimated: bool,
-    /// `None` si no hay precio para esa hora.
+    /// `None` if there is no price for that hour.
     pub cost: Option<Decimal>,
-    /// El mismo coste sin impuestos.
+    /// The same cost before taxes.
     pub cost_base: Option<Decimal>,
 }
 
@@ -149,15 +149,15 @@ pub async fn hours(
     fetch_hours(db, user, from, to, None).await
 }
 
-/// Una pinza excluida del total, con todas las etapas en que lo ha estado.
+/// A clamp excluded from the total, with every stage in which it has been.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct Device {
-    /// Identificador de Shelly en minúsculas.
+    /// Shelly identifier in lowercase.
     pub shelly_id: String,
     pub channel: i16,
     pub name: String,
     pub appliances: Vec<String>,
-    /// Sigue midiendo aparte.
+    /// Still measuring separately.
     pub active: bool,
     pub since: Option<DateTime<Utc>>,
     pub power_at: Option<DateTime<Utc>>,
@@ -190,7 +190,7 @@ pub struct DeviceHour {
     pub hour: HourCost,
 }
 
-/// Consumo por hora de las pinzas excluidas, con el precio y los impuestos de esa hora en la casa.
+/// Hourly usage of the excluded clamps, with the home's price and taxes for that hour.
 pub async fn device_hours(
     db: &PgPool,
     user: Uuid,
@@ -223,7 +223,7 @@ pub async fn device_hours(
     .await?)
 }
 
-/// Con `open_days_in`, omite las horas de los días ya cerrados en `energy_daily`.
+/// With `open_days_in`, skips the hours of the days already closed in `energy_daily`.
 async fn fetch_hours(
     db: &PgPool,
     user: Uuid,
@@ -258,12 +258,12 @@ pub struct Total {
     pub kwh: f64,
     pub cost: Decimal,
     pub cost_base: Decimal,
-    /// Potencia, bono social y contador, con impuestos. No está en `cost`; solo en totales de días.
+    /// Contracted power, social discount and meter, with taxes. Not in `cost`; only in day totals.
     pub fixed: Decimal,
     pub estimated: bool,
-    /// Consumo sin precio conocido: no está incluido en `cost`.
+    /// Usage with no known price: not included in `cost`.
     pub kwh_without_price: f64,
-    /// Horas con datos.
+    /// Hours with data.
     pub hours: i64,
 }
 
@@ -301,7 +301,7 @@ impl Total {
 }
 
 impl Total {
-    /// Lo que queda al quitar `part`. Nunca es negativo: las lecturas de dos pinzas no son simultáneas.
+    /// What is left after removing `part`. Never negative: two clamps' readings aren't simultaneous.
     pub fn minus(&self, part: &Total) -> Self {
         let left = |a: Decimal, b: Decimal| (a - b).max(Decimal::ZERO);
         Self {
@@ -315,7 +315,7 @@ impl Total {
     }
 }
 
-/// Totales por día: los cerrados salen de `energy_daily`; el resto se calcula por horas.
+/// Totals per day: closed ones come from `energy_daily`; the rest are calculated from the hours.
 pub async fn days(
     db: &PgPool,
     user: Uuid,
@@ -324,7 +324,7 @@ pub async fn days(
     to: NaiveDate,
 ) -> anyhow::Result<BTreeMap<NaiveDate, Total>> {
     let start = |d| day_bounds(d, zone.tz).0;
-    // Primero las horas: si un día se cierra entre las dos consultas, no se pierde.
+    // Hours first: if a day closes between the two queries, it isn't lost.
     let open = fetch_hours(db, user, start(from), start(to), Some(zone)).await?;
     let mut out: BTreeMap<NaiveDate, Total> = BTreeMap::new();
     for h in &open {
@@ -345,8 +345,8 @@ pub async fn days(
     Ok(out)
 }
 
-/// Fija el total de los días terminados que tienen todos sus precios.
-/// Espera a una lectura posterior del medidor: antes puede faltar consumo del día.
+/// Fixes the total of the finished days that have all their prices.
+/// Waits for a later meter reading: before that, some of the day's usage may be missing.
 pub async fn close_days(db: &PgPool, zone: &Zone, now: DateTime<Utc>) -> anyhow::Result<u64> {
     let r = sqlx::query(
         "INSERT INTO energy_daily (user_id, day, kwh, cost, cost_base, hours, estimated)
@@ -379,7 +379,7 @@ pub async fn close_days(db: &PgPool, zone: &Zone, now: DateTime<Utc>) -> anyhow:
     Ok(r.rows_affected())
 }
 
-/// Primera hora con consumo guardado.
+/// First hour with stored usage.
 pub async fn first_hour(db: &PgPool, user: Uuid) -> anyhow::Result<Option<DateTime<Utc>>> {
     Ok(sqlx::query_scalar("SELECT min(hour) FROM energy_hourly WHERE user_id = $1")
         .bind(user)
@@ -387,8 +387,8 @@ pub async fn first_hour(db: &PgPool, user: Uuid) -> anyhow::Result<Option<DateTi
         .await?)
 }
 
-/// Potencia de la casa en cada lectura. Con varios medidores generales se suman las lecturas
-/// de la misma pasada; si falta alguno, ese momento se omite para no dibujar una caída falsa.
+/// The home's power at each reading. With several main meters, readings from the same pass
+/// are added up; if any is missing, that moment is skipped so as not to draw a false drop.
 pub async fn samples(
     db: &PgPool,
     user: Uuid,
@@ -411,7 +411,7 @@ pub async fn samples(
     .await?)
 }
 
-/// Última potencia de la casa, con la hora de la lectura más antigua si hay varios medidores.
+/// The home's latest power, with the time of the oldest reading if there are several meters.
 pub async fn last_power(db: &PgPool, user: Uuid) -> anyhow::Result<Option<(DateTime<Utc>, f64)>> {
     let (at, power): (Option<DateTime<Utc>>, Option<f64>) = sqlx::query_as(
         "SELECT min(s.taken_at), sum(s.power_w) FROM devices d CROSS JOIN LATERAL (

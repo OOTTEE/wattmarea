@@ -1,4 +1,4 @@
-//! Asistente de consumo por aparatos: activación y estado de las lecturas rápidas.
+//! Appliance usage assistant: turning it on and the state of the fast readings.
 
 use axum::{
     Json,
@@ -16,17 +16,17 @@ use crate::{
     error::{AppError, AppResult},
 };
 
-/// Últimas 24 horas de los medidores generales.
+/// Last 24 hours of the main meters.
 #[derive(Serialize, sqlx::FromRow)]
 struct Readings {
     count: i64,
     first: Option<DateTime<Utc>>,
     last: Option<DateTime<Utc>>,
-    /// Segundos entre datos nuevos de Shelly con la casa por encima de 300 W: mediana y percentil 90.
-    /// Por debajo la potencia apenas cambia y el dato engañaría.
+    /// Seconds between new Shelly values with the home above 300 W: median and 90th percentile.
+    /// Below that, power barely changes and the figure would be misleading.
     refresh_median: Option<f64>,
     refresh_p90: Option<f64>,
-    /// Cambios en los que se basa.
+    /// Changes it is based on.
     changes: i64,
     has_apparent: bool,
     has_voltage: bool,
@@ -39,7 +39,7 @@ pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Value>
     .bind(user.id)
     .fetch_one(&s.db)
     .await?;
-    // Telegram ya vinculados: solo a ellos se les puede preguntar.
+    // Already linked Telegram chats: only they can be asked.
     let people: Vec<(Uuid, String)> = sqlx::query_as(
         "SELECT id, name FROM notification_channels
          WHERE user_id = $1 AND kind = 'telegram' AND verified_at IS NOT NULL ORDER BY name, id",
@@ -84,9 +84,9 @@ pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Value>
 #[derive(Deserialize)]
 pub struct Update {
     enabled: bool,
-    /// Aparatos que hay en casa. Sin valor no cambian; vacío, todos los conocidos.
+    /// Appliances in the home. With no value they don't change; empty means all known ones.
     appliances: Option<Vec<String>>,
-    /// Telegram al que se pregunta. Sin valor no cambia; vacío, a nadie.
+    /// Telegram chat to ask. With no value it doesn't change; empty means nobody.
     channel: Option<String>,
 }
 
@@ -119,7 +119,7 @@ pub async fn update(user: User, State(s): State<AppState>, Json(r): Json<Update>
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Usos de aparatos de los últimos 14 días y aciertos.
+/// Appliance uses over the last 14 days, and accuracy.
 pub async fn activations(user: User, State(s): State<AppState>) -> AppResult<Json<Value>> {
     let list = assistant::recent(&s.db, user.id, Utc::now() - TimeDelta::days(14)).await?;
     let enabled: bool = sqlx::query_scalar("SELECT assistant_enabled FROM users WHERE id = $1")
@@ -142,7 +142,7 @@ pub async fn activations(user: User, State(s): State<AppState>) -> AppResult<Jso
 
 #[derive(Deserialize)]
 pub struct Label {
-    /// Sin valor, se quita la respuesta.
+    /// With no value, the answer is removed.
     kind: Option<String>,
 }
 
@@ -161,7 +161,7 @@ pub async fn label(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Borra lo que ha guardado el asistente. El histórico de consumo no se toca.
+/// Deletes what the assistant has stored. The usage history isn't touched.
 pub async fn clear(user: User, State(s): State<AppState>) -> AppResult<StatusCode> {
     let mut tx = s.db.begin().await?;
     for sql in [

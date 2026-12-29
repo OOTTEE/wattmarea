@@ -1,5 +1,5 @@
-# Las mismas comprobaciones que en local: ./check.sh
-name: Comprobar
+# The same checks as locally: ./check.sh
+name: Check
 on:
   push:
     branches: [main]
@@ -29,13 +29,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # check.sh compara las migraciones con origin/main.
+          # check.sh compares the migrations with origin/main.
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-      - name: Rust estable
+      - name: Stable Rust
         run: |
           rustup toolchain install stable --profile minimal --component clippy,rustfmt
           rustup default stable
@@ -49,7 +49,7 @@ jobs:
           restore-keys: cargo-${{ runner.os }}-${{ env.RUST }}-
       - run: ./check.sh
 
-  # Aparte de check.sh: el resultado depende de los avisos publicados hoy, no solo del código.
+  # Separate from check.sh: the result depends on the advisories published today, not only on the code.
   dependencies:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
