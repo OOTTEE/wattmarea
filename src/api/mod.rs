@@ -100,6 +100,8 @@ fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(shelly::put_tariff, shelly::delete_tariff))
         .routes(routes!(shelly::add_meter))
         .routes(routes!(shelly::test_meter))
+        .routes(routes!(shelly::discover))
+        .routes(routes!(shelly::change_source))
         .routes(routes!(shelly::update_meter, shelly::remove_meter))
         .routes(routes!(assistant::get, assistant::update, assistant::clear))
         .routes(routes!(assistant::activations))

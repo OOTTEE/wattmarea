@@ -452,6 +452,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/shelly/local/discover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Searches the home network for Shelly devices. It takes a few seconds. */
+        post: operations["discover_shelly"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/shelly/meters": {
         parameters: {
             query?: never;
@@ -499,6 +516,23 @@ export interface paths {
         post?: never;
         /** Retires the meter and keeps its readings. With the last one, the key is deleted too. */
         delete: operations["remove_meter"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/shelly/meters/{id}/source": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Changes where a meter is read from, with its device's other clamps. It keeps their history. */
+        put: operations["change_meter_source"];
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -960,6 +994,14 @@ export interface components {
             /** @description For the user to read, in Spanish. */
             error: string;
         };
+        /** @description A Shelly found on the network. */
+        FoundShelly: {
+            address: string;
+            model: string;
+            needs_password: boolean;
+            /** @description It can be read on the network: only the first generation. */
+            supported: boolean;
+        };
         Heat: {
             /** Format: date-time */
             from: string;
@@ -1000,6 +1042,12 @@ export interface components {
         };
         /** @enum {string} */
         LineKind: "peak" | "flat" | "valley" | "margin" | "market" | "fixed" | "peak_price" | "flat_price" | "valley_price";
+        LocalAccess: {
+            address: string;
+            /** @description Empty if the device doesn't ask for one. */
+            password?: string;
+            user?: string;
+        };
         Me: {
             /** Format: double */
             electricity_tax_pct: number;
@@ -1012,6 +1060,8 @@ export interface components {
             zones: components["schemas"]["ZoneName"][];
         };
         Meter: {
+            /** @description Address on the home network. Empty if it is read through the cloud. */
+            address: string | null;
             appliances: components["schemas"]["Appliance"][];
             /** Format: int32 */
             channel: number;
@@ -1033,7 +1083,9 @@ export interface components {
         /** @description Without a server or key, the account's existing ones are used. */
         MeterAccess: {
             auth_key?: string;
-            device_id: string;
+            /** @description Not needed on the home network: the device itself says which one it is. */
+            device_id?: string;
+            local?: components["schemas"]["LocalAccess"] | null;
             server?: string;
         };
         MeterNew: components["schemas"]["MeterAccess"] & components["schemas"]["MeterSettings"] & {
@@ -1261,6 +1313,8 @@ export interface components {
             last_tariff_price: number | null;
             /** Format: date-time */
             last_tariff_slot: string | null;
+            /** @description The home network can be searched, and its meters read without the cloud. */
+            local_network: boolean;
             meters: components["schemas"]["Meter"][];
             /** @description Server of the stored key, if any. */
             server: string | null;
@@ -1435,6 +1489,7 @@ export type EnergyHistory = components['schemas']['EnergyHistory'];
 export type EnergyPrices = components['schemas']['EnergyPrices'];
 export type EnergyView = components['schemas']['EnergyView'];
 export type Error = components['schemas']['Error'];
+export type FoundShelly = components['schemas']['FoundShelly'];
 export type Heat = components['schemas']['Heat'];
 export type Hits = components['schemas']['Hits'];
 export type HourTotal = components['schemas']['HourTotal'];
@@ -1442,6 +1497,7 @@ export type Identified = components['schemas']['Identified'];
 export type Invitation = components['schemas']['Invitation'];
 export type Label = components['schemas']['Label'];
 export type LineKind = components['schemas']['LineKind'];
+export type LocalAccess = components['schemas']['LocalAccess'];
 export type Me = components['schemas']['Me'];
 export type Meter = components['schemas']['Meter'];
 export type MeterAccess = components['schemas']['MeterAccess'];
@@ -3395,6 +3451,44 @@ export interface operations {
             };
         };
     };
+    discover_shelly: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FoundShelly"][];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     add_meter: {
         parameters: {
             query?: never;
@@ -3678,6 +3772,94 @@ export interface operations {
             };
             /** @description Not Found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    change_meter_source: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Meter */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MeterAccess"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Payload Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unsupported Media Type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

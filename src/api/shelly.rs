@@ -6,6 +6,7 @@ use axum::{
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
+use sqlx::PgConnection;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -17,7 +18,11 @@ use crate::{
     error::{AppError, AppResult},
     jobs,
     meters::{APPLIANCES, Reading},
-    shelly::{MAX_DEVICES, parse_auth_key, parse_server, parse_tariff_url},
+    shelly::{
+        MAX_DEVICES,
+        local::{FoundShelly, LocalNetwork, parse_login, same_device},
+        parse_auth_key, parse_server, parse_tariff_url,
+    },
 };
 
 /// Connection state. It never includes the key or the tariff URL.
@@ -30,6 +35,9 @@ pub struct Status {
     last_tariff_error: Option<String>,
     /// Server of the stored key, if any.
     server: Option<String>,
+    /// The home network can be searched, and its meters read without the cloud.
+    #[sqlx(skip)]
+    local_network: bool,
     #[sqlx(skip)]
     meters: Vec<Meter>,
 }
@@ -44,6 +52,8 @@ struct Meter {
     appliances: Vec<String>,
     device_id: String,
     channel: i16,
+    /// Address on the home network. Empty if it is read through the cloud.
+    address: Option<String>,
     /// Last power read. Negative if the clamp is reversed or power is exported to the grid.
     power_w: Option<f64>,
     last_poll_at: Option<DateTime<Utc>>,
@@ -69,15 +79,17 @@ pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Status
     .fetch_one(&s.db)
     .await?;
     let meters = sqlx::query_as(
-        "SELECT id, name, role = 'sub' AS excluded, appliances, external_id AS device_id, channel,
-                last_poll_at, last_poll_error,
+        "SELECT d.id, d.name, d.role = 'sub' AS excluded, d.appliances, d.external_id AS device_id, d.channel,
+                CASE WHEN c.kind = 'shelly_local' THEN c.server END AS address, last_poll_at, last_poll_error,
                 (SELECT power_w FROM energy_samples WHERE device_id = d.id ORDER BY taken_at DESC LIMIT 1) AS power_w
-         FROM devices d WHERE user_id = $1 AND retired_at IS NULL ORDER BY role, name, id",
+         FROM devices d JOIN sources c ON c.id = d.source_id
+         WHERE d.user_id = $1 AND d.retired_at IS NULL ORDER BY d.role, d.name, d.id",
     )
     .bind(user.id)
     .fetch_all(&s.db)
     .await?;
-    Ok(Json(Status { meters, ..status }))
+    let local_network = s.config.searchable_network().is_some();
+    Ok(Json(Status { meters, local_network, ..status }))
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -140,18 +152,54 @@ pub struct MeterAccess {
     server: String,
     #[serde(default)]
     auth_key: String,
+    /// Not needed on the home network: the device itself says which one it is.
+    #[serde(default)]
     device_id: String,
+    /// To read it on the home network instead of through the cloud.
+    #[serde(default)]
+    local: Option<LocalAccess>,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct LocalAccess {
+    address: String,
+    #[serde(default)]
+    user: String,
+    /// Empty if the device doesn't ask for one.
+    #[serde(default)]
+    password: String,
 }
 
 struct Access {
+    kind: &'static str,
     server: String,
     key: String,
     device: String,
     readings: Vec<Reading>,
 }
 
+fn searchable(s: &AppState) -> AppResult<LocalNetwork> {
+    s.config
+        .searchable_network()
+        .ok_or_else(|| AppError::bad("La lectura por la red local está desactivada en este servidor."))
+}
+
+impl LocalAccess {
+    async fn read(&self, s: &AppState) -> AppResult<Access> {
+        let bad = |e: anyhow::Error| AppError::bad(format!("{e:#}"));
+        let network = searchable(s)?;
+        let server = network.parse_address(&self.address).map_err(|e| AppError::bad(e.to_string()))?;
+        let key = parse_login(&self.user, &self.password).map_err(bad)?;
+        let (device, readings) = s.shelly.read_local(Some(network), &server, &key).await.map_err(bad)?;
+        Ok(Access { kind: "shelly_local", server, key, device, readings })
+    }
+}
+
 impl MeterAccess {
     async fn read(&self, s: &AppState, user: Uuid) -> AppResult<Access> {
+        if let Some(local) = &self.local {
+            return local.read(s).await;
+        }
         let (server, key) = if self.server.trim().is_empty() && self.auth_key.trim().is_empty() {
             let saved: Option<(String, Vec<u8>)> = sqlx::query_as(
                 "SELECT server, auth_key_enc FROM sources
@@ -175,8 +223,63 @@ impl MeterAccess {
         }
         let readings =
             s.shelly.read(&server, &key, &device).await.map_err(|e| AppError::bad(format!("{e:#}")))?;
-        Ok(Access { server, key, device, readings })
+        Ok(Access { kind: "shelly_cloud", server, key, device, readings })
     }
+}
+
+/// Locks the account: two simultaneous changes to its meters can't break the maximum or repeat one.
+async fn lock(tx: &mut PgConnection, user: Uuid) -> sqlx::Result<()> {
+    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE").bind(user).execute(tx).await?;
+    Ok(())
+}
+
+/// Stores the access to the source. The cloud is one per account; on the network, one per address.
+async fn save_source(s: &AppState, tx: &mut PgConnection, user: Uuid, a: &Access) -> AppResult<Uuid> {
+    let sql = match a.kind {
+        "shelly_local" => {
+            "INSERT INTO sources (user_id, kind, server, auth_key_enc) VALUES ($1, 'shelly_local', $2, $3)
+             ON CONFLICT (user_id, server) WHERE kind = 'shelly_local' DO UPDATE SET
+               auth_key_enc = excluded.auth_key_enc, failures = 0, retry_at = NULL RETURNING id"
+        }
+        _ => {
+            "INSERT INTO sources (user_id, kind, server, auth_key_enc) VALUES ($1, 'shelly_cloud', $2, $3)
+             ON CONFLICT (user_id) WHERE kind = 'shelly_cloud' DO UPDATE SET server = excluded.server,
+               auth_key_enc = excluded.auth_key_enc, failures = 0, retry_at = NULL RETURNING id"
+        }
+    };
+    let enc = s.cipher.encrypt(user, "auth_key", &a.key)?;
+    Ok(sqlx::query_scalar(sql).bind(user).bind(&a.server).bind(enc).fetch_one(tx).await?)
+}
+
+/// Deletes the keys of the sources left without active meters, and the local ones nobody has used.
+async fn forget_unused(tx: &mut PgConnection, user: Uuid) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE sources c SET server = NULL, auth_key_enc = NULL WHERE user_id = $1
+           AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.source_id = c.id AND d.retired_at IS NULL)",
+    )
+    .bind(user)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "DELETE FROM sources c WHERE user_id = $1 AND kind = 'shelly_local'
+           AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.source_id = c.id)",
+    )
+    .bind(user)
+    .execute(tx)
+    .await?;
+    Ok(())
+}
+
+/// Searches the home network for Shelly devices. It takes a few seconds.
+#[utoipa::path(
+    post,
+    path = "/shelly/local/discover",
+    operation_id = "discover_shelly",
+    tag = "Shelly",
+    responses((status = 200, body = Vec<FoundShelly>)),
+)]
+pub async fn discover(_: User, State(s): State<AppState>) -> AppResult<Json<Vec<FoundShelly>>> {
+    Ok(Json(s.shelly.discover(searchable(&s)?).await?))
 }
 
 /// Reads every channel of a device without storing anything.
@@ -263,34 +366,26 @@ pub async fn add_meter(
         .iter()
         .find(|x| x.channel == r.channel)
         .ok_or_else(|| AppError::bad("El canal no existe."))?;
-    let enc = s.cipher.encrypt(user.id, "auth_key", &a.key)?;
     let now = Utc::now();
     let mut tx = s.db.begin().await?;
-    // Locks the account: two simultaneous additions can't exceed the maximum.
-    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE").bind(user.id).execute(&mut *tx).await?;
-    let count: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM devices WHERE user_id = $1 AND retired_at IS NULL")
+    lock(&mut tx, user.id).await?;
+    let active: Vec<(String, i16)> =
+        sqlx::query_as("SELECT external_id, channel FROM devices WHERE user_id = $1 AND retired_at IS NULL")
             .bind(user.id)
-            .fetch_one(&mut *tx)
+            .fetch_all(&mut *tx)
             .await?;
-    if count >= MAX_DEVICES as i64 {
+    // The same clamp through the cloud and on the network would count twice.
+    if active.iter().any(|(id, channel)| *channel == r.channel && same_device(id, &a.device)) {
+        return Err(AppError::bad("Ese canal ya está añadido."));
+    }
+    if active.len() >= MAX_DEVICES {
         return Err(AppError::bad(format!("Hay un máximo de {MAX_DEVICES} medidores.")));
     }
-    let source: Uuid = sqlx::query_scalar(
-        "INSERT INTO sources (user_id, kind, server, auth_key_enc) VALUES ($1, 'shelly_cloud', $2, $3)
-         ON CONFLICT (user_id, kind) DO UPDATE SET server = excluded.server,
-           auth_key_enc = excluded.auth_key_enc, failures = 0, retry_at = NULL RETURNING id",
-    )
-    .bind(user.id)
-    .bind(&a.server)
-    .bind(enc)
-    .fetch_one(&mut *tx)
-    .await?;
-    let id: Option<Uuid> = sqlx::query_scalar(
+    let source = save_source(&s, &mut tx, user.id, &a).await?;
+    let id: Uuid = sqlx::query_scalar(
         "INSERT INTO devices (user_id, source_id, external_id, channel, name, role, appliances,
                               created_at, last_poll_at)
-         VALUES ($1, $8, $2, $3, $4, $5, $6, $7, $7)
-         ON CONFLICT (user_id, lower(external_id), channel) WHERE retired_at IS NULL DO NOTHING RETURNING id",
+         VALUES ($1, $8, $2, $3, $4, $5, $6, $7, $7) RETURNING id",
     )
     .bind(user.id)
     .bind(&a.device)
@@ -300,13 +395,66 @@ pub async fn add_meter(
     .bind(appliances)
     .bind(now)
     .bind(source)
-    .fetch_optional(&mut *tx)
+    .fetch_one(&mut *tx)
     .await?;
-    let id = id.ok_or_else(|| AppError::bad("Ese canal ya está añadido."))?;
     tx.commit().await?;
     // The check has already read the counter: it serves as the first baseline.
     energy::record(&s.db, user.id, id, now, reading).await?;
     Ok(Json(Created { id }))
+}
+
+/// Changes where a meter is read from, with its device's other clamps. It keeps their history.
+#[utoipa::path(
+    put,
+    path = "/shelly/meters/{id}/source",
+    operation_id = "change_meter_source",
+    tag = "Shelly",
+    params(("id" = Uuid, Path, description = "Meter")),
+    responses((status = 204), (status = 404)),
+)]
+pub async fn change_source(
+    user: User,
+    State(s): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(mut r): Json<MeterAccess>,
+) -> AppResult<StatusCode> {
+    let device: Option<String> = sqlx::query_scalar(
+        "SELECT external_id FROM devices WHERE id = $1 AND user_id = $2 AND retired_at IS NULL",
+    )
+    .bind(id)
+    .bind(user.id)
+    .fetch_optional(&s.db)
+    .await?;
+    let Some(device) = device else { return found(0) };
+    // Through the cloud it is asked by its own identifier: it can't become another device.
+    r.device_id.clone_from(&device);
+    let a = r.read(&s, user.id).await?;
+    if !same_device(&device, &a.device) {
+        return Err(AppError::bad("En esa dirección hay otro Shelly, no el de este medidor."));
+    }
+    let now = Utc::now();
+    let mut tx = s.db.begin().await?;
+    lock(&mut tx, user.id).await?;
+    let source = save_source(&s, &mut tx, user.id, &a).await?;
+    let moved: Vec<(Uuid, i16)> = sqlx::query_as(
+        "UPDATE devices SET source_id = $3, last_poll_error = NULL, last_poll_at = $4
+         WHERE user_id = $1 AND lower(external_id) = lower($2) AND retired_at IS NULL RETURNING id, channel",
+    )
+    .bind(user.id)
+    .bind(&device)
+    .bind(source)
+    .bind(now)
+    .fetch_all(&mut *tx)
+    .await?;
+    forget_unused(&mut tx, user.id).await?;
+    tx.commit().await?;
+    // It is the same counter: what was used since the last reading is counted once.
+    for (id, channel) in &moved {
+        if let Some(reading) = a.readings.iter().find(|x| x.channel == *channel) {
+            energy::record(&s.db, user.id, *id, now, reading).await?;
+        }
+    }
+    found(moved.len() as u64)
 }
 
 /// Changes a meter's name, appliances and whether it adds to the total.
@@ -385,7 +533,7 @@ pub async fn remove_meter(
     Path(id): Path<Uuid>,
 ) -> AppResult<StatusCode> {
     let mut tx = s.db.begin().await?;
-    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE").bind(user.id).execute(&mut *tx).await?;
+    lock(&mut tx, user.id).await?;
     let done = sqlx::query(
         "UPDATE devices SET retired_at = now() WHERE id = $1 AND user_id = $2 AND retired_at IS NULL",
     )
@@ -393,13 +541,7 @@ pub async fn remove_meter(
     .bind(user.id)
     .execute(&mut *tx)
     .await?;
-    sqlx::query(
-        "UPDATE sources c SET server = NULL, auth_key_enc = NULL WHERE user_id = $1
-           AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.source_id = c.id AND d.retired_at IS NULL)",
-    )
-    .bind(user.id)
-    .execute(&mut *tx)
-    .await?;
+    forget_unused(&mut tx, user.id).await?;
     tx.commit().await?;
     found(done.rows_affected())
 }

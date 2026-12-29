@@ -54,7 +54,10 @@ Each account has its tariff in `tariffs`, with the moment it starts. Without one
 ## Sending to Shelly and readings
 
 - The price of the account's tariff is sent in €/kWh when the hour changes. Shelly accepts one update per minute at most; the last attempt is stored in the database so that this holds after a restart too.
-- Clamps are read every 5 minutes from the Shelly cloud. Every clamp adds to the total, except excluded ones, whose usage is subtracted from «Resto de la casa». Changing this counts from that moment and doesn't alter the history.
+- Clamps are read every 5 minutes, from the Shelly cloud or on the home network. Every clamp adds to the total, except excluded ones, whose usage is subtracted from «Resto de la casa». Changing this counts from that moment and doesn't alter the history.
+- On the home network, a first-generation Shelly answers over HTTP. The server only connects to `LOCAL_NETWORK`, on port 80, and asks for `/shelly` and `/status`. Devices are searched address by address, because mDNS announcements don't reach inside a container.
+- Every local reading checks the device's MAC: if the router gives its address to another Shelly, the reading is an error and isn't counted.
+- Changing a meter's source keeps the meter. Both sources return the same accumulated counter, so what was used in between is counted once.
 
 ## The advice in Hoy
 

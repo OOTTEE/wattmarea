@@ -3,6 +3,8 @@ use std::{env, net::SocketAddr, path::PathBuf};
 use anyhow::{Context, bail};
 use url::Url;
 
+use crate::shelly::local::LocalNetwork;
+
 pub struct Config {
     pub database_url: String,
     pub bind: SocketAddr,
@@ -17,6 +19,8 @@ pub struct Config {
     pub telegram_base_url: String,
     /// Development only: replaces the Shelly server with a simulator.
     pub shelly_base_url: Option<Url>,
+    /// Home network where a Shelly can be read without its cloud.
+    pub local_network: Option<LocalNetwork>,
 }
 
 fn var(name: &str) -> Option<String> {
@@ -65,7 +69,17 @@ impl Config {
                 .map(|v| v.parse())
                 .transpose()
                 .context("SHELLY_BASE_URL is not valid")?,
+            local_network: var("LOCAL_NETWORK")
+                .map(|v| v.parse())
+                .transpose()
+                .context("LOCAL_NETWORK is not valid")?,
         })
+    }
+
+    /// The network that accounts can search and add meters from. With open registration, none: anyone could
+    /// sign up and look around the home of whoever runs the server. Meters already added are still read.
+    pub fn searchable_network(&self) -> Option<LocalNetwork> {
+        self.local_network.filter(|_| !self.registration_open)
     }
 
     pub fn secure_cookies(&self) -> bool {
