@@ -4,9 +4,9 @@ use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::User;
 use crate::{
     AppState,
+    account::User,
     error::{AppError, AppResult},
     jobs,
     prices::{ZONES, Zone},

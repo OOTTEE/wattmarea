@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::{
     AppState,
-    api::User,
+    account::User,
     assistant,
     crypto::hash_token,
     energy::{self, Total},

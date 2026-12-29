@@ -10,9 +10,9 @@ use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::User;
 use crate::{
     AppState,
+    account::User,
     bill::{self, Contract, SAME_CUT},
     energy,
     error::{AppError, AppResult},

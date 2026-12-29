@@ -9,12 +9,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::User;
 use crate::{
-    AppState, energy,
+    AppState,
+    account::User,
+    energy,
     error::{AppError, AppResult},
     jobs,
-    shelly::{MAX_DEVICES, Reading, parse_auth_key, parse_server, parse_tariff_url},
+    meters::Reading,
+    shelly::{MAX_DEVICES, parse_auth_key, parse_server, parse_tariff_url},
 };
 
 /// Connection state. It never includes the key or the tariff URL.

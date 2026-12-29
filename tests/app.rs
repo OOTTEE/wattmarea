@@ -18,9 +18,10 @@ use wattmarea::{
     bill::{self, Contract},
     bot,
     config::Config,
-    crypto, energy, jobs, notify,
+    crypto, energy, jobs,
+    meters::Reading,
+    notify,
     prices::{PricePoint, PriceProvider, PriceService, ZONES, day_bounds, pvpc::Esios},
-    shelly::Reading,
 };
 use wiremock::{
     Mock, MockServer, ResponseTemplate,

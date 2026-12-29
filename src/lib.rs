@@ -1,3 +1,4 @@
+pub mod account;
 pub mod api;
 pub mod assistant;
 pub mod bill;
@@ -7,6 +8,7 @@ pub mod crypto;
 pub mod energy;
 pub mod error;
 pub mod jobs;
+pub mod meters;
 pub mod notify;
 pub mod prices;
 pub mod ratelimit;

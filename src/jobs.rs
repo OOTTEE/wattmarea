@@ -13,10 +13,10 @@ use uuid::Uuid;
 
 use crate::{
     AppState, assistant, bot, energy,
+    meters::Reading,
     notify::{self, messages},
-    prices::{ZONES, Zone, day_bounds, final_kwh, tax_factor},
-    shelly::{self, Reading},
-    standby,
+    prices::{ZONES, day_bounds, final_kwh, tax_factor},
+    shelly, standby,
 };
 
 /// Shelly accounts read at the same time.
@@ -507,8 +507,4 @@ pub async fn invalidate_tariff(db: &sqlx::PgPool, user: Uuid) -> sqlx::Result<()
     .execute(db)
     .await?;
     Ok(())
-}
-
-pub fn zone_of(id: &str) -> &'static Zone {
-    Zone::find(id).unwrap_or(&ZONES[0])
 }

@@ -67,13 +67,14 @@ Don't run two servers with the same configuration: they clash on Telegram and on
 | Path | Contents |
 |---|---|
 | `src/main.rs`, `lib.rs`, `config.rs` | Startup, `AppState` and environment variables |
+| `src/account.rs`, `meters.rs` | The account with its zone and taxes; what a meter reads, whichever source it comes from |
 | `src/api/` | HTTP routes in `mod.rs`; one file per area |
 | `src/jobs.rs` | Periodic jobs: prices, sending to Shelly, readings, notifications and cleanup |
 | `src/prices/` | Zones, day bounds, `PriceProvider` and PVPC |
 | `src/bill.rs` | Simulated bill; regulated prices are in the `regulated_prices` table |
 | `src/shelly/` | Shelly cloud client |
 | `src/energy.rs`, `usage.rs`, `standby.rs` | Usage and cost, when each appliance is used, standby power |
-| `src/assistant/` | `detect` finds uses, `classify` names them, `known` allocates them, `fridge` estimates the fridge |
+| `src/assistant/` | `detect` finds uses, `classify` names them, `known` allocates them, `fridge` estimates the fridge, `estimates` gives the usage of each one |
 | `src/notify/`, `src/bot.rs` | Messages, PNG chart, email and Telegram; bot commands |
 | `migrations/` | Schema; applied at startup |
 | `.github/workflows/` | `check` on every push to `main` and pull request, including known vulnerabilities in dependencies; `publish` builds the image for x86 and ARM when a tag is pushed |

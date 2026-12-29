@@ -2,6 +2,7 @@
 
 pub mod classify;
 pub mod detect;
+pub mod estimates;
 pub mod fridge;
 pub mod known;
 
@@ -624,7 +625,7 @@ pub async fn ask(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
     .fetch_all(&s.db)
     .await?;
     for p in people {
-        let zone = crate::jobs::zone_of(&p.zone);
+        let zone = crate::account::zone_of(&p.zone);
         let time = now.with_timezone(&zone.tz).time();
         if time < ASK_FROM || time >= ASK_UNTIL {
             continue;
@@ -791,7 +792,7 @@ pub async fn press(
             .bind(id)
             .fetch_one(&mut *tx)
             .await?;
-            let hour = started.with_timezone(&crate::jobs::zone_of(&zone).tz).format("%H:%M");
+            let hour = started.with_timezone(&crate::account::zone_of(&zone).tz).format("%H:%M");
             if kind == "more" {
                 return Ok(Some(Reply {
                     text: format!("¿Qué era lo de las {hour}?"),

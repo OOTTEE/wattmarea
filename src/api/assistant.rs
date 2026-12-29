@@ -10,9 +10,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::User;
 use crate::{
-    AppState, assistant,
+    AppState,
+    account::User,
+    assistant,
     error::{AppError, AppResult},
 };
 
@@ -136,7 +137,7 @@ pub async fn activations(user: User, State(s): State<AppState>) -> AppResult<Jso
         "timezone": user.zone().tz.name(), "sure": assistant::classify::SURE,
         "likely": assistant::classify::LIKELY, "activations": list, "hits": hits,
         "progress": assistant::progress(&s.db, user.id).await?,
-        "identified": super::energy::identified(&s, &user, Utc::now()).await?,
+        "identified": assistant::estimates::identified(&s.db, user.id, Utc::now()).await?,
     })))
 }
 

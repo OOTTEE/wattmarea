@@ -12,9 +12,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{User, auth};
+use super::auth;
 use crate::{
-    AppState, crypto,
+    AppState,
+    account::User,
+    crypto,
     error::{AppError, AppResult},
     notify::{Message, Notifier, add_leave_link},
 };

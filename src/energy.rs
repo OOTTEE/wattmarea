@@ -9,8 +9,8 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::{
+    meters::Reading,
     prices::{Zone, day_bounds, tax_factor},
-    shelly::Reading,
 };
 
 /// If more time passes between readings, the hourly split is an estimate.

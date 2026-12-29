@@ -9,9 +9,10 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::User;
 use crate::{
-    AppState, energy,
+    AppState,
+    account::User,
+    energy,
     error::{AppError, AppResult},
     prices::{FIRST_DAY, PricePoint, bands, bands_of, day_bounds, final_kwh},
 };

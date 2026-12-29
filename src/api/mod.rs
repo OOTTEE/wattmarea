@@ -14,43 +14,23 @@ use axum::{
     routing::{get, post, put},
 };
 use axum_extra::extract::CookieJar;
-use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use tower_http::{
     limit::RequestBodyLimitLayer,
     services::{ServeDir, ServeFile},
     set_header::SetResponseHeaderLayer,
 };
-use uuid::Uuid;
 
 use crate::{
     AppState,
+    account::User,
     crypto::hash_token,
     error::{AppError, AppResult},
-    prices::{Zone, tax_factor},
 };
 
 pub const SESSION_COOKIE: &str = "wattmarea_session";
 
-/// The session's user. Handlers that ask for it require login.
-#[derive(Debug, Clone, sqlx::FromRow)]
-pub struct User {
-    pub id: Uuid,
-    pub email: String,
-    pub zone: String,
-    pub electricity_tax_pct: Decimal,
-    pub vat_pct: Decimal,
-}
-
-impl User {
-    pub fn zone(&self) -> &'static Zone {
-        crate::jobs::zone_of(&self.zone)
-    }
-    pub fn factor(&self) -> Decimal {
-        tax_factor(self.electricity_tax_pct, self.vat_pct)
-    }
-}
-
+/// Handlers that ask for the user require login.
 impl FromRequestParts<AppState> for User {
     type Rejection = AppError;
 
