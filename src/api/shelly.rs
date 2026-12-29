@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use super::{Created, openapi::Appliance};
+use super::Created;
 use crate::{
     AppState,
     account::User,
@@ -17,6 +17,7 @@ use crate::{
     error::{AppError, AppResult},
     jobs,
     meters::{APPLIANCES, Reading},
+    schema::Appliance,
     shelly::{MAX_DEVICES, parse_auth_key, parse_server, parse_tariff_url},
 };
 

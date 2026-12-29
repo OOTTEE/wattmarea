@@ -2,22 +2,22 @@
 //!
 //! Energy prices already include the tolls and charges: on the PVPC they are only split out to show them.
 
+mod store;
+
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Datelike, Days, DurationRound, Months, NaiveDate, TimeDelta, Timelike, Utc, Weekday};
 use rust_decimal::{Decimal, RoundingStrategy::MidpointAwayFromZero};
 use serde::Serialize;
-use sqlx::PgPool;
 use utoipa::ToSchema;
-use uuid::Uuid;
 
 use crate::{
-    account::zone_of,
-    api::openapi::LineKind,
     energy::Total,
     prices::{Zone, day_bounds},
-    tariff::{self, Kind, Tariff},
+    schema::LineKind,
+    tariff::{Kind, Tariff},
 };
+pub use store::simulate;
 
 /// Regulated prices before taxes, from the day they apply. They are in `regulated_prices`.
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -116,49 +116,6 @@ fn charges(t: Option<&Tariff>) -> (Kind, [Option<Decimal>; 4]) {
 }
 
 impl Contract {
-    pub async fn load(db: &PgPool, user: Uuid) -> anyhow::Result<Self> {
-        let terms = sqlx::query_as("SELECT * FROM bill_terms WHERE user_id = $1 ORDER BY valid_from")
-            .bind(user)
-            .fetch_all(db)
-            .await?;
-        let taxes: Vec<(NaiveDate, Decimal, Decimal)> = sqlx::query_as(
-            "SELECT valid_from, electricity_tax_pct, vat_pct FROM tax_rates WHERE user_id = $1 ORDER BY valid_from",
-        )
-        .bind(user)
-        .fetch_all(db)
-        .await?;
-        let current: (Decimal, Decimal, String) =
-            sqlx::query_as("SELECT electricity_tax_pct, vat_pct, zone FROM users WHERE id = $1")
-                .bind(user)
-                .fetch_one(db)
-                .await?;
-        let cuts = sqlx::query_scalar("SELECT day FROM bill_cuts WHERE user_id = $1 ORDER BY day")
-            .bind(user)
-            .fetch_all(db)
-            .await?;
-        let references: Vec<Reference> = sqlx::query_as(
-            "SELECT valid_from, peak_kw_year, valley_kw_year, margin_kw_year, social_day, meter_day
-             FROM regulated_prices
-             WHERE country = (SELECT split_part(zone, '-', 1) FROM users WHERE id = $1) ORDER BY valid_from",
-        )
-        .bind(user)
-        .fetch_all(db)
-        .await?;
-        anyhow::ensure!(!references.is_empty(), "there are no regulated prices for the account's country");
-        let zone = zone_of(&current.2);
-        let tariffs = tariff::list(db, user).await?.into_iter().rev();
-        let of = |electricity_pct, vat_pct| Taxes { electricity_pct, vat_pct };
-        Ok(Self {
-            terms,
-            taxes: taxes.into_iter().map(|(d, e, v)| (d, of(e, v))).collect(),
-            current: of(current.0, current.1),
-            cuts,
-            references,
-            tariffs: tariffs.map(|t| (zone.today(t.starts_at), t)).collect(),
-            instead: None,
-        })
-    }
-
     /// The same home with another tariff. Its prices for power replace the account's, which belong to
     /// its own contract; without them, the regulated ones are used.
     pub fn instead(&self, t: Tariff, peak_kw_year: Option<Decimal>, valley_kw_year: Option<Decimal>) -> Self {
@@ -693,82 +650,38 @@ type PriceRow = (DateTime<Utc>, Option<Decimal>, Option<Decimal>, Option<Decimal
 /// Hour, Wh, whether it is estimated, price and toll.
 type UsageRow = (DateTime<Utc>, f64, bool, Option<Decimal>, Option<Decimal>);
 
-/// Simulates the bill that contains `day`. `None` if the contract data is missing.
-pub async fn simulate(
-    db: &PgPool,
-    user: Uuid,
-    zone: &Zone,
+/// Simulates the bill that contains `day` with what is known. `None` if the contract data is missing.
+fn simulation(
     c: &Contract,
+    zone: &Zone,
     day: NaiveDate,
     now: DateTime<Utc>,
-) -> anyhow::Result<Option<Simulation>> {
+    usage: Vec<UsageRow>,
+    prices: Vec<PriceRow>,
+    first: Option<DateTime<Utc>>,
+) -> Option<Simulation> {
     let (from, to) = c.period(day);
     let (start, end) = (day_bounds(from, zone.tz).0, day_bounds(to, zone.tz).1);
-    // Without a tariff to compare, the kind is null and each hour has the account's price.
-    let (kind, [price, peak, flat, valley]) =
-        c.instead.as_ref().map_or((None, [None; 4]), |t| (Some(t.kind), charges(Some(t)).1));
-    let rows: Vec<UsageRow> = sqlx::query_as(
-        "SELECT e.hour, e.wh, e.estimated, p.price, p.toll FROM energy_hourly e
-         CROSS JOIN LATERAL (
-             SELECT * FROM hour_price(e.user_id, e.zone, e.hour) WHERE $4::text IS NULL
-             UNION ALL
-             SELECT * FROM tariff_hour_price(ROW($1, $2, $4, $5, $6, $7, $8)::tariffs, e.zone, e.hour)
-             WHERE $4 IS NOT NULL
-         ) p
-         WHERE e.user_id = $1 AND e.hour >= $2 AND e.hour < $3",
-    )
-    .bind(user)
-    .bind(start - Days::new(USUAL_DAYS))
-    .bind(end)
-    .bind(kind)
-    .bind(price)
-    .bind(peak)
-    .bind(flat)
-    .bind(valley)
-    .fetch_all(db)
-    .await?;
-    let prices: Vec<PriceRow> = sqlx::query_as(
-        "SELECT h.hour, p.price, p.toll, m.price
-         FROM generate_series($3::timestamptz, $4::timestamptz - interval '1 hour', interval '1 hour') h(hour)
-         CROSS JOIN LATERAL (
-             SELECT * FROM hour_price($1, $2, h.hour) WHERE $5::text IS NULL
-             UNION ALL
-             SELECT * FROM tariff_hour_price(ROW($1, $3, $5, $6, $7, $8, $9)::tariffs, $2, h.hour)
-             WHERE $5 IS NOT NULL
-         ) p
-         CROSS JOIN LATERAL tariff_hour_price(NULL, $2, h.hour) m",
-    )
-    .bind(user)
-    .bind(zone.id)
-    .bind(day_bounds(prices_from(from), zone.tz).0)
-    .bind(end)
-    .bind(kind)
-    .bind(price)
-    .bind(peak)
-    .bind(flat)
-    .bind(valley)
-    .fetch_all(db)
-    .await?;
     let slot = |(hour, wh, estimated, price, toll): UsageRow| {
         let kwh = Decimal::from_f64_retain(wh).unwrap_or_default().round_dp(3) / Decimal::ONE_THOUSAND;
         (hour, Slot { hour, kwh, price, toll, estimated })
     };
     let known = Known {
-        usage: rows.into_iter().map(slot).collect(),
+        usage: usage.into_iter().map(slot).collect(),
         prices: prices.iter().filter_map(|r| Some((r.0, HourPrice { price: r.1?, toll: r.2 }))).collect(),
         market: prices.iter().filter_map(|r| Some((r.0, HourPrice { price: r.3?, toll: r.2 }))).collect(),
-        first: crate::energy::first_hour(db, user).await?,
+        first,
     };
     let Filled { past, future, missing_hours, can_estimate } = known.fill(zone, c, start, end, now);
     let today = zone.today(now);
     let closed = to < today;
-    let Some(current) = bill(c, from, to.min(today).max(from), &past) else { return Ok(None) };
+    let current = bill(c, from, to.min(today).max(from), &past)?;
     let forecast = if closed || !can_estimate {
         None
     } else {
         bill(c, from, to, &past.into_iter().chain(future).collect::<Vec<_>>())
     };
-    Ok(Some(Simulation {
+    Some(Simulation {
         from,
         to,
         closed,
@@ -776,7 +689,7 @@ pub async fn simulate(
         forecast,
         missing_hours,
         filled: missing_hours > 0 && can_estimate,
-    }))
+    })
 }
 
 #[cfg(test)]

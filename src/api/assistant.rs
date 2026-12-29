@@ -10,12 +10,12 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use super::openapi::Appliance;
 use crate::{
     AppState,
     account::User,
     assistant::{self, Activation, Progress, estimates::Identified},
     error::{AppError, AppResult},
+    schema::Appliance,
 };
 
 /// Last 24 hours of the main meters.
@@ -219,7 +219,7 @@ pub async fn activations(user: User, State(s): State<AppState>) -> AppResult<Jso
         activations: list,
         hits,
         progress: assistant::progress(&s.db, user.id).await?,
-        identified: assistant::estimates::identified(&s.db, user.id, Utc::now()).await?,
+        identified: assistant::identified(&s.db, user.id, Utc::now()).await?,
     }))
 }
 

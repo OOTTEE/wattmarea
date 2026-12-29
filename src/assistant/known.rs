@@ -3,10 +3,9 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, DurationRound, TimeDelta, Utc};
-use sqlx::{PgPool, types::Json};
-use uuid::Uuid;
+use sqlx::types::Json;
 
-use super::{Span, classify};
+use super::Span;
 
 /// Watt-hours of each hour.
 pub type Hours = BTreeMap<DateTime<Utc>, f64>;
@@ -75,37 +74,17 @@ fn flatten(spans: &[Span], from: DateTime<Utc>, to: DateTime<Utc>) -> Vec<Span> 
         .collect()
 }
 
+/// A use, with the clamp where it was seen.
 #[derive(sqlx::FromRow)]
-struct Row {
+pub(super) struct Row {
     kind: String,
     meter: Option<String>,
     meter_name: Option<String>,
     heats: Json<Vec<Span>>,
 }
 
-/// What a person has confirmed and what is recognized with confidence. Doubtful uses don't count.
-pub async fn known(
-    db: &PgPool,
-    user: Uuid,
-    from: DateTime<Utc>,
-    to: DateTime<Utc>,
-) -> anyhow::Result<Vec<Known>> {
-    let rows: Vec<Row> = sqlx::query_as(
-        "SELECT coalesce(a.label, a.guesses->0->>0) AS kind,
-                lower(d.external_id) || ':' || d.channel AS meter, d.name AS meter_name, a.heats
-         FROM activations a LEFT JOIN devices d ON d.id = a.device_id
-         WHERE a.user_id = $1 AND a.ended_at > $2 AND a.started_at < $3
-           AND CASE WHEN a.label IS NOT NULL THEN a.label <> 'other'
-                    ELSE a.guesses->0->>0 <> $4 AND (a.guesses->0->>1)::float8 >= $5 END
-         ORDER BY a.started_at",
-    )
-    .bind(user)
-    .bind(from)
-    .bind(to)
-    .bind(classify::UNKNOWN)
-    .bind(classify::SURE)
-    .fetch_all(db)
-    .await?;
+/// Puts together the uses of each appliance in each place.
+pub(super) fn group(rows: Vec<Row>, from: DateTime<Utc>, to: DateTime<Utc>) -> Vec<Known> {
     let mut by: BTreeMap<(Option<String>, String), Known> = BTreeMap::new();
     for r in rows {
         // A long cycle may touch the period only with a pause.
@@ -122,7 +101,7 @@ pub async fn known(
         k.uses += 1;
         k.spans.extend(r.heats.0);
     }
-    Ok(by.into_values().map(|k| Known { spans: flatten(&k.spans, from, to), ..k }).collect())
+    by.into_values().map(|k| Known { spans: flatten(&k.spans, from, to), ..k }).collect()
 }
 
 /// Trims the estimate so that in no hour it exceeds what is available, which is measured.

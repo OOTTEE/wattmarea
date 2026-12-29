@@ -2746,10 +2746,10 @@ async fn fridge_is_estimated_from_its_night_rhythm(db: PgPool) {
             .await
             .unwrap()
     };
-    assistant::fridge::estimate(&s, midnight(20) + TimeDelta::hours(8)).await.unwrap();
+    assistant::estimate_fridge(&s, midnight(20) + TimeDelta::hours(8)).await.unwrap();
     assert!(nights().await.is_empty(), "la noche acaba de terminar");
     for _ in 0..2 {
-        assistant::fridge::estimate(&s, midnight(21) + TimeDelta::hours(9)).await.unwrap();
+        assistant::estimate_fridge(&s, midnight(21) + TimeDelta::hours(9)).await.unwrap();
     }
     let n = nights().await;
     assert_eq!(n.len(), 2, "una fila por día: {n:?}");

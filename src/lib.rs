@@ -12,6 +12,7 @@ pub mod meters;
 pub mod notify;
 pub mod prices;
 pub mod ratelimit;
+pub mod schema;
 pub mod shelly;
 pub mod standby;
 pub mod tariff;
