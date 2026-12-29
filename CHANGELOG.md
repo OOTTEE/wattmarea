@@ -4,6 +4,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [se
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-29
+
 ### Added
 
 - Tariffs with a fixed price or with three periods, besides the PVPC. They are chosen in Ajustes, with the day they start. Shelly, the price notices and the bot use the price of each account's tariff, and the simulated bill has its lines.
@@ -77,7 +79,8 @@ First numbered version. It gathers everything before it.
 - Simulated PVPC bill and full cost.
 - Appliance assistant, in testing.
 
-[Unreleased]: https://github.com/OOTTEE/wattmarea/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/OOTTEE/wattmarea/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/OOTTEE/wattmarea/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/OOTTEE/wattmarea/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/OOTTEE/wattmarea/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/OOTTEE/wattmarea/compare/v0.2.0...v0.3.0
