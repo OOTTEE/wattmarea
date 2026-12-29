@@ -3,6 +3,7 @@ pub(crate) mod auth;
 mod bill;
 mod channels;
 mod energy;
+mod gateways;
 pub mod openapi;
 mod prices;
 mod settings;
@@ -103,6 +104,9 @@ fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(shelly::discover))
         .routes(routes!(shelly::change_source))
         .routes(routes!(shelly::update_meter, shelly::remove_meter))
+        .routes(routes!(gateways::list, gateways::create))
+        .routes(routes!(gateways::revoke))
+        .routes(routes!(gateways::ingest))
         .routes(routes!(assistant::get, assistant::update, assistant::clear))
         .routes(routes!(assistant::activations))
         .routes(routes!(assistant::label))

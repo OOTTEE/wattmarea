@@ -74,12 +74,6 @@ pub fn parse_login(user: &str, password: &str) -> anyhow::Result<String> {
     Ok(format!("{user}:{password}"))
 }
 
-/// Whether two identifiers are of the same device. Some first-generation ones only use the end of the MAC.
-pub fn same_device(a: &str, b: &str) -> bool {
-    let (a, b) = (a.to_ascii_lowercase(), b.to_ascii_lowercase());
-    a == b || (a.len().min(b.len()) >= 6 && (a.ends_with(&b) || b.ends_with(&a)))
-}
-
 /// A Shelly found on the network.
 #[derive(Debug, Serialize, PartialEq, ToSchema)]
 pub struct FoundShelly {
@@ -253,11 +247,6 @@ mod tests {
 
     #[test]
     fn identifiers_and_logins() {
-        assert!(same_device("AABBCCDDEEFF", "aabbccddeeff"));
-        assert!(same_device("ddeeff", "aabbccddeeff"));
-        assert!(!same_device("aabbccddee00", "aabbccddeeff"));
-        assert!(!same_device("ff", "aabbccddeeff"));
-        assert!(!same_device("", "aabbccddeeff"));
         assert_eq!(parse_login("admin", "").unwrap(), "");
         assert_eq!(parse_login("admin", "a:b").unwrap(), "admin:a:b");
         assert!(parse_login("ad:min", "x").is_err());

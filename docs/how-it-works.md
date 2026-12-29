@@ -59,6 +59,18 @@ Each account has its tariff in `tariffs`, with the moment it starts. Without one
 - Every local reading checks the device's MAC: if the router gives its address to another Shelly, the reading is an error and isn't counted.
 - Changing a meter's source keeps the meter. Both sources return the same accumulated counter, so what was used in between is counted once.
 
+## Readings from a gateway
+
+A gateway is a program at home that reads the meters, whatever their brand, and sends the readings to `POST /api/ingest`. The server never connects to the home. For now a gateway is created, and its meters added, only through the API: there is no screen yet.
+
+- **Token:** one per gateway, sent as `Authorization: Bearer`. It is shown once, only its hash is stored, and it can't read anything. Revoking it takes effect at once; its meters keep their history and can change to another source.
+- **A batch** has up to 200 readings and 32 KB. Each reading has the device, the channel, when it was measured, the power and the accumulated counter. Up to 60 batches a minute; then the answer is 429.
+- **Sending again is safe:** usage comes from the counter and only moves forward in time, so a repeated or late reading adds nothing. If some are lost, the next one recovers the usage.
+- **Rejected readings:** more than 2 minutes in the future, older than 7 days, or from before the meter was added. The answer says how many and the rest are stored. If a value makes no sense, the whole batch is refused.
+- **What is stored:** the first reading of every 5 minutes in `energy_samples`. With the assistant turned on, the power too, at least 5 seconds apart, in `power_fine`.
+- **New devices** don't become meters by themselves. The last reading of those it has sent is kept for 7 days, up to 50 channels, so that the user can choose.
+- **Several clamps that add to the total** must carry the same time when they are read at once, and come from the same source: the home's power is only added up between readings of the same moment.
+
 ## The advice in Hoy
 
 It looks for the next hours in the cheap band that cost at least 10% less than now. If there are none left today, it looks at tomorrow as soon as prices are out.
@@ -107,5 +119,5 @@ The charts in notifications use Liberation Sans (SIL OFL license, in `assets/fon
 
 - **Canary Islands:** how ESIOS applies local time is still to be confirmed; that is why it isn't offered as a zone.
 - **Another country:** implement `PriceProvider` (`src/prices/mod.rs`) and add its zone to `ZONES`.
-- **Another source of readings:** implement `EnergySource` (`src/sources/mod.rs`), add it to the list in `AppState::new` and its kind to the `sources` table, in a migration. `server` and `auth_key_enc` keep its address and its key; the key is always encrypted. The two Shelly ones, in `src/shelly/sources.rs`, are the example. The jobs don't change: they store what any source reads.
+- **Another source of readings:** implement `EnergySource` (`src/sources/mod.rs`), add it to the list in `AppState::new` and its kind to the `sources` table, in a migration. `server` and `auth_key_enc` keep its address and its key; the key is always encrypted. The two Shelly ones, in `src/shelly/sources.rs`, are the example. The jobs don't change: they store what any source reads. If the server can't reach the device, a gateway can send its readings instead.
 - **Another channel:** implement `Notifier` (`src/notify/mod.rs`) and add the type to the `notification_channels` table.

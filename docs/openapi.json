@@ -1338,6 +1338,50 @@
         ],
         "type": "object"
       },
+      "Gateway": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "last_seen_at": {
+            "description": "Last time it sent something.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "seen": {
+            "description": "What it sends that isn't a meter yet.",
+            "items": {
+              "$ref": "#/components/schemas/SeenDevice"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "last_seen_at",
+          "name",
+          "seen"
+        ],
+        "type": "object"
+      },
+      "GatewayNew": {
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
       "Heat": {
         "properties": {
           "from": {
@@ -1421,6 +1465,25 @@
           "from",
           "kwh",
           "total_kwh"
+        ],
+        "type": "object"
+      },
+      "Ingested": {
+        "properties": {
+          "accepted": {
+            "description": "Repeated ones are also accepted, but don't count twice.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "rejected": {
+            "description": "Of the future, older than 7 days or from before the meter was added. Sending them again is useless.",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "accepted",
+          "rejected"
         ],
         "type": "object"
       },
@@ -1550,6 +1613,13 @@
             "description": "Doesn't add to the home's total: it measures a line another clamp already counts.",
             "type": "boolean"
           },
+          "gateway": {
+            "description": "Name of the gateway that sends its readings, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "id": {
             "format": "uuid",
             "type": "string"
@@ -1585,6 +1655,7 @@
           "channel",
           "device_id",
           "excluded",
+          "gateway",
           "id",
           "last_poll_at",
           "last_poll_error",
@@ -1602,6 +1673,14 @@
           "device_id": {
             "description": "Not needed on the home network: the device itself says which one it is.",
             "type": "string"
+          },
+          "gateway": {
+            "description": "To take it from what this gateway sends.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "local": {
             "oneOf": [
@@ -1679,6 +1758,23 @@
         },
         "required": [
           "id"
+        ],
+        "type": "object"
+      },
+      "NewGateway": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "token": {
+            "description": "It isn't shown again: only its hash is stored.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "token"
         ],
         "type": "object"
       },
@@ -2087,6 +2183,56 @@
         ],
         "type": "object"
       },
+      "Pushed": {
+        "description": "One channel of a device at a given moment.",
+        "properties": {
+          "apparent_va": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "channel": {
+            "description": "From 0.",
+            "format": "int32",
+            "type": "integer"
+          },
+          "device": {
+            "description": "Always the same for each device, such as its MAC.",
+            "type": "string"
+          },
+          "power_w": {
+            "format": "double",
+            "type": "number"
+          },
+          "taken_at": {
+            "description": "When it was measured, not when it is sent. The same for everything read at once.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "total_wh": {
+            "description": "Accumulated imported energy. It recovers what was used while nothing was sent.",
+            "format": "double",
+            "type": "number"
+          },
+          "voltage": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "device",
+          "channel",
+          "taken_at",
+          "power_w",
+          "total_wh"
+        ],
+        "type": "object"
+      },
       "Range": {
         "enum": [
           "24h",
@@ -2135,6 +2281,21 @@
           "power_w",
           "total_wh",
           "voltage"
+        ],
+        "type": "object"
+      },
+      "ReadingBatch": {
+        "properties": {
+          "readings": {
+            "description": "Up to 200, in any order.",
+            "items": {
+              "$ref": "#/components/schemas/Pushed"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "readings"
         ],
         "type": "object"
       },
@@ -2261,6 +2422,32 @@
           "name",
           "receives_prices",
           "receives_spending"
+        ],
+        "type": "object"
+      },
+      "SeenDevice": {
+        "properties": {
+          "channel": {
+            "format": "int32",
+            "type": "integer"
+          },
+          "device_id": {
+            "type": "string"
+          },
+          "power_w": {
+            "format": "double",
+            "type": "number"
+          },
+          "taken_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "channel",
+          "device_id",
+          "power_w",
+          "taken_at"
         ],
         "type": "object"
       },
@@ -2729,6 +2916,10 @@
       }
     },
     "securitySchemes": {
+      "gateway": {
+        "scheme": "bearer",
+        "type": "http"
+      },
       "session": {
         "in": "cookie",
         "name": "wattmarea_session",
@@ -4537,6 +4728,311 @@
         "summary": "When each excluded clamp was used, for the timeline.",
         "tags": [
           "Energy"
+        ]
+      }
+    },
+    "/api/gateways": {
+      "get": {
+        "operationId": "list_gateways",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Gateway"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "The account's gateways, with the devices that can be added as meters.",
+        "tags": [
+          "Gateways"
+        ]
+      },
+      "post": {
+        "operationId": "create_gateway",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GatewayNew"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewGateway"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Payload Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Creates a gateway and its token.",
+        "tags": [
+          "Gateways"
+        ]
+      }
+    },
+    "/api/gateways/{id}": {
+      "delete": {
+        "operationId": "revoke_gateway",
+        "parameters": [
+          {
+            "description": "Gateway",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Revokes the token at once. Its meters stay, with their history, until they change source.",
+        "tags": [
+          "Gateways"
+        ]
+      }
+    },
+    "/api/ingest": {
+      "post": {
+        "operationId": "ingest",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReadingBatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ingested"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Payload Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "gateway": []
+          }
+        ],
+        "summary": "Receives readings from a gateway. A batch can be sent again if the answer didn't arrive.",
+        "tags": [
+          "Gateways"
         ]
       }
     },
