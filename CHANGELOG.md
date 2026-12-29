@@ -6,7 +6,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [se
 
 ### Added
 
-- Tariffs with a fixed price or with three periods, besides the PVPC. They are chosen in Ajustes, with the day they start.
+- Tariffs with a fixed price or with three periods, besides the PVPC. They are chosen in Ajustes, with the day they start. Shelly, the price notices and the bot use the price of each account's tariff.
 
 ### Changed
 

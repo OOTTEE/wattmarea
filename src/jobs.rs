@@ -5,18 +5,20 @@ use std::{
     time::Duration,
 };
 
-use chrono::{DateTime, Days, NaiveDate, NaiveTime, TimeDelta, Utc};
+use chrono::{DateTime, Days, DurationRound, NaiveDate, NaiveTime, TimeDelta, Utc};
 use chrono_tz::Tz;
 use rust_decimal::Decimal;
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use crate::{
-    AppState, assistant, bot, energy,
+    AppState,
+    account::User,
+    assistant, bot, energy,
     meters::Reading,
     notify::{self, messages},
     prices::{ZONES, day_bounds, final_kwh, tax_factor},
-    shelly, standby,
+    shelly, standby, tariff,
 };
 
 /// Shelly accounts read at the same time.
@@ -119,36 +121,51 @@ pub async fn refresh_prices(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<
     Ok(())
 }
 
+/// An account with the channels still waiting for tomorrow's prices.
+#[derive(sqlx::FromRow)]
+struct PriceAccount {
+    #[sqlx(flatten)]
+    user: User,
+    channels: Vec<Uuid>,
+}
+
+/// Tomorrow's prices, to whoever has them turned on, if some hours are cheaper than others.
 pub async fn enqueue_daily(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
     for zone in ZONES {
         let date = zone.today(now) + Days::new(1);
         if !s.prices.is_complete(zone, date).await? {
             continue;
         }
-        let channels: Vec<(Uuid, Decimal, Decimal)> = sqlx::query_as(
-            "SELECT c.id, u.electricity_tax_pct, u.vat_pct
+        let accounts: Vec<PriceAccount> = sqlx::query_as(
+            "SELECT u.id, u.email, u.zone, u.electricity_tax_pct, u.vat_pct, array_agg(c.id) AS channels
              FROM notification_channels c JOIN users u ON u.id = c.user_id
              WHERE c.verified_at IS NOT NULL AND c.receives_prices AND u.zone = $1 AND NOT EXISTS (
                  SELECT 1 FROM notification_outbox o
-                 WHERE o.channel_id = c.id AND o.kind = 'daily' AND o.ref_date = $2)",
+                 WHERE o.channel_id = c.id AND o.kind = 'daily' AND o.ref_date = $2)
+             GROUP BY u.id",
         )
         .bind(zone.id)
         .bind(date)
         .fetch_all(&s.db)
         .await?;
-        if channels.is_empty() {
-            continue;
-        }
-        let prices = s.prices.day(zone, date).await?;
-        // Same taxes, same message: the chart is drawn only once.
-        let mut ready: HashMap<Decimal, notify::Message> = HashMap::new();
-        for (channel, etax, vat) in channels {
-            let factor = tax_factor(etax, vat);
-            let msg = match ready.entry(factor) {
+        let (from, to) = day_bounds(date, zone.tz);
+        // Same prices and taxes, same message: the chart is drawn only once.
+        let mut ready: HashMap<(Decimal, Vec<Decimal>), notify::Message> = HashMap::new();
+        for a in accounts {
+            let prices = tariff::day(&s.db, &s.prices, &a.user, date, now).await?;
+            let covered: i64 = prices.iter().map(|p| p.duration_secs as i64).sum();
+            // With the same price all day there is nothing to tell. An incomplete day waits.
+            if covered != (to - from).num_seconds() || tariff::is_flat(&prices) {
+                continue;
+            }
+            let factor = a.user.factor();
+            let msg = match ready.entry((factor, prices.iter().map(|p| p.price_mwh).collect())) {
                 Entry::Occupied(e) => e.into_mut(),
                 Entry::Vacant(e) => e.insert(messages::day_prices(zone, date, &prices, factor).await),
             };
-            notify::enqueue(&s.db, channel, "daily", date, msg).await?;
+            for channel in a.channels {
+                notify::enqueue(&s.db, channel, "daily", date, msg).await?;
+            }
         }
     }
     Ok(())
@@ -231,41 +248,53 @@ struct TariffAccount {
     zone: String,
     electricity_tax_pct: Decimal,
     vat_pct: Decimal,
+    kind: String,
+    price: Decimal,
 }
 
 /// Sends the price to Shelly once per slot, never more than once a minute.
 pub async fn push_tariffs(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
     for zone in ZONES {
-        let Some(price) = s.prices.at(zone.id, now).await? else {
-            sqlx::query(
-                "UPDATE shelly_accounts a SET last_tariff_error = 'No hay precio para la hora actual'
-                 FROM users u WHERE u.id = a.user_id AND u.zone = $1 AND a.tariff_url_enc IS NOT NULL",
-            )
-            .bind(zone.id)
-            .execute(&s.db)
-            .await?;
-            continue;
-        };
+        let market = s.prices.at(zone.id, now).await?;
+        // Zones are whole hours away from UTC.
+        let hour = now.duration_trunc(TimeDelta::hours(1))?;
+        let slot = market.as_ref().map_or(hour, |p| p.starts_at);
+        let market = market.map(|p| p.price_mwh);
+        sqlx::query(
+            "UPDATE shelly_accounts a SET last_tariff_error = 'No hay precio para la hora actual'
+             FROM users u CROSS JOIN LATERAL hour_price(u.id, u.zone, $2) h
+             WHERE u.id = a.user_id AND u.zone = $1 AND a.tariff_url_enc IS NOT NULL
+               AND CASE h.kind WHEN 'pvpc' THEN $3 ELSE h.price END IS NULL",
+        )
+        .bind(zone.id)
+        .bind(hour)
+        .bind(market)
+        .execute(&s.db)
+        .await?;
         // Recording the attempt before sending guarantees the limit even if the process restarts.
         let accounts: Vec<TariffAccount> = sqlx::query_as(
             "UPDATE shelly_accounts a SET last_tariff_attempt_at = $2
-             FROM users u
+             FROM users u CROSS JOIN LATERAL hour_price(u.id, u.zone, $6) h
              WHERE u.id = a.user_id AND u.zone = $1 AND a.tariff_url_enc IS NOT NULL
+               AND CASE h.kind WHEN 'pvpc' THEN $7 ELSE h.price END IS NOT NULL
                AND a.last_tariff_slot IS DISTINCT FROM $3
                AND (a.last_tariff_attempt_at IS NULL OR a.last_tariff_attempt_at <=
                     CASE WHEN a.last_tariff_error IS NULL OR a.last_tariff_attempt_at < $3
                          THEN $4 ELSE $5 END)
-             RETURNING a.user_id, a.tariff_url_enc, u.zone, u.electricity_tax_pct, u.vat_pct",
+             RETURNING a.user_id, a.tariff_url_enc, u.zone, u.electricity_tax_pct, u.vat_pct, h.kind,
+                       CASE h.kind WHEN 'pvpc' THEN $7 ELSE h.price END AS price",
         )
         .bind(zone.id)
         .bind(now)
-        .bind(price.starts_at)
+        .bind(slot)
         .bind(now - TARIFF_MIN_GAP)
         .bind(now - TARIFF_RETRY)
+        .bind(hour)
+        .bind(market)
         .fetch_all(&s.db)
         .await?;
         for a in accounts {
-            let kwh = final_kwh(price.price_mwh, tax_factor(a.electricity_tax_pct, a.vat_pct));
+            let kwh = final_kwh(a.price, tax_factor(a.electricity_tax_pct, a.vat_pct));
             let result = async {
                 let url = s.cipher.decrypt(a.user_id, "tariff_url", &a.tariff_url_enc)?;
                 s.shelly.push_price(&shelly::parse_tariff_url(&url)?, kwh).await
@@ -277,17 +306,21 @@ pub async fn push_tariffs(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()
                     sqlx::query(
                         "UPDATE shelly_accounts a
                          SET last_tariff_slot = $2, last_tariff_price = $3, last_tariff_error = NULL
-                         FROM users u
+                         FROM users u CROSS JOIN LATERAL hour_price(u.id, u.zone, $8) h
                          WHERE a.user_id = $1 AND u.id = a.user_id AND a.tariff_url_enc = $4
-                           AND u.zone = $5 AND u.electricity_tax_pct = $6 AND u.vat_pct = $7",
+                           AND u.zone = $5 AND u.electricity_tax_pct = $6 AND u.vat_pct = $7
+                           AND h.kind = $9 AND (h.kind = 'pvpc' OR h.price = $10)",
                     )
                     .bind(a.user_id)
-                    .bind(price.starts_at)
+                    .bind(slot)
                     .bind(kwh)
                     .bind(&a.tariff_url_enc)
                     .bind(&a.zone)
                     .bind(a.electricity_tax_pct)
                     .bind(a.vat_pct)
+                    .bind(hour)
+                    .bind(&a.kind)
+                    .bind(a.price)
                     .execute(&s.db)
                     .await?;
                 }

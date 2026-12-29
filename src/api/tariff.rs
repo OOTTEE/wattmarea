@@ -10,6 +10,7 @@ use crate::{
     AppState,
     account::User,
     error::{AppError, AppResult},
+    jobs,
     prices::{FIRST_DAY, day_bounds},
     tariff::{self, Kind, Tariff},
 };
@@ -70,5 +71,6 @@ pub async fn update(
         }
     }
     tariff::store(&s.db, &user, &t).await?;
+    jobs::invalidate_tariff(&s.db, user.id).await?;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -22,8 +22,9 @@ use wattmarea::{
     meters::Reading,
     notify,
     prices::{
-        PricePoint, PriceProvider, PriceService, ZONES, Zone, day_bounds,
+        PricePoint, PriceProvider, PriceService, ZONES, Zone, day_bounds, final_kwh,
         pvpc::{Esios, parse_esios},
+        tax_factor,
     },
 };
 use wiremock::{
@@ -2133,6 +2134,137 @@ async fn periods_follow_the_official_calendar(db: PgPool) {
     seed_esios(&s, day(24)).await;
     assert_eq!(total().await.cost, Decimal::new(432, 2));
     assert_eq!(energy::close_days(&db, zone, at(26, 9, 0, 0)).await.unwrap(), 1);
+}
+
+#[sqlx::test]
+async fn shelly_gets_the_price_of_each_account(db: PgPool) {
+    let shelly = MockServer::start().await;
+    // Shelly answers with the price it has stored.
+    let echo = |r: &wiremock::Request| ResponseTemplate::new(200).set_body_bytes(r.body.clone());
+    Mock::given(method("POST")).respond_with(echo).mount(&shelly).await;
+    let s = state(db.clone(), Some(&shelly.uri()), None);
+    let app = api::router(s.clone());
+    seed_esios(&s, day(24)).await;
+    let sent = async || -> Vec<f64> {
+        let all = shelly.received_requests().await.unwrap();
+        let mut prices: Vec<f64> = all
+            .iter()
+            .map(|r| serde_json::from_slice::<Value>(&r.body).unwrap()["price"].as_f64().unwrap())
+            .collect();
+        prices.sort_by(f64::total_cmp);
+        prices
+    };
+    let mut cookies = Vec::new();
+    for (mail, tariff) in [
+        ("pvpc@example.com", json!({"kind": "pvpc", "valid_from": "2026-01-01"})),
+        ("fixed@example.com", json!({"kind": "fixed", "price_kwh": 1.0, "valid_from": "2026-01-01"})),
+        (
+            "periods@example.com",
+            json!({"kind": "periods", "valid_from": "2026-01-01",
+                   "peak_kwh": 2.0, "flat_kwh": 1.5, "valley_kwh": 0.01}),
+        ),
+    ] {
+        user(&db, mail).await;
+        let c = login(&app, mail).await;
+        assert_eq!(put_tariff(&app, &c, tariff).await, 204);
+        let r = call(&app, Method::PUT, "/api/shelly/tariff", &c, json!({ "url": TARIFF })).await;
+        assert_eq!(r.status, 204);
+        cookies.push(c);
+    }
+    // 11 h in Madrid on a working day: peak. With taxes.
+    let market = s.prices.at(ZONES[0].id, at(24, 10, 0, 0)).await.unwrap().unwrap().price_mwh;
+    let market =
+        f64::try_from(final_kwh(market, tax_factor(Decimal::new(511269632, 8), Decimal::from(21)))).unwrap();
+    jobs::push_tariffs(&s, at(24, 10, 0, 0)).await.unwrap();
+    let first = sent().await;
+    assert_eq!(first, [market, 1.27186, 2.54373]);
+    jobs::push_tariffs(&s, at(24, 10, 30, 0)).await.unwrap();
+    assert_eq!(sent().await.len(), 3, "once per hour");
+
+    // A new tariff is sent within the hour, but not within the minute.
+    let new = json!({"kind": "fixed", "price_kwh": 0.5, "valid_from": "2026-01-01"});
+    assert_eq!(put_tariff(&app, &cookies[1], new).await, 204);
+    jobs::push_tariffs(&s, at(24, 10, 0, 50)).await.unwrap();
+    assert_eq!(sent().await.len(), 3, "one per minute at most");
+    jobs::push_tariffs(&s, at(24, 10, 31, 0)).await.unwrap();
+    let after = sent().await;
+    assert_eq!((after.len(), after.contains(&0.63593)), (4, true));
+
+    // Without the market's price, only the fixed one is known.
+    sqlx::query("DELETE FROM prices").execute(&db).await.unwrap();
+    jobs::push_tariffs(&s, at(24, 11, 0, 0)).await.unwrap();
+    assert_eq!(sent().await.len(), 5);
+    let errors: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM shelly_accounts WHERE last_tariff_error = 'No hay precio para la hora actual'",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(errors, 2);
+}
+
+#[sqlx::test]
+async fn price_notices_and_the_bot_follow_the_tariff(db: PgPool) {
+    let s = state(db.clone(), None, None);
+    let app = api::router(s.clone());
+    let u = user(&db, "a@example.com").await;
+    let c = login(&app, "a@example.com").await;
+    sqlx::query("UPDATE notification_channels SET kind = 'telegram', address = '42' WHERE user_id = $1")
+        .bind(u)
+        .execute(&db)
+        .await
+        .unwrap();
+    // A working day, and a Sunday, all of it off-peak.
+    let sunday = date(2026, 10, 25);
+    seed_esios(&s, day(24)).await;
+    seed_esios(&s, sunday).await;
+    let notices = async |now| -> Vec<String> {
+        sqlx::query("DELETE FROM notification_outbox").execute(&db).await.unwrap();
+        jobs::enqueue_daily(&s, now).await.unwrap();
+        sqlx::query_scalar("SELECT body FROM notification_outbox").fetch_all(&db).await.unwrap()
+    };
+    let (eve, saturday) = (at(23, 19, 30, 0), day_bounds(sunday, ZONES[0].tz).0 - TimeDelta::hours(2));
+    let now = at(24, 10, 30, 0);
+    let ask = async |text| bot::answer(&s, "42", text, now).await.unwrap();
+
+    let periods = json!({"kind": "periods", "valid_from": "2026-01-01",
+                         "peak_kwh": 0.2, "flat_kwh": 0.15, "valley_kwh": 0.1});
+    assert_eq!(put_tariff(&app, &c, periods).await, 204);
+    let sent = notices(eve).await;
+    assert_eq!(sent.len(), 1);
+    assert!(!sent[0].contains("PVPC"), "{}", sent[0]);
+    assert!(
+        sent[0].ends_with(
+            "  00:00-08:00  0,1272 €/kWh\n  08:00-10:00  0,1908 €/kWh\n  10:00-14:00  0,2544 €/kWh\n  \
+             14:00-18:00  0,1908 €/kWh\n  18:00-22:00  0,2544 €/kWh\n  22:00-00:00  0,1908 €/kWh"
+        ),
+        "{}",
+        sent[0]
+    );
+    assert!(notices(saturday).await.is_empty(), "the same price all day");
+    let r = ask("/ahora").await.body;
+    assert!(r.contains("Ahora: 0,2544") && r.contains("0,1908 €/kWh a las 14:00"), "{r}");
+
+    // Without tolls the notice waits, instead of giving half a day.
+    sqlx::query("UPDATE prices SET toll_mwh = NULL WHERE starts_at = $1")
+        .bind(at(24, 12, 0, 0))
+        .execute(&db)
+        .await
+        .unwrap();
+    assert!(notices(eve).await.is_empty());
+
+    let fixed = json!({"kind": "fixed", "price_kwh": 0.1, "valid_from": "2026-01-01"});
+    assert_eq!(put_tariff(&app, &c, fixed).await, 204);
+    assert!(notices(eve).await.is_empty(), "a fixed price has nothing to tell");
+    let r = ask("/ahora").await.body;
+    assert!(r.contains("Ahora: 0,1272") && r.contains("lo mismo a cualquier hora"), "{r}");
+    assert!(!r.contains("Franja") && !r.contains("barato"), "{r}");
+    let r = ask("/hoy").await;
+    assert!(r.image.is_none() && r.body.contains("0,1272 €/kWh a cualquier hora"), "{}", r.body);
+
+    let pvpc = json!({"kind": "pvpc", "valid_from": "2026-01-01"});
+    assert_eq!(put_tariff(&app, &c, pvpc).await, 204);
+    assert!(notices(eve).await[0].contains("(PVPC)"));
 }
 
 #[sqlx::test]

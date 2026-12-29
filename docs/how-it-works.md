@@ -23,6 +23,7 @@ Each account has its tariff in `tariffs`, with the moment it starts. Without one
 - **Changing the tariff** applies from the chosen day. If it is in the past, the days closed since then are calculated again; the earlier ones don't change.
 - **Without tolls the period isn't known.** The fallback source doesn't publish them: with three periods, that usage is left without a price, the screen says so and the day isn't closed. ESIOS is asked again every 10 minutes.
 - **With a fixed price** there are no cheap or expensive hours: no bands and no advice.
+- **Tomorrow's prices** are only sent if they change during the day: never with a fixed price, nor on a weekend or holiday with three periods.
 
 ## Simulated bill
 
@@ -47,7 +48,7 @@ Each account has its tariff in `tariffs`, with the moment it starts. Without one
 
 ## Sending to Shelly and readings
 
-- The price is sent in €/kWh when the hour changes. Shelly accepts one update per minute at most; the last attempt is stored in the database so that this holds after a restart too.
+- The price of the account's tariff is sent in €/kWh when the hour changes. Shelly accepts one update per minute at most; the last attempt is stored in the database so that this holds after a restart too.
 - Clamps are read every 5 minutes from the Shelly cloud. Every clamp adds to the total, except excluded ones, whose usage is subtracted from «Resto de la casa». Changing this counts from that moment and doesn't alter the history.
 
 ## The advice in Hoy

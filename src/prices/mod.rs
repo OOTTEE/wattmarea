@@ -42,6 +42,12 @@ pub struct PricePoint {
     pub source: String,
 }
 
+impl PricePoint {
+    pub fn ends_at(&self) -> DateTime<Utc> {
+        self.starts_at + TimeDelta::seconds(self.duration_secs.into())
+    }
+}
+
 /// A country's price source. To add another: implement this and extend `ZONES`.
 #[async_trait]
 pub trait PriceProvider: Send + Sync {

@@ -12,6 +12,7 @@ use crate::{
     crypto::hash_token,
     energy::{self, Total},
     notify::{Message, Notifier, messages},
+    tariff,
 };
 
 pub const COMMANDS: &[(&str, &str)] = &[
@@ -93,13 +94,16 @@ pub async fn answer(s: &AppState, chat: &str, text: &str, now: DateTime<Utc>) ->
     let zone = user.zone();
     let today = zone.today(now);
     Ok(match command.as_str() {
-        "ahora" => match s.prices.at(zone.id, now).await? {
-            Some(p) => messages::now(zone, &p, &s.prices.day(zone, today).await?, user.factor()),
-            None => Message::text("", "Todavía no tengo el precio de esta hora."),
-        },
+        "ahora" => {
+            let prices = tariff::day(&s.db, &s.prices, &user, today, now).await?;
+            match prices.iter().rfind(|p| p.starts_at <= now && now < p.ends_at()) {
+                Some(p) => messages::now(zone, p, &prices, user.factor()),
+                None => Message::text("", "Todavía no tengo el precio de esta hora."),
+            }
+        }
         "hoy" | "manana" | "mañana" => {
             let date = if command == "hoy" { today } else { today + Days::new(1) };
-            let prices = s.prices.day(zone, date).await?;
+            let prices = tariff::day(&s.db, &s.prices, &user, date, now).await?;
             if !prices.is_empty() {
                 messages::day_prices(zone, date, &prices, user.factor()).await
             } else if command == "hoy" {

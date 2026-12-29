@@ -1,7 +1,7 @@
 //! What each account pays for energy. Without a stored tariff, it is the PVPC.
 //! The price of an hour is worked out in the database, in `hour_price`.
 
-use chrono::{DateTime, Days, Utc};
+use chrono::{DateTime, Days, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -102,6 +102,23 @@ pub async fn prices(
     .bind(to)
     .fetch_all(db)
     .await?)
+}
+
+/// The prices of a local day. An incomplete day is returned as it is.
+pub async fn day(
+    db: &PgPool,
+    market: &PriceService,
+    user: &User,
+    date: NaiveDate,
+    now: DateTime<Utc>,
+) -> anyhow::Result<Vec<PricePoint>> {
+    let (from, to) = day_bounds(date, user.zone().tz);
+    prices(db, market, user, from, to, now).await
+}
+
+/// Whether every price is the same: then there is no better hour to choose.
+pub fn is_flat(prices: &[PricePoint]) -> bool {
+    prices.windows(2).all(|w| w[0].price_mwh == w[1].price_mwh)
 }
 
 /// Band of each price in a day. With a fixed price there are no cheap or expensive hours.

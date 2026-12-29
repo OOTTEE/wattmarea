@@ -11,6 +11,7 @@ use crate::{
     energy::{HourCost, Total},
     prices::{PricePoint, Zone, bands, day_bounds, final_kwh},
     standby::Rise,
+    tariff,
 };
 
 fn num(d: Decimal, decimals: u32) -> String {
@@ -29,8 +30,16 @@ fn hhmm(t: DateTime<Utc>, zone: &Zone) -> String {
     t.with_timezone(&zone.tz).format("%H:%M").to_string()
 }
 
-/// A day's prices, with a chart. `prices` can't be empty.
+/// A day's prices, with a chart if they change. `prices` can't be empty.
 pub async fn day_prices(zone: &Zone, date: NaiveDate, prices: &[PricePoint], factor: Decimal) -> Message {
+    let day = date.format("%d/%m/%Y");
+    if tariff::is_flat(prices) {
+        let value = price(final_kwh(prices[0].price_mwh, factor));
+        return Message::text(
+            &format!("Luz del {day}: {value} €/kWh"),
+            format!("Precio de la luz para el {day}: {value} €/kWh a cualquier hora, con impuestos."),
+        );
+    }
     let rows: Vec<(String, Decimal)> =
         prices.iter().map(|p| (hhmm(p.starts_at, zone), final_kwh(p.price_mwh, factor))).collect();
     let avg = rows.iter().map(|r| r.1).sum::<Decimal>() / Decimal::from(rows.len());
@@ -40,7 +49,6 @@ pub async fn day_prices(zone: &Zone, date: NaiveDate, prices: &[PricePoint], fac
         it.take(3).map(|r| format!("  {}  {} €/kWh", r.0, price(r.1))).collect::<Vec<_>>().join("\n")
     };
     let all: Vec<_> = rows.iter().map(|r| format!("  {}  {}", r.0, price(r.1))).collect();
-    let day = date.format("%d/%m/%Y");
     let bars: Vec<Bar> = rows
         .iter()
         .zip(bands(prices))
@@ -62,8 +70,23 @@ pub async fn day_prices(zone: &Zone, date: NaiveDate, prices: &[PricePoint], fac
             None
         }
     };
+    let subject = format!("Luz del {day}: media {} €/kWh", price(avg));
+    if prices[0].source == "periods" {
+        // The same three prices over and over: the stretches say more than 24 lines.
+        let stretches: Vec<_> = prices
+            .chunk_by(|a, b| a.price_mwh == b.price_mwh)
+            .map(|run| {
+                let (from, to) = (run[0].starts_at, run[run.len() - 1].ends_at());
+                let value = price(final_kwh(run[0].price_mwh, factor));
+                format!("  {}-{}  {value} €/kWh", hhmm(from, zone), hhmm(to, zone))
+            })
+            .collect();
+        let body =
+            format!("Precio de la luz para el {day}, con impuestos\n\nPor tramos:\n{}", stretches.join("\n"));
+        return Message { subject, body, image };
+    }
     Message {
-        subject: format!("Luz del {day}: media {} €/kWh", price(avg)),
+        subject,
         body: format!(
             "Precio de la luz (PVPC) para el {day}\n\nMedia: {} €/kWh, con impuestos\n\nMás baratas:\n{}\n\nMás caras:\n{}\n\nTodas las horas:\n{}",
             price(avg),
@@ -85,6 +108,10 @@ pub fn now(zone: &Zone, current: &PricePoint, today: &[PricePoint], factor: Deci
         hhmm(current.starts_at, zone),
         price(taxes)
     );
+    if tariff::is_flat(today) {
+        body += "\n\nHoy cuesta lo mismo a cualquier hora.";
+        return Message::text("Precio ahora", body);
+    }
     if let Some((_, band)) = today.iter().zip(bands(today)).find(|(p, _)| p.starts_at == current.starts_at) {
         body += &format!("\nFranja {} del día.", band.name());
     }
