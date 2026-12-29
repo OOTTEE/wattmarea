@@ -210,3 +210,11 @@ mod tests {
         drop(all.await.unwrap());
     }
 }
+
+#[cfg(test)]
+mod prueba_temporal {
+    #[test]
+    fn falla_a_proposito() {
+        assert_eq!(1, 2);
+    }
+}
