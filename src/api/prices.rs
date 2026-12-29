@@ -8,6 +8,7 @@ use chrono::{Datelike, Days, DurationRound, Months, NaiveDate, TimeDelta, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use utoipa::{IntoParams, ToSchema};
 
 use crate::{
     AppState,
@@ -43,6 +44,14 @@ fn list(day: &[PricePoint], factor: Decimal) -> Vec<Value> {
         .collect()
 }
 
+/// Today's prices and the current one.
+#[utoipa::path(
+    get,
+    path = "/prices",
+    operation_id = "get_prices",
+    tag = "Prices",
+    responses((status = 200, body = Value)),
+)]
 pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Value>> {
     let zone = user.zone();
     let now = Utc::now();
@@ -63,16 +72,18 @@ pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Value>
     })))
 }
 
-#[derive(Deserialize, Serialize, Clone, Copy, PartialEq)]
+#[derive(Deserialize, Serialize, Clone, Copy, PartialEq, ToSchema)]
 #[serde(rename_all = "lowercase")]
+#[schema(as = PriceView)]
 enum Span {
     Day,
     Week,
     Month,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, IntoParams)]
 pub struct HistoryQuery {
+    #[param(inline)]
     view: Span,
     date: Option<NaiveDate>,
 }
@@ -85,6 +96,14 @@ fn mean(day: &[PricePoint]) -> Decimal {
 }
 
 /// Prices for a day, a week or a month. Missing past days are downloaded and stored.
+#[utoipa::path(
+    get,
+    path = "/prices/history",
+    operation_id = "get_price_history",
+    tag = "Prices",
+    params(HistoryQuery),
+    responses((status = 200, body = Value)),
+)]
 pub async fn history(
     user: User,
     State(s): State<AppState>,

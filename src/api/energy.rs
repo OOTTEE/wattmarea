@@ -7,6 +7,7 @@ use axum::{
 use chrono::{DateTime, Datelike, Days, Months, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use utoipa::{IntoParams, ToSchema};
 
 use crate::{
     AppState,
@@ -20,6 +21,14 @@ use crate::{
     usage::{self, Range},
 };
 
+/// Current power, and usage and cost for today and this month.
+#[utoipa::path(
+    get,
+    path = "/energy",
+    operation_id = "get_energy",
+    tag = "Energy",
+    responses((status = 200, body = Value)),
+)]
 pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Value>> {
     let zone = user.zone();
     let today = zone.today(Utc::now());
@@ -37,16 +46,18 @@ pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Value>
     })))
 }
 
-#[derive(Deserialize, Serialize, Clone, Copy, PartialEq)]
+#[derive(Deserialize, Serialize, Clone, Copy, PartialEq, ToSchema)]
 #[serde(rename_all = "lowercase")]
+#[schema(as = EnergyView)]
 enum View {
     Day,
     Month,
     Year,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, IntoParams)]
 pub struct HistoryQuery {
+    #[param(inline)]
     view: View,
     date: Option<NaiveDate>,
 }
@@ -104,6 +115,15 @@ impl Period {
     }
 }
 
+/// Usage and cost for a day, a month or a year.
+#[utoipa::path(
+    get,
+    path = "/energy/history",
+    operation_id = "get_energy_history",
+    tag = "Energy",
+    params(HistoryQuery),
+    responses((status = 200, body = Value)),
+)]
 pub async fn history(
     user: User,
     State(s): State<AppState>,
@@ -159,6 +179,14 @@ pub async fn history(
 }
 
 /// Usage of each clamp excluded from the total, each recognized appliance and the rest of the home.
+#[utoipa::path(
+    get,
+    path = "/energy/devices",
+    operation_id = "get_energy_devices",
+    tag = "Energy",
+    params(HistoryQuery),
+    responses((status = 200, body = Value)),
+)]
 pub async fn devices(
     user: User,
     State(s): State<AppState>,
@@ -241,6 +269,13 @@ pub async fn devices(
 }
 
 /// Standby power, with its cost at the recent average price.
+#[utoipa::path(
+    get,
+    path = "/energy/standby",
+    operation_id = "get_standby",
+    tag = "Energy",
+    responses((status = 200, body = Value)),
+)]
 pub async fn standby(user: User, State(s): State<AppState>) -> AppResult<Json<Value>> {
     let zone = user.zone();
     let now = Utc::now();
@@ -257,14 +292,23 @@ pub async fn standby(user: User, State(s): State<AppState>) -> AppResult<Json<Va
     Ok(Json(out))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, IntoParams)]
 pub struct UsageQuery {
+    #[param(inline)]
     range: Range,
     /// End of the period. Without it, now.
     to: Option<DateTime<Utc>>,
 }
 
 /// When each excluded clamp was used, for the timeline.
+#[utoipa::path(
+    get,
+    path = "/energy/usage",
+    operation_id = "get_usage",
+    tag = "Energy",
+    params(UsageQuery),
+    responses((status = 200, body = Value)),
+)]
 pub async fn usage(
     user: User,
     State(s): State<AppState>,

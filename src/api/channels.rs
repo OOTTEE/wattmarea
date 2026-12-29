@@ -10,6 +10,7 @@ use axum::{
 use chrono::{TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use utoipa::ToSchema;
 use uuid::Uuid;
 
 use super::auth;
@@ -24,7 +25,7 @@ use crate::{
 const MAX_RECIPIENTS: i64 = 20;
 const HOUR: Duration = Duration::from_secs(3600);
 
-#[derive(Serialize, sqlx::FromRow)]
+#[derive(Serialize, sqlx::FromRow, ToSchema)]
 struct Recipient {
     id: Uuid,
     kind: String,
@@ -36,6 +37,14 @@ struct Recipient {
     verified: bool,
 }
 
+/// Who receives the notifications.
+#[utoipa::path(
+    get,
+    path = "/channels",
+    operation_id = "get_channels",
+    tag = "Notifications",
+    responses((status = 200, body = Value)),
+)]
 pub async fn list(user: User, State(s): State<AppState>) -> AppResult<Json<Value>> {
     let recipients: Vec<Recipient> = sqlx::query_as(
         "SELECT id, kind, name, CASE WHEN kind = 'email' THEN address END AS email,
@@ -64,7 +73,7 @@ fn clean_name(raw: &str) -> AppResult<String> {
     Ok(name.to_owned())
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, ToSchema)]
 pub struct NewRecipient {
     kind: String,
     name: String,
@@ -73,6 +82,14 @@ pub struct NewRecipient {
     receives_spending: bool,
 }
 
+/// Adds a recipient and invites them.
+#[utoipa::path(
+    post,
+    path = "/channels",
+    operation_id = "add_channel",
+    tag = "Notifications",
+    responses((status = 200, body = Value), (status = 429), (status = 502)),
+)]
 pub async fn create(
     user: User,
     State(s): State<AppState>,
@@ -172,6 +189,15 @@ async fn find(s: &AppState, user: &User, id: Uuid) -> AppResult<(String, Option<
     .ok_or_else(missing)
 }
 
+/// Invites a recipient again.
+#[utoipa::path(
+    post,
+    path = "/channels/{id}/invite",
+    operation_id = "invite_channel",
+    tag = "Notifications",
+    params(("id" = Uuid, Path, description = "Recipient")),
+    responses((status = 200, body = Value), (status = 404), (status = 429), (status = 502)),
+)]
 pub async fn invite(user: User, State(s): State<AppState>, Path(id): Path<Uuid>) -> AppResult<Json<Value>> {
     let (_, address, verified) = find(&s, &user, id).await?;
     if verified {
@@ -180,13 +206,23 @@ pub async fn invite(user: User, State(s): State<AppState>, Path(id): Path<Uuid>)
     Ok(Json(json!({ "url": invite_to(&s, &user, id, address.as_deref()).await? })))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, ToSchema)]
+#[schema(as = RecipientPreferences)]
 pub struct Preferences {
     name: String,
     receives_prices: bool,
     receives_spending: bool,
 }
 
+/// Changes the name of a recipient and what they receive.
+#[utoipa::path(
+    put,
+    path = "/channels/{id}",
+    operation_id = "update_channel",
+    tag = "Notifications",
+    params(("id" = Uuid, Path, description = "Recipient")),
+    responses((status = 204), (status = 404)),
+)]
 pub async fn update(
     user: User,
     State(s): State<AppState>,
@@ -207,6 +243,15 @@ pub async fn update(
     if done.rows_affected() == 0 { Err(missing()) } else { Ok(StatusCode::NO_CONTENT) }
 }
 
+/// Removes a recipient.
+#[utoipa::path(
+    delete,
+    path = "/channels/{id}",
+    operation_id = "remove_channel",
+    tag = "Notifications",
+    params(("id" = Uuid, Path, description = "Recipient")),
+    responses((status = 204), (status = 404)),
+)]
 pub async fn remove(user: User, State(s): State<AppState>, Path(id): Path<Uuid>) -> AppResult<StatusCode> {
     let done = sqlx::query("DELETE FROM notification_channels WHERE id = $1 AND user_id = $2")
         .bind(id)
@@ -216,6 +261,15 @@ pub async fn remove(user: User, State(s): State<AppState>, Path(id): Path<Uuid>)
     if done.rows_affected() == 0 { Err(missing()) } else { Ok(StatusCode::NO_CONTENT) }
 }
 
+/// Sends a test message.
+#[utoipa::path(
+    post,
+    path = "/channels/{id}/test",
+    operation_id = "test_channel",
+    tag = "Notifications",
+    params(("id" = Uuid, Path, description = "Recipient")),
+    responses((status = 204), (status = 404), (status = 429), (status = 502)),
+)]
 pub async fn test(user: User, State(s): State<AppState>, Path(id): Path<Uuid>) -> AppResult<StatusCode> {
     let (kind, address, verified) = find(&s, &user, id).await?;
     let address = address.filter(|_| verified).ok_or_else(|| AppError::bad("Todavía no ha confirmado."))?;
@@ -236,6 +290,14 @@ pub async fn test(user: User, State(s): State<AppState>, Path(id): Path<Uuid>) -
 }
 
 /// Public: the invited person accepts from the link in the email.
+#[utoipa::path(
+    post,
+    path = "/recipients/confirm",
+    operation_id = "confirm_recipient",
+    tag = "Notifications",
+    responses((status = 204)),
+    security(()),
+)]
 pub async fn confirm(State(s): State<AppState>, Json(t): Json<auth::TokenOnly>) -> AppResult<StatusCode> {
     let done = sqlx::query(
         "WITH i AS (DELETE FROM recipient_invites WHERE token_hash = $1 AND expires_at > now()
@@ -253,6 +315,14 @@ pub async fn confirm(State(s): State<AppState>, Json(t): Json<auth::TokenOnly>) 
 }
 
 /// Public: unsubscribe from the link in every email. Repeating it isn't an error.
+#[utoipa::path(
+    post,
+    path = "/recipients/leave",
+    operation_id = "leave_recipient",
+    tag = "Notifications",
+    responses((status = 204)),
+    security(()),
+)]
 pub async fn leave(State(s): State<AppState>, Json(t): Json<auth::TokenOnly>) -> AppResult<StatusCode> {
     let id = crypto::check_leave_token(&s.config.app_secret, &t.token)
         .ok_or_else(|| AppError::bad("El enlace no es válido."))?;

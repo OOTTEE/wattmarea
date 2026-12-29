@@ -3,7 +3,16 @@ use axum::{
     http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use serde_json::json;
+use serde::Serialize;
+use utoipa::ToSchema;
+
+/// Body of every error.
+#[derive(Serialize, ToSchema)]
+#[schema(as = Error)]
+pub struct ErrorBody {
+    /// For the user to read, in Spanish.
+    error: String,
+}
 
 #[derive(Debug)]
 pub enum AppError {
@@ -44,7 +53,7 @@ pub async fn uniform(res: Response) -> Response {
     let (mut parts, _) = res.into_parts();
     parts.headers.remove(header::CONTENT_LENGTH);
     parts.headers.remove(header::CONTENT_TYPE);
-    (parts, Json(json!({ "error": msg }))).into_response()
+    (parts, Json(ErrorBody { error: msg.into() })).into_response()
 }
 
 const INTERNAL: &str = "Error interno. Inténtalo de nuevo.";
@@ -58,6 +67,6 @@ impl IntoResponse for AppError {
                 (StatusCode::INTERNAL_SERVER_ERROR, INTERNAL.into())
             }
         };
-        (status, Json(json!({ "error": msg }))).into_response()
+        (status, Json(ErrorBody { error: msg })).into_response()
     }
 }

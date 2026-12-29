@@ -5,6 +5,7 @@ use chrono::{NaiveDate, Utc};
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use utoipa::ToSchema;
 
 use crate::{
     AppState,
@@ -15,6 +16,14 @@ use crate::{
     tariff::{self, Kind, Tariff},
 };
 
+/// What the account pays for energy now.
+#[utoipa::path(
+    get,
+    path = "/tariff",
+    operation_id = "get_tariff",
+    tag = "Tariff",
+    responses((status = 200, body = Value)),
+)]
 pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Value>> {
     let zone = user.zone();
     let current = tariff::list(&s.db, user.id).await?.into_iter().next();
@@ -28,7 +37,7 @@ pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Value>
     Ok(Json(out))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, ToSchema)]
 pub struct NewTariff {
     kind: Kind,
     valid_from: NaiveDate,
@@ -38,6 +47,14 @@ pub struct NewTariff {
     valley_kwh: Option<Decimal>,
 }
 
+/// Changes the tariff from a day on.
+#[utoipa::path(
+    put,
+    path = "/tariff",
+    operation_id = "update_tariff",
+    tag = "Tariff",
+    responses((status = 204)),
+)]
 pub async fn update(
     user: User,
     State(s): State<AppState>,

@@ -1,8 +1,9 @@
 //! What a meter measures, whichever source it comes from.
 
 use serde::Serialize;
+use utoipa::ToSchema;
 
-#[derive(Debug, Default, Clone, PartialEq, Serialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, ToSchema)]
 pub struct Reading {
     pub channel: i16,
     pub power_w: f64,

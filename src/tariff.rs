@@ -5,6 +5,7 @@ use chrono::{DateTime, Days, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
+use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::{
@@ -12,8 +13,9 @@ use crate::{
     prices::{self, Band, PricePoint, PriceService, day_bounds},
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, sqlx::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, sqlx::Type, ToSchema)]
 #[serde(rename_all = "lowercase")]
+#[schema(as = TariffKind)]
 #[sqlx(type_name = "text", rename_all = "lowercase")]
 pub enum Kind {
     Pvpc,

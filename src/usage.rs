@@ -6,6 +6,7 @@ use chrono::{DateTime, Datelike, DurationRound, NaiveDate, TimeDelta, TimeZone, 
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
+use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::{
@@ -23,7 +24,7 @@ type Key = (String, i16);
 /// Start and end.
 type Span = (DateTime<Utc>, DateTime<Utc>);
 
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize, ToSchema)]
 pub enum Range {
     #[serde(rename = "24h")]
     Day,

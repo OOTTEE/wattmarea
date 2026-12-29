@@ -250,22 +250,39 @@ async fn every_error_has_the_same_format(db: PgPool) {
     }
 }
 
+/// What the description says about each route is what the server does.
 #[sqlx::test]
-async fn private_routes_need_login(db: PgPool) {
+async fn described_routes_exist_and_ask_for_login(db: PgPool) {
     let app = api::router(state(db, None, None));
-    for uri in [
-        "/api/me",
-        "/api/prices",
-        "/api/prices/history?view=day",
-        "/api/energy",
-        "/api/bill",
-        "/api/tariff",
-        "/api/shelly",
-        "/api/channels",
-        "/api/assistant",
-    ] {
-        assert_eq!(call(&app, Method::GET, uri, "", Value::Null).await.status, 401, "{uri}");
+    let description = api::openapi::describe();
+    let mut public = Vec::new();
+    for (path, methods) in description["paths"].as_object().unwrap() {
+        let uri = path.replace("{id}", &Uuid::nil().to_string());
+        for (name, operation) in methods.as_object().unwrap() {
+            let method: Method = name.to_uppercase().parse().unwrap();
+            let status = call(&app, method, &uri, "", Value::Null).await.status;
+            let described = operation["responses"].get(status.as_str());
+            assert!(described.is_some(), "{name} {path}: {status}");
+            if operation.get("security").is_some() {
+                assert_ne!(status, 401, "{name} {path}");
+                public.push(path.as_str());
+            } else {
+                assert_eq!(status, 401, "{name} {path}");
+            }
+        }
     }
+    // Opening another one to everybody has to be on purpose.
+    let expected = [
+        "/api/auth/forgot",
+        "/api/auth/login",
+        "/api/auth/logout",
+        "/api/auth/register",
+        "/api/auth/reset",
+        "/api/auth/verify",
+        "/api/recipients/confirm",
+        "/api/recipients/leave",
+    ];
+    assert_eq!(public, expected);
 }
 
 #[sqlx::test]

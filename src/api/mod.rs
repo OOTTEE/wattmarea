@@ -3,6 +3,7 @@ pub(crate) mod auth;
 mod bill;
 mod channels;
 mod energy;
+pub mod openapi;
 mod prices;
 mod settings;
 mod shelly;
@@ -13,7 +14,7 @@ use axum::{
     extract::{FromRequestParts, State},
     http::{HeaderName, HeaderValue, StatusCode, request::Parts},
     middleware::map_response,
-    routing::{get, post, put},
+    routing::get,
 };
 use axum_extra::extract::CookieJar;
 use serde_json::{Value, json};
@@ -22,6 +23,7 @@ use tower_http::{
     services::{ServeDir, ServeFile},
     set_header::SetResponseHeaderLayer,
 };
+use utoipa_axum::{router::OpenApiRouter, routes};
 
 use crate::{
     AppState,
@@ -61,38 +63,45 @@ async fn not_found() -> AppError {
     AppError::User(StatusCode::NOT_FOUND, "No existe.".into())
 }
 
+/// Every route in `/api`. Those that aren't added here don't exist, so none is left undescribed.
+fn routes() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .routes(routes!(auth::register))
+        .routes(routes!(auth::verify))
+        .routes(routes!(auth::login))
+        .routes(routes!(auth::logout))
+        .routes(routes!(auth::forgot))
+        .routes(routes!(auth::reset))
+        .routes(routes!(settings::me, settings::update))
+        .routes(routes!(prices::get))
+        .routes(routes!(prices::history))
+        .routes(routes!(bill::get, bill::update))
+        .routes(routes!(tariff::get, tariff::update))
+        .routes(routes!(energy::get))
+        .routes(routes!(energy::history))
+        .routes(routes!(energy::devices))
+        .routes(routes!(energy::standby))
+        .routes(routes!(energy::usage))
+        .routes(routes!(shelly::get))
+        .routes(routes!(shelly::put_tariff, shelly::delete_tariff))
+        .routes(routes!(shelly::add_meter))
+        .routes(routes!(shelly::test_meter))
+        .routes(routes!(shelly::update_meter, shelly::remove_meter))
+        .routes(routes!(assistant::get, assistant::update, assistant::clear))
+        .routes(routes!(assistant::activations))
+        .routes(routes!(assistant::label))
+        .routes(routes!(channels::list, channels::create))
+        .routes(routes!(channels::update, channels::remove))
+        .routes(routes!(channels::invite))
+        .routes(routes!(channels::test))
+        .routes(routes!(channels::confirm))
+        .routes(routes!(channels::leave))
+}
+
 pub fn router(state: AppState) -> Router {
-    let api = Router::new()
-        .route("/auth/register", post(auth::register))
-        .route("/auth/verify", post(auth::verify))
-        .route("/auth/login", post(auth::login))
-        .route("/auth/logout", post(auth::logout))
-        .route("/auth/forgot", post(auth::forgot))
-        .route("/auth/reset", post(auth::reset))
-        .route("/me", get(settings::me).put(settings::update))
-        .route("/prices", get(prices::get))
-        .route("/prices/history", get(prices::history))
-        .route("/bill", get(bill::get).put(bill::update))
-        .route("/tariff", get(tariff::get).put(tariff::update))
-        .route("/energy", get(energy::get))
-        .route("/energy/history", get(energy::history))
-        .route("/energy/devices", get(energy::devices))
-        .route("/energy/standby", get(energy::standby))
-        .route("/energy/usage", get(energy::usage))
-        .route("/shelly", get(shelly::get))
-        .route("/shelly/tariff", put(shelly::put_tariff).delete(shelly::delete_tariff))
-        .route("/shelly/meters", post(shelly::add_meter))
-        .route("/shelly/meters/test", post(shelly::test_meter))
-        .route("/shelly/meters/{id}", put(shelly::update_meter).delete(shelly::remove_meter))
-        .route("/assistant", get(assistant::get).put(assistant::update).delete(assistant::clear))
-        .route("/assistant/activations", get(assistant::activations))
-        .route("/assistant/activations/{id}", put(assistant::label))
-        .route("/channels", get(channels::list).post(channels::create))
-        .route("/channels/{id}", put(channels::update).delete(channels::remove))
-        .route("/channels/{id}/invite", post(channels::invite))
-        .route("/channels/{id}/test", post(channels::test))
-        .route("/recipients/confirm", post(channels::confirm))
-        .route("/recipients/leave", post(channels::leave))
+    let api = routes()
+        .split_for_parts()
+        .0
         .fallback(not_found)
         .layer(RequestBodyLimitLayer::new(32 * 1024))
         .layer(map_response(error::uniform))

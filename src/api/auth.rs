@@ -12,6 +12,7 @@ use axum_extra::extract::{
 use chrono::{TimeDelta, Utc};
 use lettre::Address;
 use serde::Deserialize;
+use utoipa::ToSchema;
 use uuid::Uuid;
 
 use super::SESSION_COOKIE;
@@ -44,23 +45,24 @@ impl FromRequestParts<AppState> for ClientIp {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, ToSchema)]
 pub struct Credentials {
     email: String,
     password: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, ToSchema)]
 pub struct EmailOnly {
     email: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, ToSchema)]
 pub struct TokenOnly {
     pub token: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, ToSchema)]
+#[schema(as = PasswordReset)]
 pub struct Reset {
     token: String,
     password: String,
@@ -139,6 +141,15 @@ async fn exists(s: &AppState, email: &str) -> AppResult<bool> {
         .await?)
 }
 
+/// Requests an account. The link that creates it goes by email.
+#[utoipa::path(
+    post,
+    path = "/auth/register",
+    operation_id = "register",
+    tag = "Account",
+    responses((status = 202), (status = 403), (status = 429)),
+    security(()),
+)]
 pub async fn register(
     State(s): State<AppState>,
     ClientIp(ip): ClientIp,
@@ -176,6 +187,15 @@ pub async fn register(
     Ok(StatusCode::ACCEPTED)
 }
 
+/// Creates the account with the token in the email.
+#[utoipa::path(
+    post,
+    path = "/auth/verify",
+    operation_id = "verify_account",
+    tag = "Account",
+    responses((status = 204)),
+    security(()),
+)]
 pub async fn verify(State(s): State<AppState>, Json(t): Json<TokenOnly>) -> AppResult<StatusCode> {
     let mut tx = s.db.begin().await?;
     let row: Option<(String, String)> = sqlx::query_as(
@@ -220,6 +240,15 @@ fn cookie(s: &AppState, value: String) -> Cookie<'static> {
         .build()
 }
 
+/// Opens a session, in the `wattmarea_session` cookie.
+#[utoipa::path(
+    post,
+    path = "/auth/login",
+    operation_id = "login",
+    tag = "Account",
+    responses((status = 204), (status = 429)),
+    security(()),
+)]
 pub async fn login(
     State(s): State<AppState>,
     ClientIp(ip): ClientIp,
@@ -257,6 +286,15 @@ pub async fn login(
     Ok((jar.add(c), StatusCode::NO_CONTENT))
 }
 
+/// Closes the session, if there is one.
+#[utoipa::path(
+    post,
+    path = "/auth/logout",
+    operation_id = "logout",
+    tag = "Account",
+    responses((status = 204)),
+    security(()),
+)]
 pub async fn logout(State(s): State<AppState>, jar: CookieJar) -> AppResult<(CookieJar, StatusCode)> {
     if let Some(c) = jar.get(SESSION_COOKIE) {
         sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
@@ -268,6 +306,15 @@ pub async fn logout(State(s): State<AppState>, jar: CookieJar) -> AppResult<(Coo
     Ok((jar.remove(gone), StatusCode::NO_CONTENT))
 }
 
+/// Asks for a link to change the password. It answers the same if the account does not exist.
+#[utoipa::path(
+    post,
+    path = "/auth/forgot",
+    operation_id = "forgot_password",
+    tag = "Account",
+    responses((status = 202), (status = 429)),
+    security(()),
+)]
 pub async fn forgot(
     State(s): State<AppState>,
     ClientIp(ip): ClientIp,
@@ -290,6 +337,15 @@ pub async fn forgot(
     Ok(StatusCode::ACCEPTED)
 }
 
+/// Changes the password with the token in the email and closes every session.
+#[utoipa::path(
+    post,
+    path = "/auth/reset",
+    operation_id = "reset_password",
+    tag = "Account",
+    responses((status = 204)),
+    security(()),
+)]
 pub async fn reset(State(s): State<AppState>, Json(r): Json<Reset>) -> AppResult<StatusCode> {
     check_password(&r.password)?;
     let token = crypto::hash_token(&r.token);

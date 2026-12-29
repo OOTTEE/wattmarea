@@ -7,6 +7,7 @@ use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::{
@@ -20,7 +21,8 @@ use crate::{
 };
 
 /// Connection state. It never includes the key or the tariff URL.
-#[derive(Default, Serialize, sqlx::FromRow)]
+#[derive(Default, Serialize, sqlx::FromRow, ToSchema)]
+#[schema(as = Shelly)]
 pub struct Status {
     tariff_configured: bool,
     last_tariff_slot: Option<DateTime<Utc>>,
@@ -32,7 +34,7 @@ pub struct Status {
     meters: Vec<Meter>,
 }
 
-#[derive(Serialize, sqlx::FromRow)]
+#[derive(Serialize, sqlx::FromRow, ToSchema)]
 struct Meter {
     id: Uuid,
     name: String,
@@ -47,6 +49,14 @@ struct Meter {
     last_poll_error: Option<String>,
 }
 
+/// State of the connection with Shelly and its meters.
+#[utoipa::path(
+    get,
+    path = "/shelly",
+    operation_id = "get_shelly",
+    tag = "Shelly",
+    responses((status = 200, body = Status)),
+)]
 pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Status>> {
     let status: Status = sqlx::query_as(
         "SELECT a.tariff_url_enc IS NOT NULL AS tariff_configured, a.last_tariff_slot, a.last_tariff_price,
@@ -69,11 +79,20 @@ pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Status
     Ok(Json(Status { meters, ..status }))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, ToSchema)]
+#[schema(as = ShellyTariff)]
 pub struct Tariff {
     url: String,
 }
 
+/// Stores the address the price is sent to.
+#[utoipa::path(
+    put,
+    path = "/shelly/tariff",
+    operation_id = "update_shelly_tariff",
+    tag = "Shelly",
+    responses((status = 204)),
+)]
 pub async fn put_tariff(
     user: User,
     State(s): State<AppState>,
@@ -94,6 +113,14 @@ pub async fn put_tariff(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Stops sending the price and deletes the address.
+#[utoipa::path(
+    delete,
+    path = "/shelly/tariff",
+    operation_id = "delete_shelly_tariff",
+    tag = "Shelly",
+    responses((status = 204)),
+)]
 pub async fn delete_tariff(user: User, State(s): State<AppState>) -> AppResult<StatusCode> {
     sqlx::query(
         "UPDATE shelly_accounts SET tariff_url_enc = NULL, last_tariff_slot = NULL,
@@ -106,7 +133,7 @@ pub async fn delete_tariff(user: User, State(s): State<AppState>) -> AppResult<S
 }
 
 /// Without a server or key, the account's existing ones are used.
-#[derive(Deserialize)]
+#[derive(Deserialize, ToSchema)]
 pub struct MeterAccess {
     #[serde(default)]
     server: String,
@@ -151,6 +178,14 @@ impl MeterAccess {
     }
 }
 
+/// Reads every channel of a device without storing anything.
+#[utoipa::path(
+    post,
+    path = "/shelly/meters/test",
+    operation_id = "test_meter",
+    tag = "Shelly",
+    responses((status = 200, body = Vec<Reading>)),
+)]
 pub async fn test_meter(
     user: User,
     State(s): State<AppState>,
@@ -173,7 +208,7 @@ const APPLIANCES: &[&str] = &[
     "other",
 ];
 
-#[derive(Deserialize)]
+#[derive(Deserialize, ToSchema)]
 pub struct MeterSettings {
     name: String,
     /// If not given, the clamp adds to the installation's total.
@@ -203,7 +238,7 @@ impl MeterSettings {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, ToSchema)]
 pub struct MeterNew {
     #[serde(flatten)]
     access: MeterAccess,
@@ -220,6 +255,14 @@ fn meter_name(raw: &str) -> AppResult<&str> {
     Ok(name)
 }
 
+/// Adds a meter after reading it.
+#[utoipa::path(
+    post,
+    path = "/shelly/meters",
+    operation_id = "add_meter",
+    tag = "Shelly",
+    responses((status = 200, body = Value)),
+)]
 pub async fn add_meter(
     user: User,
     State(s): State<AppState>,
@@ -278,6 +321,15 @@ pub async fn add_meter(
     Ok(Json(json!({ "id": id })))
 }
 
+/// Changes a meter's name, appliances and whether it adds to the total.
+#[utoipa::path(
+    put,
+    path = "/shelly/meters/{id}",
+    operation_id = "update_meter",
+    tag = "Shelly",
+    params(("id" = Uuid, Path, description = "Meter")),
+    responses((status = 204), (status = 404)),
+)]
 pub async fn update_meter(
     user: User,
     State(s): State<AppState>,
@@ -331,6 +383,14 @@ fn found(rows: u64) -> AppResult<StatusCode> {
 }
 
 /// Retires the meter and keeps its readings. With the last one, the key is deleted too.
+#[utoipa::path(
+    delete,
+    path = "/shelly/meters/{id}",
+    operation_id = "remove_meter",
+    tag = "Shelly",
+    params(("id" = Uuid, Path, description = "Meter")),
+    responses((status = 204), (status = 404)),
+)]
 pub async fn remove_meter(
     user: User,
     State(s): State<AppState>,

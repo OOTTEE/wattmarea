@@ -31,6 +31,14 @@ On each change, GitHub also looks for known vulnerabilities in the dependencies,
 
 `./check-shelly.sh` checks a Shelly key without storing it.
 
+## API
+
+[`openapi.json`](openapi.json) describes every route of the API: what it takes, what it returns, whether it needs a session and its errors. It is generated from the code and the server doesn't publish it. After changing a route, update it, or `./check.sh` will fail:
+
+```sh
+UPDATE_OPENAPI=1 cargo test --lib openapi
+```
+
 ## Propose a change
 
 Each change goes in its own branch and enters `main` through a pull request, merged with squash: one change, one commit. The template asks what was checked and whether the README or the Wiki need updating. Agents follow the steps in [AGENTS.md](../AGENTS.md#workflow-for-a-task).

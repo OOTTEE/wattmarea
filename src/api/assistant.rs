@@ -8,6 +8,7 @@ use axum::{
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::{
@@ -18,7 +19,7 @@ use crate::{
 };
 
 /// Last 24 hours of the main meters.
-#[derive(Serialize, sqlx::FromRow)]
+#[derive(Serialize, sqlx::FromRow, ToSchema)]
 struct Readings {
     count: i64,
     first: Option<DateTime<Utc>>,
@@ -33,6 +34,14 @@ struct Readings {
     has_voltage: bool,
 }
 
+/// Assistant settings and the state of the fast readings.
+#[utoipa::path(
+    get,
+    path = "/assistant",
+    operation_id = "get_assistant",
+    tag = "Assistant",
+    responses((status = 200, body = Value)),
+)]
 pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Value>> {
     let (enabled, appliances, channel): (bool, Vec<String>, Option<Uuid>) = sqlx::query_as(
         "SELECT assistant_enabled, assistant_appliances, assistant_channel FROM users WHERE id = $1",
@@ -82,7 +91,8 @@ pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Value>
     })))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, ToSchema)]
+#[schema(as = AssistantUpdate)]
 pub struct Update {
     enabled: bool,
     /// Appliances in the home. With no value they don't change; empty means all known ones.
@@ -91,6 +101,14 @@ pub struct Update {
     channel: Option<String>,
 }
 
+/// Turns the assistant on or off, with its appliances and who it asks.
+#[utoipa::path(
+    put,
+    path = "/assistant",
+    operation_id = "update_assistant",
+    tag = "Assistant",
+    responses((status = 204)),
+)]
 pub async fn update(user: User, State(s): State<AppState>, Json(r): Json<Update>) -> AppResult<StatusCode> {
     if let Some(list) = &r.appliances {
         assistant::check_owned(list).map_err(|e| AppError::bad(e.to_string()))?;
@@ -121,6 +139,13 @@ pub async fn update(user: User, State(s): State<AppState>, Json(r): Json<Update>
 }
 
 /// Appliance uses over the last 14 days, and accuracy.
+#[utoipa::path(
+    get,
+    path = "/assistant/activations",
+    operation_id = "get_activations",
+    tag = "Assistant",
+    responses((status = 200, body = Value)),
+)]
 pub async fn activations(user: User, State(s): State<AppState>) -> AppResult<Json<Value>> {
     let list = assistant::recent(&s.db, user.id, Utc::now() - TimeDelta::days(14)).await?;
     let enabled: bool = sqlx::query_scalar("SELECT assistant_enabled FROM users WHERE id = $1")
@@ -141,12 +166,21 @@ pub async fn activations(user: User, State(s): State<AppState>) -> AppResult<Jso
     })))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, ToSchema)]
 pub struct Label {
     /// With no value, the answer is removed.
     kind: Option<String>,
 }
 
+/// Says which appliance a use was.
+#[utoipa::path(
+    put,
+    path = "/assistant/activations/{id}",
+    operation_id = "label_activation",
+    tag = "Assistant",
+    params(("id" = Uuid, Path, description = "Appliance use")),
+    responses((status = 204), (status = 404)),
+)]
 pub async fn label(
     user: User,
     State(s): State<AppState>,
@@ -163,6 +197,13 @@ pub async fn label(
 }
 
 /// Deletes what the assistant has stored. The usage history isn't touched.
+#[utoipa::path(
+    delete,
+    path = "/assistant",
+    operation_id = "clear_assistant",
+    tag = "Assistant",
+    responses((status = 204)),
+)]
 pub async fn clear(user: User, State(s): State<AppState>) -> AppResult<StatusCode> {
     let mut tx = s.db.begin().await?;
     for sql in [

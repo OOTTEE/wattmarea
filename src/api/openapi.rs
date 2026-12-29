@@ -1,0 +1,107 @@
+//! Description of the API, generated from the handlers. It is kept in `docs/openapi.json` and the
+//! server doesn't publish it.
+
+use serde_json::{Value, json};
+use utoipa::{
+    Modify, OpenApi,
+    openapi::security::{ApiKey, ApiKeyValue, SecurityScheme},
+};
+use utoipa_axum::router::OpenApiRouter;
+
+use super::{SESSION_COOKIE, routes};
+use crate::error::ErrorBody;
+
+/// Its version is the API's, not the application's: it only changes if clients have to.
+#[derive(OpenApi)]
+#[openapi(
+    info(title = "Wattmarea", version = "1", description = "Prices, usage and bill of a home.", license(name = "MIT Non-Commercial")),
+    components(schemas(ErrorBody)),
+    modifiers(&Session),
+    security(("session" = []))
+)]
+struct Api;
+
+struct Session;
+
+impl Modify for Session {
+    fn modify(&self, api: &mut utoipa::openapi::OpenApi) {
+        let cookie = ApiKey::Cookie(ApiKeyValue::new(SESSION_COOKIE));
+        api.components.get_or_insert_default().add_security_scheme("session", SecurityScheme::ApiKey(cookie));
+    }
+}
+
+pub fn describe() -> Value {
+    let api = OpenApiRouter::with_openapi(Api::openapi()).nest("/api", routes()).into_openapi();
+    let mut api = serde_json::to_value(api).expect("the description is valid JSON");
+    for path in api["paths"].as_object_mut().expect("there are paths").values_mut() {
+        path.as_object_mut().expect("there are methods").values_mut().for_each(complete);
+    }
+    api
+}
+
+/// Adds the errors that come from what the operation takes, not from its code.
+fn complete(operation: &mut Value) {
+    let mut errors = vec![500];
+    // Only public operations have their own security.
+    if operation.get("security").is_none() {
+        errors.push(401);
+    }
+    if operation.get("requestBody").is_some() {
+        errors.extend([400, 413, 415, 422]);
+    }
+    if operation.get("parameters").is_some() {
+        errors.push(400);
+    }
+    let responses = operation["responses"].as_object_mut().expect("there are responses");
+    for status in errors {
+        responses.entry(status.to_string()).or_insert_with(|| json!({}));
+    }
+    for (status, response) in responses {
+        let status: axum::http::StatusCode = status.parse().expect("the status is a number");
+        response["description"] = json!(status.canonical_reason().unwrap_or_default());
+        if status.is_client_error() || status.is_server_error() {
+            response["content"] =
+                json!({ "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/openapi.json");
+
+    /// Every reference in the description.
+    fn refs<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
+        match v {
+            Value::Object(o) => {
+                out.extend(o.get("$ref").and_then(Value::as_str));
+                o.values().for_each(|v| refs(v, out));
+            }
+            Value::Array(a) => a.iter().for_each(|v| refs(v, out)),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn references_exist() {
+        let api = describe();
+        let mut found = Vec::new();
+        refs(&api, &mut found);
+        assert!(!found.is_empty());
+        for r in found {
+            assert!(api.pointer(r.trim_start_matches('#')).is_some(), "{r}");
+        }
+    }
+
+    #[test]
+    fn file_is_up_to_date() {
+        let now = format!("{:#}\n", describe());
+        if std::env::var_os("UPDATE_OPENAPI").is_some() {
+            std::fs::write(FILE, &now).unwrap();
+        }
+        let stored = std::fs::read_to_string(FILE).unwrap_or_default();
+        assert!(stored == now, "run: UPDATE_OPENAPI=1 cargo test --lib openapi");
+    }
+}

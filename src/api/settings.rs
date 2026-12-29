@@ -3,6 +3,7 @@ use chrono::Utc;
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use utoipa::ToSchema;
 
 use crate::{
     AppState,
@@ -12,6 +13,14 @@ use crate::{
     prices::{ZONES, Zone},
 };
 
+/// The account, its zone and its taxes.
+#[utoipa::path(
+    get,
+    path = "/me",
+    operation_id = "get_me",
+    tag = "Account",
+    responses((status = 200, body = Value)),
+)]
 pub async fn me(user: User) -> Json<Value> {
     Json(json!({
         "email": user.email,
@@ -23,13 +32,21 @@ pub async fn me(user: User) -> Json<Value> {
     }))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, ToSchema)]
 pub struct Settings {
     zone: String,
     electricity_tax_pct: Decimal,
     vat_pct: Decimal,
 }
 
+/// Changes the zone and the taxes. The old taxes apply until yesterday.
+#[utoipa::path(
+    put,
+    path = "/me",
+    operation_id = "update_me",
+    tag = "Account",
+    responses((status = 204)),
+)]
 pub async fn update(user: User, State(s): State<AppState>, Json(r): Json<Settings>) -> AppResult<StatusCode> {
     if Zone::find(&r.zone).is_none() {
         return Err(AppError::bad("La zona no existe."));

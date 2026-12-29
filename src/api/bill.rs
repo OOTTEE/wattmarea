@@ -9,6 +9,7 @@ use chrono::{Days, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use utoipa::{IntoParams, ToSchema};
 
 use crate::{
     AppState,
@@ -23,12 +24,21 @@ const TEN_MINUTES: Duration = Duration::from_secs(600);
 /// How long to wait for the price download before responding with what there is.
 const PATIENCE: Duration = Duration::from_secs(25);
 
-#[derive(Deserialize)]
+#[derive(Deserialize, IntoParams)]
 pub struct BillQuery {
     /// Any day of the period. Without it, today.
     date: Option<NaiveDate>,
 }
 
+/// Contract and simulated bill for the period of a day.
+#[utoipa::path(
+    get,
+    path = "/bill",
+    operation_id = "get_bill",
+    tag = "Bill",
+    params(BillQuery),
+    responses((status = 200, body = Value)),
+)]
 pub async fn get(
     user: User,
     State(s): State<AppState>,
@@ -82,7 +92,7 @@ async fn load_prices(s: &AppState, user: &User, days: &[NaiveDate]) -> AppResult
     Ok(())
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, ToSchema)]
 pub struct NewTerms {
     valid_from: NaiveDate,
     power_peak_kw: Decimal,
@@ -96,6 +106,14 @@ pub struct NewTerms {
     last_cut: Option<NaiveDate>,
 }
 
+/// Stores the contracted power and its prices from a day on.
+#[utoipa::path(
+    put,
+    path = "/bill",
+    operation_id = "update_bill_terms",
+    tag = "Bill",
+    responses((status = 204)),
+)]
 pub async fn update(user: User, State(s): State<AppState>, Json(r): Json<NewTerms>) -> AppResult<StatusCode> {
     let today = user.zone().today(Utc::now());
     // The 2.0TD access tariff reaches 15 kW; the PVPC, 10.
