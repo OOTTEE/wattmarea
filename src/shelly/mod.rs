@@ -1,6 +1,7 @@
 //! Shelly cloud API: sending the live tariff and reading the meter. Reading on the home network is in `local`.
 
 pub mod local;
+pub mod sources;
 
 use std::{
     collections::{HashMap, HashSet},
