@@ -35,6 +35,23 @@ On each change, GitHub also looks for known vulnerabilities in the dependencies,
 
 Each change goes in its own branch and enters `main` through a pull request, merged with squash: one change, one commit. The template asks what was checked and whether the README or the Wiki need updating. Agents follow the steps in [AGENTS.md](../AGENTS.md#workflow-for-a-task).
 
+## Regulated prices
+
+They change every year, and sometimes halfway through. When the BOE publishes them, add a migration with a new row; never change the earlier ones, because past bills use them:
+
+```sql
+-- Made-up values: use the ones from the BOE, before taxes.
+INSERT INTO regulated_prices
+    (country, valid_from, peak_kw_year, valley_kw_year, margin_kw_year, social_day, meter_day, source)
+VALUES ('ES', '2030-01-01', 30, 1, 3, 0.02, 0.03, 'BOE-A-...')
+ON CONFLICT (country, valid_from) DO UPDATE SET
+    peak_kw_year = excluded.peak_kw_year, valley_kw_year = excluded.valley_kw_year,
+    margin_kw_year = excluded.margin_kw_year, social_day = excluded.social_day,
+    meter_day = excluded.meter_day, source = excluded.source;
+```
+
+The tolls are in a CNMC resolution; the charges and the social discount, in ministry orders. The same statement works directly on an installation's database, without waiting for a version or restarting. That is why the migration needs `ON CONFLICT`: the row may already be there.
+
 ## Versions
 
 Wattmarea uses [semantic versioning](https://semver.org/): `MAJOR.MINOR.PATCH`. What changed in each one is in [CHANGELOG.md](../CHANGELOG.md).

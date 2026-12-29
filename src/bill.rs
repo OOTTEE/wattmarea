@@ -15,9 +15,10 @@ use crate::{
     prices::{Zone, day_bounds},
 };
 
-/// Regulated prices before taxes, from the day they apply.
+/// Regulated prices before taxes, from the day they apply. They are in `regulated_prices`.
+#[derive(Debug, Clone, sqlx::FromRow)]
 struct Reference {
-    from: NaiveDate,
+    valid_from: NaiveDate,
     /// Tolls and charges for contracted power, €/kW per year.
     peak_kw_year: Decimal,
     valley_kw_year: Decimal,
@@ -36,34 +37,6 @@ const fn num(digits: u32, scale: u32) -> Decimal {
 
 const fn date(y: i32, m: u32, d: u32) -> NaiveDate {
     NaiveDate::from_ymd_opt(y, m, d).unwrap()
-}
-
-/// For a new year, add an entry at the end with the values from the BOE (official gazette):
-/// tolls (CNMC resolution), charges and social discount (ministry orders).
-const REFERENCES: &[Reference] = &[
-    // BOE-A-2025-26348 and Orden TED/1524/2025.
-    Reference {
-        from: date(2026, 1, 1),
-        peak_kw_year: num(27_704413, 6),
-        valley_kw_year: num(725423, 6),
-        margin_kw_year: num(3_113, 3),
-        social_day: num(19121, 6),
-        meter_day: num(2663, 5),
-    },
-    // New social discount: Orden TED/634/2026.
-    Reference {
-        from: date(2026, 7, 1),
-        peak_kw_year: num(27_704413, 6),
-        valley_kw_year: num(725423, 6),
-        margin_kw_year: num(3_113, 3),
-        social_day: num(24688, 6),
-        meter_day: num(2663, 5),
-    },
-];
-
-/// The one in force that day. Before the first, the first; after the last, the last.
-fn reference(day: NaiveDate) -> &'static Reference {
-    REFERENCES.iter().rev().find(|r| r.from <= day).unwrap_or(&REFERENCES[0])
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
@@ -91,8 +64,7 @@ pub struct Rates {
 }
 
 impl Terms {
-    fn rates(&self, day: NaiveDate) -> Rates {
-        let r = reference(day);
+    fn rates(&self, r: &Reference) -> Rates {
         Rates {
             power_peak_kw: self.power_peak_kw,
             power_valley_kw: self.power_valley_kw,
@@ -110,20 +82,6 @@ impl Terms {
     }
 }
 
-/// Reference prices for a day, to show them next to the manual ones.
-pub fn reference_rates(day: NaiveDate) -> Rates {
-    let r = reference(day);
-    Rates {
-        power_peak_kw: Decimal::ZERO,
-        power_valley_kw: Decimal::ZERO,
-        peak_kw_year: r.peak_kw_year,
-        valley_kw_year: r.valley_kw_year,
-        margin_kw_year: r.margin_kw_year,
-        social_day: r.social_day,
-        meter_day: r.meter_day,
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Taxes {
     pub electricity_pct: Decimal,
@@ -137,6 +95,8 @@ pub struct Contract {
     taxes: Vec<(NaiveDate, Taxes)>,
     current: Taxes,
     cuts: Vec<NaiveDate>,
+    /// From oldest to newest, never empty.
+    references: Vec<Reference>,
 }
 
 impl Contract {
@@ -160,12 +120,22 @@ impl Contract {
             .bind(user)
             .fetch_all(db)
             .await?;
+        let references: Vec<Reference> = sqlx::query_as(
+            "SELECT valid_from, peak_kw_year, valley_kw_year, margin_kw_year, social_day, meter_day
+             FROM regulated_prices
+             WHERE country = (SELECT split_part(zone, '-', 1) FROM users WHERE id = $1) ORDER BY valid_from",
+        )
+        .bind(user)
+        .fetch_all(db)
+        .await?;
+        anyhow::ensure!(!references.is_empty(), "there are no regulated prices for the account's country");
         let of = |electricity_pct, vat_pct| Taxes { electricity_pct, vat_pct };
         Ok(Self {
             terms,
             taxes: taxes.into_iter().map(|(d, e, v)| (d, of(e, v))).collect(),
             current: of(current.0, current.1),
             cuts,
+            references,
         })
     }
 
@@ -186,13 +156,36 @@ impl Contract {
         self.terms.iter().rev().find(|t| t.valid_from <= day).or(self.terms.first())
     }
 
+    /// The one in force that day. Before the first, the first; after the last, the last.
+    fn reference(&self, day: NaiveDate) -> &Reference {
+        self.references.iter().rev().find(|r| r.valid_from <= day).unwrap_or(&self.references[0])
+    }
+
+    /// Reference prices for a day, to show them next to the manual ones.
+    pub fn reference_rates(&self, day: NaiveDate) -> Rates {
+        let r = self.reference(day);
+        Rates {
+            power_peak_kw: Decimal::ZERO,
+            power_valley_kw: Decimal::ZERO,
+            peak_kw_year: r.peak_kw_year,
+            valley_kw_year: r.valley_kw_year,
+            margin_kw_year: r.margin_kw_year,
+            social_day: r.social_day,
+            meter_day: r.meter_day,
+        }
+    }
+
+    fn rates(&self, day: NaiveDate) -> Option<Rates> {
+        Some(self.terms(day)?.rates(self.reference(day)))
+    }
+
     fn taxes(&self, day: NaiveDate) -> Taxes {
         self.taxes.iter().rev().find(|(d, _)| *d <= day).map_or(self.current, |(_, t)| *t)
     }
 
     /// What is paid that day even if nothing is used, with taxes.
     pub fn fixed_day(&self, day: NaiveDate) -> Option<Decimal> {
-        let r = self.terms(day)?.rates(day);
+        let r = self.rates(day)?;
         let t = self.taxes(day);
         let year = days_in_year(day.year());
         let power = r.power_peak_kw * (r.peak_kw_year + r.margin_kw_year) / year
@@ -210,8 +203,8 @@ impl Contract {
 
     /// There are days after the last year with reference prices, and those are used.
     pub fn outdated(&self, to: NaiveDate) -> bool {
-        let last = REFERENCES[REFERENCES.len() - 1].from.year();
-        to.year() > last && self.terms(to).is_some_and(Terms::uses_reference)
+        self.references.last().is_some_and(|r| to.year() > r.valid_from.year())
+            && self.terms(to).is_some_and(Terms::uses_reference)
     }
 
     /// First and last day of the bill that contains `day`.
@@ -328,7 +321,7 @@ pub fn bill(c: &Contract, from: NaiveDate, to: NaiveDate, slots: &[Slot]) -> Opt
     // Runs of days with the same prices: a change halfway through the period goes on another line.
     let mut runs: Vec<(Rates, i32, i64)> = Vec::new();
     for day in from.iter_days().take_while(|d| *d <= to) {
-        let rates = c.terms(day)?.rates(day);
+        let rates = c.rates(day)?;
         match runs.last_mut() {
             Some((r, year, n)) if *r == rates && *year == day.year() => *n += 1,
             _ => runs.push((rates, day.year(), 1)),
@@ -657,7 +650,17 @@ mod tests {
     }
     fn contract(terms: Vec<Terms>) -> Contract {
         let current = Taxes { electricity_pct: dec!(5.11269632), vat_pct: dec!(21) };
-        Contract { terms, taxes: Vec::new(), current, cuts: Vec::new() }
+        let reference = |valid_from, social_day| Reference {
+            valid_from,
+            peak_kw_year: dec!(27.704413),
+            valley_kw_year: dec!(0.725423),
+            margin_kw_year: dec!(3.113),
+            social_day,
+            meter_day: dec!(0.02663),
+        };
+        let references =
+            vec![reference(d(2026, 1, 1), dec!(0.019121)), reference(d(2026, 7, 1), dec!(0.024688))];
+        Contract { terms, taxes: Vec::new(), current, cuts: Vec::new(), references }
     }
     fn slot(kwh: Decimal, price: Decimal, toll: Decimal) -> Slot {
         let hour = Utc.with_ymd_and_hms(2026, 10, 5, 10, 0, 0).unwrap();

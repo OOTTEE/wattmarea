@@ -44,7 +44,7 @@ Done means: `./check.sh` passes, visual changes have been looked at, and the REA
 | Shelly, notifications, the bill or the assistant, as users see them | Wiki: Connect-Shelly, Notifications, Bill-and-assistant |
 | An error the user can see or fix | Wiki: Troubleshooting |
 | A calculation or its reason | `docs/how-it-works.md`, `docs/appliance-detection.md` |
-| Commands, checks or versions | `docs/development.md` |
+| Commands, checks, versions or how to add regulated prices | `docs/development.md` |
 | Something Wattmarea users will notice | `CHANGELOG.md`, under "Unreleased" |
 | A path in the map, a rule or this workflow | `AGENTS.md` |
 
@@ -70,7 +70,7 @@ Don't run two servers with the same configuration: they clash on Telegram and on
 | `src/api/` | HTTP routes in `mod.rs`; one file per area |
 | `src/jobs.rs` | Periodic jobs: prices, sending to Shelly, readings, notifications and cleanup |
 | `src/prices/` | Zones, day bounds, `PriceProvider` and PVPC |
-| `src/bill.rs` | Simulated bill and regulated prices (`REFERENCES`) |
+| `src/bill.rs` | Simulated bill; regulated prices are in the `regulated_prices` table |
 | `src/shelly/` | Shelly cloud client |
 | `src/energy.rs`, `usage.rs`, `standby.rs` | Usage and cost, when each appliance is used, standby power |
 | `src/assistant/` | `detect` finds uses, `classify` names them, `known` allocates them, `fridge` estimates the fridge |
@@ -85,7 +85,7 @@ Don't run two servers with the same configuration: they clash on Telegram and on
 
 - **Migrations:** never change a published one, not even a comment: sqlx compares its checksum. Add `migrations/000N_name.sql`.
 - **Money:** prices, taxes and costs in `Decimal`. The history keeps the zone and taxes that applied at the time.
-- **PVPC:** it already includes the energy tolls and charges; don't add them again. Each year's regulated prices go at the end of `REFERENCES`, without changing the earlier ones.
+- **PVPC:** it already includes the energy tolls and charges; don't add them again. Each year's regulated prices are a new row in `regulated_prices`, in a migration, without changing the earlier ones.
 - **Version:** it is only written in `Cargo.toml` and `release.sh` changes it. Every change that Wattmarea users will notice adds a line under "Unreleased" in `CHANGELOG.md`. Which number goes up is in `docs/development.md`.
 - **Image tags:** `stable` and `estable` are the same image. Don't remove `estable`: existing installations follow it.
 - **Assistant:** if you change how it detects or classifies, raise `VERSION` in `src/assistant/mod.rs`.

@@ -23,7 +23,7 @@ The details of the calculations, the data that is stored and how to extend it. T
 | VAT | On all of the above and the meter |
 
 - **Peak, mid-peak and off-peak** come from the toll ESIOS publishes for each hour (`prices.toll_mwh`), which already accounts for holidays and zones. The fallback source doesn't split it: those kWh go entirely into the energy cost.
-- **Regulated prices** are in `REFERENCES`, with the date they apply from. Each year's prices must be added when they come out in the BOE, Spain's official gazette; until then the latest ones are used and the screen says so. Each account can set its own.
+- **Regulated prices** are in the `regulated_prices` table, per country and with the date they apply from. Each year's prices must be [added](development.md#regulated-prices) when they come out in the BOE, Spain's official gazette; until then the latest ones are used and the screen says so. Each account can set its own.
 - **Period:** it runs from one meter closing to the next. With the last day of a real bill, the others are counted in months; without it, they are calendar months.
 - **Changes in contract or taxes** are stored with their date (`bill_terms`, `tax_rates`) and don't alter earlier bills. The taxes are those of the last day of the period.
 - **Hours without readings:** before the first reading or after the last one, your average usage at that hour is used, with its real price. It needs one day of readings.

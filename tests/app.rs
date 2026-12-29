@@ -14,7 +14,9 @@ use sqlx::PgPool;
 use tower::ServiceExt;
 use uuid::Uuid;
 use wattmarea::{
-    AppState, api, assistant, bot,
+    AppState, api, assistant,
+    bill::{self, Contract},
+    bot,
     config::Config,
     crypto, energy, jobs, notify,
     prices::{PricePoint, PriceProvider, PriceService, ZONES, day_bounds, pvpc::Esios},
@@ -1883,6 +1885,55 @@ async fn bill_adds_the_fixed_part_and_keeps_past_terms(db: PgPool) {
 
     let other = get(&cl, march).await;
     assert_eq!((&other["terms"], &other["first"]), (&Value::Null, &Value::Null));
+}
+
+#[sqlx::test]
+async fn regulated_prices_come_from_the_database(db: PgPool) {
+    let ana = user(&db, "ana@example.com").await;
+    sqlx::query("INSERT INTO bill_terms (user_id, valid_from, power_peak_kw, power_valley_kw) VALUES ($1, '2026-01-01', 4.6, 4.6)")
+        .bind(ana)
+        .execute(&db)
+        .await
+        .unwrap();
+    // Without usage: only the fixed part. In cents, to compare the exact amounts.
+    let bill = async |from, to| {
+        let c = Contract::load(&db, ana).await.unwrap();
+        let b = bill::bill(&c, from, to, &[]).unwrap();
+        let cents = |d: Decimal| (d * Decimal::ONE_HUNDRED).normalize().to_string();
+        let lines: Vec<_> = b.power_lines.iter().map(|l| cents(l.amount)).collect();
+        (lines.join(" "), cents(b.social), cents(b.meter))
+    };
+    let add = async |country: &str, from: NaiveDate, peak: i64| {
+        sqlx::query("INSERT INTO regulated_prices VALUES ($1, $2, $3, 1, 4, 0.03, 0.03, 'test')")
+            .bind(country)
+            .bind(from)
+            .bind(Decimal::from(peak))
+            .execute(&db)
+            .await
+            .unwrap();
+    };
+    let expected = |lines: &str, social: &str, meter: &str| (lines.into(), social.into(), meter.into());
+    let october = (date(2026, 10, 1), date(2026, 10, 31));
+    let january = (date(2027, 1, 1), date(2027, 1, 31));
+
+    // The amounts from when the prices were in the code. March has another social discount.
+    let old = expected("1082 28 122", "77", "83");
+    assert_eq!(bill(date(2026, 3, 1), date(2026, 3, 31)).await, expected("1082 28 122", "59", "83"));
+    assert_eq!(bill(october.0, october.1).await, old);
+    assert_eq!(bill(january.0, january.1).await, old, "without 2027 prices, the last ones apply");
+    assert!(Contract::load(&db, ana).await.unwrap().outdated(january.1));
+
+    // Another country's prices don't count.
+    add("PT", january.0, 99).await;
+    assert_eq!(bill(january.0, january.1).await, old);
+
+    // A new row applies from its day, without restarting, and leaves the past alone.
+    add("ES", january.0, 36).await;
+    assert_eq!(bill(january.0, january.1).await, expected("1406 39 156", "93", "93"));
+    assert_eq!(bill(october.0, october.1).await, old);
+    let c = Contract::load(&db, ana).await.unwrap();
+    assert!(!c.outdated(january.1));
+    assert_eq!(c.reference_rates(january.0).peak_kw_year, Decimal::from(36));
 }
 
 fn date(y: i32, m: u32, d: u32) -> NaiveDate {

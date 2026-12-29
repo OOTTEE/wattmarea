@@ -48,7 +48,7 @@ pub async fn get(
         "first": first.map(|h| zone.today(h)),
         "terms": contract.latest(),
         "last_cut": contract.last_cut(),
-        "reference": bill::reference_rates(today),
+        "reference": contract.reference_rates(today),
         "outdated": false,
         "bill": null,
     });
