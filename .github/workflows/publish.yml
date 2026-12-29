@@ -1,4 +1,4 @@
-# When a vX.Y.Z tag is pushed: checks, builds the image for each architecture and publishes them together on ghcr.io.
+# When a vX.Y.Z tag is pushed: checks, builds the image for each architecture, publishes them together on ghcr.io and creates the GitHub release.
 #   X.Y.Z, stable, estable    both architectures: Docker picks the one for the machine
 #   X.Y.Z-amd64, X.Y.Z-arm64  a single one
 name: Publish
@@ -93,3 +93,23 @@ jobs:
             jq -r '[.manifests[].platform | select(.os == "linux") | .architecture] | sort | join(" ")')
           docker logout ghcr.io
           [[ $published == "amd64 arm64" ]] || { echo "Published architectures: $published"; exit 1; }
+
+  # Last: a release announces an image that can already be downloaded.
+  release:
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Re-running a version must not fail or change a release that is already out.
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then echo "It already exists"; exit 0; fi
+          .github/release-notes.sh "${GITHUB_REF_NAME#v}" > "$RUNNER_TEMP/notes.md"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Wattmarea ${GITHUB_REF_NAME#v}" --notes-file "$RUNNER_TEMP/notes.md"

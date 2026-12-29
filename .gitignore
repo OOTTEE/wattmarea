@@ -9,3 +9,6 @@
 .kanbanbot/
 # Map of the business logic (Trama MCP), local.
 /trama/
+# Database backups: real data.
+/.bkp/
+*.dump

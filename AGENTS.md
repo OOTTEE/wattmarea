@@ -74,12 +74,12 @@ Don't run two servers with the same configuration: they clash on Telegram and on
 | `src/prices/` | Zones, day bounds, `PriceProvider` and PVPC |
 | `src/bill/` | Simulated bill; regulated prices are in the `regulated_prices` table |
 | `src/tariff/` | What each account pays: PVPC, fixed price or periods. The price of an hour comes from `hour_price`, in the database |
-| `src/shelly/` | Shelly cloud client. Each meter's origin and its key are in the `sources` table; `shelly_accounts` is only for sending the price |
+| `src/shelly/` | Shelly cloud client; `local.rs` reads on the home network, only inside `LOCAL_NETWORK`. Each meter's origin and its key are in the `sources` table; `shelly_accounts` is only for sending the price |
 | `src/energy/`, `usage/`, `standby/` | Usage and cost, when each appliance is used, standby power |
 | `src/assistant/` | `detect` finds uses, `classify` names them, `known` allocates them, `fridge` estimates the fridge, `estimates` gives the usage of each one; `run` coordinates the passes |
 | `src/notify/`, `src/bot.rs` | Messages, PNG chart, email and Telegram; bot commands |
 | `migrations/` | Schema; applied at startup |
-| `.github/workflows/` | `check` on every push to `main` and pull request, including known vulnerabilities in dependencies; `publish` builds the image for x86 and ARM when a tag is pushed |
+| `.github/workflows/` | `check` on every push to `main` and pull request, including known vulnerabilities in dependencies; `publish` builds the image for x86 and ARM when a tag is pushed, then creates the GitHub release from `CHANGELOG.md` |
 | `.github/pull_request_template.md` | What each pull request tells, with the decision about the README and the Wiki |
 | `tests/app.rs` | Integration, with a real PostgreSQL and simulated services |
 | `web/src/` | React without a chart library; `api.gen.ts` has the response types, generated from `docs/openapi.json` by `web/openapi/`; `api.ts` calls the server and `ui.tsx` has the shared pieces |

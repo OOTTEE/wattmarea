@@ -47,6 +47,7 @@ version() {
   [[ $locked == "$v" ]] || { echo "Cargo.toml says $v and Cargo.lock says $locked"; return 1; }
   grep -qF "## [$v] - " CHANGELOG.md || { echo "$v is missing from CHANGELOG.md"; return 1; }
   grep -qxF "## [Unreleased]" CHANGELOG.md || { echo "'Unreleased' is missing from CHANGELOG.md"; return 1; }
+  .github/release-notes.sh "$v" >/dev/null
 }
 
 # Calculations don't know the database or the web: SQL goes in store.rs. In the assistant, run.rs joins both.

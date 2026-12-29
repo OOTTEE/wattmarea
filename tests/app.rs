@@ -53,6 +53,7 @@ fn state(db: PgPool, shelly: Option<&str>, telegram: Option<&str>) -> AppState {
             telegram_token: telegram.map(|_| "TOKEN".into()),
             telegram_base_url: telegram.unwrap_or_default().into(),
             shelly_base_url: shelly.map(|u| u.parse().unwrap()),
+            local_network: None,
         },
     )
     .unwrap()
@@ -558,6 +559,182 @@ async fn meter_falls_back_to_v1_when_v2_rejects_the_key(db: PgPool) {
     let read = async |key| s.shelly.read("a.shelly.cloud", key, "abc").await;
     assert_eq!(read("clave").await.unwrap()[0].power_w, 300.0);
     assert!(read("mala").await.unwrap_err().to_string().contains("no reconoce la clave"));
+}
+
+/// A state where the home network can be searched: it only has one address.
+fn at_home(db: PgPool, shelly: &str) -> AppState {
+    let mut s = state(db, Some(shelly), None);
+    let config = std::sync::Arc::get_mut(&mut s.config).unwrap();
+    config.local_network = Some("192.168.1.5/32".parse().unwrap());
+    config.registration_open = false;
+    s
+}
+
+/// Both ways of reading the same Shelly EM. The one on the network asks for a password.
+async fn same_meter_twice(shelly: &MockServer, cloud_wh: f64, local_wh: f64) {
+    shelly.reset().await;
+    let status = |wh: f64| {
+        json!({"mac": "AABBCCDDEEFF",
+               "emeters": [{"power": 500.0, "total": wh}, {"power": 20.0, "total": 10.0}]})
+    };
+    Mock::given(path("/v2/devices/api/get"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!([{"id": "aabbccddeeff", "online": 1, "status": status(cloud_wh)}])),
+        )
+        .mount(shelly)
+        .await;
+    Mock::given(path("/status"))
+        .and(wiremock::matchers::basic_auth("admin", "secreta"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(status(local_wh)))
+        .mount(shelly)
+        .await;
+    Mock::given(path("/status"))
+        .respond_with(ResponseTemplate::new(401))
+        .with_priority(9)
+        .mount(shelly)
+        .await;
+    Mock::given(path("/shelly"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"type": "SHEM", "mac": "AABBCCDDEEFF", "auth": true})),
+        )
+        .mount(shelly)
+        .await;
+}
+
+#[sqlx::test]
+async fn a_meter_moves_to_the_home_network_with_its_history(db: PgPool) {
+    let shelly = MockServer::start().await;
+    same_meter_twice(&shelly, 1000.0, 1300.0).await;
+    let s = at_home(db.clone(), &shelly.uri());
+    let app = api::router(s.clone());
+    let ana = user(&db, "ana@example.com").await;
+    user(&db, "luis@example.com").await;
+    let (ca, cl) = (login(&app, "ana@example.com").await, login(&app, "luis@example.com").await);
+    let put = async |c: &str, uri: &str, body: &Value| call(&app, Method::PUT, uri, c, body.clone()).await;
+    let shown = async || call(&app, Method::GET, "/api/shelly", &ca, Value::Null).await.body;
+    let used = async || -> f64 {
+        sqlx::query_scalar("SELECT coalesce(sum(wh), 0)::float8 FROM energy_hourly WHERE user_id = $1")
+            .bind(ana)
+            .fetch_one(&db)
+            .await
+            .unwrap()
+    };
+
+    let cloud = json!({"server": "a.shelly.cloud", "auth_key": "clave", "device_id": "aabbccddeeff"});
+    let mut ids = Vec::new();
+    for channel in [0, 1] {
+        let mut body = cloud.clone();
+        body["name"] = json!(format!("Pinza {channel}"));
+        body["channel"] = json!(channel);
+        let r = call(&app, Method::POST, "/api/shelly/meters", &ca, body).await;
+        ids.push(r.body["id"].as_str().unwrap().to_owned());
+    }
+    let found = call(&app, Method::POST, "/api/shelly/local/discover", &ca, json!({})).await;
+    assert_eq!(
+        found.body,
+        json!([{"address": "192.168.1.5", "model": "Shelly EM", "needs_password": true, "supported": true}])
+    );
+
+    let local =
+        |password: &str| json!({"local": {"address": "192.168.1.5", "user": "admin", "password": password}});
+    let uri = format!("/api/shelly/meters/{}/source", ids[0]);
+    assert_eq!(put(&cl, &uri, &local("secreta")).await.status, 404);
+    let wrong = put(&ca, &uri, &local("equivocada")).await;
+    assert_eq!(wrong.status, 400);
+    assert!(!wrong.body.to_string().contains("equivocada"));
+    assert_eq!(
+        shown().await["meters"][0]["address"],
+        Value::Null,
+        "a failed change leaves everything as it was"
+    );
+
+    // What was used between both readings is counted once, and the device's two clamps move together.
+    assert_eq!(put(&ca, &uri, &local("secreta")).await.status, 204);
+    assert_eq!(used().await.round(), 300.0);
+    let status = shown().await;
+    assert_eq!(status["meters"].as_array().unwrap().len(), 2);
+    assert!(status["meters"].as_array().unwrap().iter().all(|m| m["address"] == "192.168.1.5"));
+    assert_eq!(status["server"], Value::Null, "the cloud key is no longer needed");
+    assert!(!status.to_string().contains("secreta"));
+
+    // From here on the cloud isn't asked.
+    same_meter_twice(&shelly, 9999.0, 1400.0).await;
+    jobs::poll_meters(&s).await.unwrap();
+    assert_eq!(used().await.round(), 400.0);
+    let asked = shelly.received_requests().await.unwrap();
+    assert_eq!(asked.iter().map(|r| r.url.path()).collect::<Vec<_>>(), ["/status"]);
+
+    // The same clamp can't be added again through the other way.
+    let mut again = cloud.clone();
+    again["name"] = json!("Otra vez");
+    again["channel"] = json!(0);
+    let r = call(&app, Method::POST, "/api/shelly/meters", &ca, again).await;
+    assert_eq!((r.status.as_u16(), &r.body["error"]), (400, &json!("Ese canal ya está añadido.")));
+
+    // And back.
+    same_meter_twice(&shelly, 1450.0, 0.0).await;
+    assert_eq!(put(&ca, &uri, &cloud).await.status, 204);
+    assert_eq!(used().await.round(), 450.0);
+    let sources: Vec<String> = sqlx::query_scalar("SELECT kind FROM sources WHERE user_id = $1")
+        .bind(ana)
+        .fetch_all(&db)
+        .await
+        .unwrap();
+    assert_eq!(sources, ["shelly_cloud"], "nothing is left of the network password");
+}
+
+#[sqlx::test]
+async fn another_shelly_at_the_same_address_is_not_counted(db: PgPool) {
+    let shelly = MockServer::start().await;
+    same_meter_twice(&shelly, 0.0, 1000.0).await;
+    let s = at_home(db.clone(), &shelly.uri());
+    let app = api::router(s.clone());
+    let ana = user(&db, "ana@example.com").await;
+    let c = login(&app, "ana@example.com").await;
+    let body = json!({"name": "General", "channel": 0,
+                      "local": {"address": "192.168.1.5", "user": "admin", "password": "secreta"}});
+    let r = call(&app, Method::POST, "/api/shelly/meters", &c, body.clone()).await;
+    assert_eq!(r.status, 200);
+
+    shelly.reset().await;
+    let other = json!({"mac": "001122334455", "emeters": [{"power": 9.0, "total": 5000.0}]});
+    Mock::given(path("/status"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(other))
+        .mount(&shelly)
+        .await;
+    jobs::poll_meters(&s).await.unwrap();
+    let meter = call(&app, Method::GET, "/api/shelly", &c, Value::Null).await.body["meters"][0].take();
+    assert_eq!(meter["last_poll_error"], "En 192.168.1.5 ahora hay otro Shelly");
+    let used: i64 = sqlx::query_scalar("SELECT count(*) FROM energy_hourly WHERE user_id = $1")
+        .bind(ana)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(used, 0);
+    let uri = format!("/api/shelly/meters/{}/source", r.body["id"].as_str().unwrap());
+    assert_eq!(call(&app, Method::PUT, &uri, &c, body).await.status, 400);
+}
+
+#[sqlx::test]
+async fn the_home_network_is_closed_unless_the_server_allows_it(db: PgPool) {
+    let shelly = MockServer::start().await;
+    user(&db, "ana@example.com").await;
+    let body = json!({"local": {"address": "192.168.1.5"}});
+    // Without the setting, and with it but with open registration.
+    for network in [None, Some("192.168.1.5/32".parse().unwrap())] {
+        let mut s = state(db.clone(), Some(&shelly.uri()), None);
+        std::sync::Arc::get_mut(&mut s.config).unwrap().local_network = network;
+        let app = api::router(s);
+        let c = login(&app, "ana@example.com").await;
+        for uri in ["/api/shelly/local/discover", "/api/shelly/meters/test"] {
+            assert_eq!(call(&app, Method::POST, uri, &c, body.clone()).await.status, 400);
+        }
+        let status = call(&app, Method::GET, "/api/shelly", &c, Value::Null).await;
+        assert_eq!(status.body["local_network"], false);
+    }
+    assert!(shelly.received_requests().await.unwrap().is_empty());
 }
 
 #[sqlx::test]

@@ -4,6 +4,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [se
 
 ## [Unreleased]
 
+### Added
+
+- A first-generation Shelly, such as the Shelly EM, can be read on the home network, without the Shelly cloud. With `LOCAL_NETWORK` set and registration closed, Ajustes finds the devices, and a meter that is already added can change without losing its history.
+
 ## [0.5.0] - 2026-12-29
 
 ### Added

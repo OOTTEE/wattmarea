@@ -18,7 +18,8 @@ use crate::{
     meters::Reading,
     notify::{self, messages},
     prices::{ZONES, day_bounds, final_kwh, tax_factor},
-    shelly, standby, tariff,
+    shelly::{self, local::same_device},
+    standby, tariff,
 };
 
 /// Sources read at the same time.
@@ -338,6 +339,7 @@ pub async fn push_tariffs(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()
 struct MeterSource {
     id: Uuid,
     user_id: Uuid,
+    kind: String,
     server: String,
     auth_key_enc: Vec<u8>,
     ids: Vec<Uuid>,
@@ -353,7 +355,17 @@ impl MeterSource {
         let mut devices: Vec<&str> = self.external_ids.iter().map(String::as_str).collect();
         devices.sort_unstable_by_key(|d| d.to_lowercase());
         devices.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
-        let results = s.shelly.read_many(&self.server, &key, &devices).await?;
+        let results = if self.kind == "shelly_local" {
+            let (mac, readings) = s.shelly.read_local(s.config.local_network, &self.server, &key).await?;
+            // The router may have given the address to another Shelly: its usage isn't this meter's.
+            let check = |d: &&str| match same_device(d, &mac) {
+                true => Ok(readings.clone()),
+                false => Err(anyhow::anyhow!("En {} ahora hay otro Shelly", self.server)),
+            };
+            devices.iter().map(check).collect()
+        } else {
+            s.shelly.read_many(&self.server, &key, &devices).await?
+        };
         Ok(self
             .ids
             .iter()
@@ -407,11 +419,11 @@ where
 
 pub async fn poll_meters(s: &AppState) -> anyhow::Result<()> {
     let sources: Vec<MeterSource> = sqlx::query_as(
-        "SELECT a.id, a.user_id, a.server, a.auth_key_enc, array_agg(d.id ORDER BY d.id) AS ids,
+        "SELECT a.id, a.user_id, a.kind, a.server, a.auth_key_enc, array_agg(d.id ORDER BY d.id) AS ids,
                 array_agg(d.external_id ORDER BY d.id) AS external_ids,
                 array_agg(d.channel ORDER BY d.id) AS channels
          FROM sources a JOIN devices d ON d.source_id = a.id AND d.retired_at IS NULL
-         WHERE a.kind = 'shelly_cloud' AND a.auth_key_enc IS NOT NULL GROUP BY a.id",
+         WHERE a.auth_key_enc IS NOT NULL GROUP BY a.id",
     )
     .fetch_all(&s.db)
     .await?;
@@ -449,12 +461,12 @@ pub async fn poll_meters(s: &AppState) -> anyhow::Result<()> {
 /// Power every 10 seconds, only in accounts with the assistant turned on.
 pub async fn poll_fine(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
     let sources: Vec<MeterSource> = sqlx::query_as(
-        "SELECT a.id, a.user_id, a.server, a.auth_key_enc, array_agg(d.id ORDER BY d.id) AS ids,
+        "SELECT a.id, a.user_id, a.kind, a.server, a.auth_key_enc, array_agg(d.id ORDER BY d.id) AS ids,
                 array_agg(d.external_id ORDER BY d.id) AS external_ids,
                 array_agg(d.channel ORDER BY d.id) AS channels
          FROM sources a JOIN users u ON u.id = a.user_id AND u.assistant_enabled
          JOIN devices d ON d.source_id = a.id AND d.retired_at IS NULL
-         WHERE a.kind = 'shelly_cloud' AND a.auth_key_enc IS NOT NULL
+         WHERE a.auth_key_enc IS NOT NULL
            AND (a.retry_at IS NULL OR a.retry_at <= $1) GROUP BY a.id",
     )
     .bind(now)
