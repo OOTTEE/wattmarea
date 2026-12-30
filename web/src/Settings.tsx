@@ -1,6 +1,7 @@
-import { type Me, type Shelly, api, fmt } from "./api";
+import { type Gateway, type Me, type Shelly, api, fmt } from "./api";
 import { EnergyTariff } from "./EnergyTariff";
 import { Assistant } from "./Assistant";
+import { Gateways } from "./Gateways";
 import { Meters } from "./Meters";
 import { Recipients } from "./Recipients";
 import { Field, Form, Note, useAction, useLoad } from "./ui";
@@ -112,13 +113,23 @@ function ShellyTariff({ s, reload }: { s: Shelly; reload: () => Promise<void> })
 export function Settings({ me, reloadMe, logout }: { me: Me; reloadMe: () => void; logout: () => Promise<void> }) {
   const { busy, note, run } = useAction();
   const { data, error, reload } = useLoad<Shelly>("/shelly", 10_000);
+  const gateways = useLoad<Gateway[]>("/gateways", 10_000);
+  // Adding a meter or revoking a gateway changes both lists.
+  const reloadBoth = async () => {
+    await Promise.all([reload(), gateways.reload()]);
+  };
   return (
     <>
       <Recipients />
       {data ? (
         <>
           <ShellyTariff s={data} reload={reload} />
-          <Meters s={data} reload={reload} />
+          <Meters s={data} gateways={gateways.data ?? []} reload={reloadBoth} />
+          {gateways.data ? (
+            <Gateways list={gateways.data} meters={data.meters} reload={reloadBoth} />
+          ) : (
+            <section className="panel">{gateways.error ?? "Cargando gateways…"}</section>
+          )}
           <Assistant hasMain={data.meters.some((m) => !m.excluded)} />
         </>
       ) : (

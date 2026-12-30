@@ -61,7 +61,7 @@ Each account has its tariff in `tariffs`, with the moment it starts. Without one
 
 ## Readings from a gateway
 
-A gateway is a program at home that reads the meters, whatever their brand, and sends the readings to `POST /api/ingest`. The server never connects to the home. For now a gateway is created, and its meters added, only through the API: there is no screen yet.
+A gateway is a program at home that reads the meters, whatever their brand, and sends the readings to `POST /api/ingest`. The server never connects to the home. The program for a home is [Wattmarea Gateway](https://github.com/OOTTEE/wattmarea-gateway). Gateways are created and revoked in Ajustes, where a meter can also be added from one or change to it. Ajustes warns when a gateway, or one of its meters, has sent nothing for 15 minutes.
 
 - **Token:** one per gateway, sent as `Authorization: Bearer`. It is shown once, only its hash is stored, and it can't read anything. Revoking it takes effect at once; its meters keep their history and can change to another source.
 - **A batch** has up to 200 readings and 32 KB. Each reading has the device, the channel, when it was measured, the power and the accumulated counter. Up to 60 batches a minute; then the answer is 429.
