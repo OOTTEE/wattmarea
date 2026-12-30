@@ -192,6 +192,11 @@ form {
 form > button {
   justify-self: start;
 }
+.token {
+  display: grid;
+  gap: 16px;
+  margin: 16px 0;
+}
 .field {
   display: grid;
   gap: 4px;
