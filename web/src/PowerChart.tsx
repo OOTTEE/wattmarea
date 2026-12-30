@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { fmt } from "./api";
 import { slider, ticksFor } from "./Chart";
+import { LOCALE, t } from "./i18n";
 
 const H = 200;
 const TOP = 12;
@@ -46,14 +47,14 @@ export function PowerChart(props: { samples: [string, number][]; from: string; t
 
   return (
     <figure className="chart">
-      <figcaption className="muted small">Potencia en cada lectura (W)</figcaption>
+      <figcaption className="muted small">{t("Potencia en cada lectura (W)")}</figcaption>
       <div
         ref={box}
         className="plot"
         style={{ minHeight: H }}
         tabIndex={0}
         {...slider(
-          "Potencia en cada lectura",
+          t("Potencia en cada lectura"),
           active,
           points.length,
           shown && `${fmt.hour(shown.at, tz)}: ${fmt.watts(shown.w)}`,
@@ -83,7 +84,7 @@ export function PowerChart(props: { samples: [string, number][]; from: string; t
               <g key={t}>
                 <line x1={LEFT} x2={width} y1={y(t)} y2={y(t)} className="grid" />
                 <text x={LEFT - 8} y={y(t) + 4} textAnchor="end">
-                  {t.toLocaleString("es-ES")}
+                  {t.toLocaleString(LOCALE)}
                 </text>
               </g>
             ))}
@@ -115,13 +116,13 @@ export function PowerChart(props: { samples: [string, number][]; from: string; t
         )}
       </div>
       <details>
-        <summary>Ver tabla</summary>
+        <summary>{t("Ver tabla")}</summary>
         <table>
-          <caption>Potencia en cada lectura</caption>
+          <caption>{t("Potencia en cada lectura")}</caption>
           <thead>
             <tr>
-              <th scope="col">Hora</th>
-              <th scope="col">Potencia</th>
+              <th scope="col">{t("Hora")}</th>
+              <th scope="col">{t("Potencia")}</th>
             </tr>
           </thead>
           <tbody>

@@ -8,13 +8,14 @@ import { Consumption } from "./Consumption";
 import { Settings } from "./Settings";
 import { Today } from "./Today";
 import "./styles.css";
+import { t } from "./i18n";
 
 const PAGES: [string, string][] = [
-  ["", "Hoy"],
-  ["consumo", "Consumo"],
-  ["aparatos", "Aparatos"],
-  ["factura", "Factura"],
-  ["ajustes", "Ajustes"],
+  ["", t("Hoy")],
+  ["consumo", t("Consumo")],
+  ["aparatos", t("Aparatos")],
+  ["factura", t("Factura")],
+  ["ajustes", t("Ajustes")],
 ];
 
 function useHash() {
@@ -47,7 +48,7 @@ function App() {
   const main = useRef<HTMLElement>(null);
   const shownPage = useRef(page);
   useEffect(() => {
-    const name = me ? (PAGES.find(([id]) => id === page)?.[1] ?? "Hoy") : undefined;
+    const name = me ? (PAGES.find(([id]) => id === page)?.[1] ?? t("Hoy")) : undefined;
     document.title = name ? `${name} · Wattmarea` : "Wattmarea";
     if (shownPage.current === page) return;
     // Without a reload, the browser neither announces that the page is another one nor scrolls to the top.
@@ -78,7 +79,7 @@ function App() {
         {tokenPage && token ? (
           <TokenPage key={token} page={tokenPage} token={token} />
         ) : me === undefined ? (
-          !error && <p>Cargando…</p>
+          !error && <p>{t("Cargando…")}</p>
         ) : me === null ? (
           <Auth onLogin={() => void load()} />
         ) : page === "ajustes" ? (

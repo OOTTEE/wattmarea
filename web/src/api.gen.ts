@@ -1043,7 +1043,7 @@ export interface components {
         EnergyView: "day" | "month" | "year";
         /** @description Body of every error. */
         Error: {
-            /** @description For the user to read, in Spanish. */
+            /** @description For the user to read. In Spanish, or in English if `Accept-Language` asks for it. */
             error: string;
         };
         /** @description A Shelly found on the network. */

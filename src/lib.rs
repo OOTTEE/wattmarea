@@ -8,6 +8,7 @@ pub mod crypto;
 pub mod energy;
 pub mod error;
 pub mod jobs;
+pub mod lang;
 pub mod meters;
 pub mod notify;
 pub mod prices;

@@ -17,6 +17,7 @@ use crate::{
     energy,
     error::{AppError, AppResult},
     jobs,
+    lang::Lang,
     meters::{APPLIANCES, Reading, same_device},
     schema::Appliance,
     shelly::{
@@ -72,8 +73,8 @@ struct Meter {
     tag = "Shelly",
     responses((status = 200, body = Status)),
 )]
-pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Status>> {
-    let status: Status = sqlx::query_as(
+pub async fn get(user: User, State(s): State<AppState>, lang: Lang) -> AppResult<Json<Status>> {
+    let mut status: Status = sqlx::query_as(
         "SELECT a.tariff_url_enc IS NOT NULL AS tariff_configured, a.last_tariff_slot, a.last_tariff_price,
                 a.last_tariff_error, c.server
          FROM users u LEFT JOIN shelly_accounts a ON a.user_id = u.id
@@ -82,7 +83,7 @@ pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Status
     .bind(user.id)
     .fetch_one(&s.db)
     .await?;
-    let meters = sqlx::query_as(
+    let mut meters: Vec<Meter> = sqlx::query_as(
         "SELECT d.id, d.name, d.role = 'sub' AS excluded, d.appliances, d.external_id AS device_id, d.channel,
                 CASE WHEN c.kind = 'shelly_local' THEN c.server END AS address, c.name AS gateway,
                 last_poll_at, last_poll_error,
@@ -93,6 +94,10 @@ pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Status
     .bind(user.id)
     .fetch_all(&s.db)
     .await?;
+    // They are stored in Spanish by the jobs, which don't know who will read them.
+    for e in meters.iter_mut().map(|m| &mut m.last_poll_error).chain([&mut status.last_tariff_error]) {
+        *e = e.as_deref().map(|e| lang.text(e).into_owned());
+    }
     let local_network = s.config.searchable_network().is_some();
     Ok(Json(Status { meters, local_network, ..status }))
 }

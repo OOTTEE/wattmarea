@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { t } from "./i18n";
 
 const KEY = "wattmarea-taxes";
 /** `no` and `yes` are the values from when it was a switch. */
@@ -14,16 +15,16 @@ export function useAmounts() {
   const select = (
     <select
       className="amounts"
-      aria-label="Qué incluyen los importes"
+      aria-label={t("Qué incluyen los importes")}
       value={mode}
       onChange={(e) => {
         localStorage.setItem(KEY, e.target.value);
         setMode(e.target.value as Mode);
       }}
     >
-      <option value="no">Sin impuestos</option>
-      <option value="yes">Con impuestos</option>
-      <option value="full">Coste completo</option>
+      <option value="no">{t("Sin impuestos")}</option>
+      <option value="yes">{t("Con impuestos")}</option>
+      <option value="full">{t("Coste completo")}</option>
     </select>
   );
   return { taxes: mode !== "no", full: mode === "full", select };

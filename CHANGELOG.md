@@ -4,6 +4,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [se
 
 ## [Unreleased]
 
+### Added
+
+- The web app is also in English, with its dates and amounts. It follows the browser's language; it can be changed when signing in and in Settings → Your account (Ajustes → Tu cuenta), and is remembered in each browser. Emails and Telegram are still in Spanish.
+- The API answers its messages in English when `Accept-Language` asks for it. Without that header, in Spanish as before.
+
 ## [0.8.0] - 2026-12-30
 
 ### Added

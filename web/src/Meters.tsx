@@ -13,6 +13,7 @@ import {
 } from "./api";
 import { type Offer, offers, silent } from "./Gateways";
 import { Field, Form, Note, Tabs, useAction } from "./ui";
+import { t } from "./i18n";
 
 const MAX = 10;
 type Local = { address: string; user: string; password: string };
@@ -20,8 +21,8 @@ type Access = { server?: string; auth_key?: string; device_id?: string; local?: 
 type Way = "gateway" | "local" | "cloud";
 const WAYS: [Way, string][] = [
   ["gateway", "Gateway"],
-  ["local", "Red local"],
-  ["cloud", "Nube de Shelly"],
+  ["local", t("Red local")],
+  ["cloud", t("Nube de Shelly")],
 ];
 const text = (d: FormData, k: string) => String(d.get(k) ?? "").trim();
 
@@ -39,7 +40,7 @@ export function Meters(props: { s: Shelly; gateways: Gateway[]; reload: () => Pr
 
   return (
     <section className="panel">
-      <h2>Medidores</h2>
+      <h2>{t("Medidores")}</h2>
       {s.meters.length > 0 && (
         <ul className="people compact">
           {s.meters.map((m) => (
@@ -55,7 +56,7 @@ export function Meters(props: { s: Shelly; gateways: Gateway[]; reload: () => Pr
                   await api("PUT", `/shelly/meters/${m.id}/source`, access);
                   moved = true;
                   await reload();
-                  return "Origen cambiado. El histórico se conserva.";
+                  return t("Origen cambiado. El histórico se conserva.");
                 });
                 return moved;
               }}
@@ -70,8 +71,8 @@ export function Meters(props: { s: Shelly; gateways: Gateway[]; reload: () => Pr
                 return saved;
               }}
               remove={() => {
-                const last = s.meters.length === 1 ? " También se borra su clave o contraseña." : "";
-                if (!confirm(`¿Quitar ${m.name}? Se conservan sus lecturas.${last}`)) return;
+                const last = s.meters.length === 1 ? t(" También se borra su clave o contraseña.") : "";
+                if (!confirm(t("¿Quitar {0}? Se conservan sus lecturas.{1}", m.name, last))) return;
                 void run(async () => {
                   await api("DELETE", `/shelly/meters/${m.id}`);
                   await reload();
@@ -82,15 +83,15 @@ export function Meters(props: { s: Shelly; gateways: Gateway[]; reload: () => Pr
         </ul>
       )}
       {s.meters.length > 0 && !hasMain && (
-        <p className="note bad">⚠ Todas las pinzas están excluidas: no hay total de la casa.</p>
+        <p className="note bad">⚠ {t("Todas las pinzas están excluidas: no hay total de la casa.")}</p>
       )}
-      {!open && s.meters.length < MAX && <button onClick={() => setAdding(true)}>Añadir medidor</button>}
+      {!open && s.meters.length < MAX && <button onClick={() => setAdding(true)}>{t("Añadir medidor")}</button>}
       {open && !found && (
         <AccessForm
           s={s}
           offers={offers(gateways, s.meters)}
           busy={busy}
-          submit="Comprobar"
+          submit={t("Comprobar")}
           cancel={s.meters.length > 0 ? close : undefined}
           onSubmit={(access) =>
             run(async () => {
@@ -110,7 +111,7 @@ export function Meters(props: { s: Shelly; gateways: Gateway[]; reload: () => Pr
               await api("POST", "/shelly/meters", { ...found.access, ...body });
               close();
               await reload();
-              return "Medidor añadido.";
+              return t("Medidor añadido.");
             })
           }
         />
@@ -151,15 +152,15 @@ function AccessForm(props: {
   };
   return (
     <Form onSubmit={submit}>
-      {way && ways.length > 1 && <Tabs label="De dónde se lee" value={way} options={ways} onChange={setWay} />}
+      {way && ways.length > 1 && <Tabs label={t("De dónde se lee")} value={way} options={ways} onChange={setWay} />}
       {way === "gateway" && <GatewayFields offers={props.offers} />}
       {way === "local" && <LocalFields address={device?.address} />}
       {way === "cloud" && <CloudFields s={s} device={device} />}
       <span className="actions">
-        <button disabled={busy}>{busy ? "Comprobando…" : props.submit}</button>
+        <button disabled={busy}>{busy ? t("Comprobando…") : props.submit}</button>
         {props.cancel && (
           <button type="button" className="quiet" onClick={props.cancel}>
-            Cancelar
+            {t("Cancelar")}
           </button>
         )}
       </span>
@@ -170,7 +171,7 @@ function AccessForm(props: {
 function GatewayFields({ offers }: { offers: Offer[] }) {
   return (
     <label className="field">
-      <span>Dispositivo</span>
+      <span>{t("Dispositivo")}</span>
       <select name="offer">
         {offers.map((o, i) => (
           <option key={`${o.gateway} ${o.device_id}`} value={i}>
@@ -186,31 +187,30 @@ function CloudFields({ s, device }: { s: Shelly; device?: Meter }) {
   return (
     <>
       {s.server ? (
-        <p className="muted">Se usa la clave de Shelly que ya está guardada.</p>
+        <p className="muted">{t("Se usa la clave de Shelly que ya está guardada.")}</p>
       ) : (
         <>
           <p className="muted">
-            En la app de Shelly: ajustes de usuario, «Clave de autorización en la nube». Ahí están el servidor y la
-            clave.
+            {t("En la app de Shelly: ajustes de usuario, «Clave de autorización en la nube». Ahí están el servidor y la clave.")}
           </p>
-          <Field label="Servidor" name="server" required placeholder="shelly-21-eu.shelly.cloud" />
+          <Field label={t("Servidor")} name="server" required placeholder="shelly-21-eu.shelly.cloud" />
           <Field
-            label="Clave de autorización"
+            label={t("Clave de autorización")}
             name="auth_key"
             type="password"
             autoComplete="off"
             required
-            hint="Esta clave también permite controlar tus dispositivos. Se guarda cifrada y aquí solo se usa para leer."
+            hint={t("Esta clave también permite controlar tus dispositivos. Se guarda cifrada y aquí solo se usa para leer.")}
           />
         </>
       )}
       {!device && (
         <Field
-          label="Identificador del dispositivo"
+          label={t("Identificador del dispositivo")}
           name="device_id"
           required
           placeholder="b48a0a1cd978"
-          hint="Está en la app de Shelly, en la información del dispositivo."
+          hint={t("Está en la app de Shelly, en la información del dispositivo.")}
         />
       )}
     </>
@@ -225,22 +225,22 @@ function LocalFields(props: { address?: string | null }) {
     run(async () => {
       const list = await api<FoundShelly[]>("POST", "/shelly/local/discover");
       setFound(list);
-      if (list.length === 0) throw new Error("No se ha encontrado ningún Shelly en la red.");
+      if (list.length === 0) throw new Error(t("No se ha encontrado ningún Shelly en la red."));
     });
   return (
     <>
       <p className="muted">
-        Wattmarea lee el Shelly directamente, sin su nube. Solo los de primera generación, como el Shelly EM.
+        {t("Wattmarea lee el Shelly directamente, sin su nube. Solo los de primera generación, como el Shelly EM.")}
       </p>
       <span className="actions">
         <button type="button" className="quiet" disabled={busy} onClick={search}>
-          {busy ? "Buscando…" : "Buscar en mi red"}
+          {busy ? t("Buscando…") : t("Buscar en mi red")}
         </button>
       </span>
       <Note note={note} />
       {found && found.length > 0 && (
         <fieldset className="stacked">
-          <legend>Encontrados</legend>
+          <legend>{t("Encontrados")}</legend>
           {found.map((f) => (
             <label key={f.address}>
               <input
@@ -251,28 +251,28 @@ function LocalFields(props: { address?: string | null }) {
                 onChange={() => setAddress(f.address)}
               />{" "}
               {f.model} · {f.address}
-              {!f.supported ? " · solo por la nube" : f.needs_password && " · pide contraseña"}
+              {!f.supported ? t(" · solo por la nube") : f.needs_password && t(" · pide contraseña")}
             </label>
           ))}
         </fieldset>
       )}
       <Field
-        label="Dirección en la red"
+        label={t("Dirección en la red")}
         name="address"
         required
         inputMode="decimal"
         placeholder="192.168.1.50"
         value={address}
         onChange={(e) => setAddress(e.target.value)}
-        hint="Resérvala en el router: si cambia, el medidor deja de leerse."
+        hint={t("Resérvala en el router: si cambia, el medidor deja de leerse.")}
       />
-      <Field label="Usuario" name="user" autoComplete="off" autoCapitalize="none" defaultValue="admin" />
+      <Field label={t("Usuario")} name="user" autoComplete="off" autoCapitalize="none" defaultValue="admin" />
       <Field
-        label="Contraseña"
+        label={t("Contraseña")}
         name="password"
         type="password"
         autoComplete="off"
-        hint="La del propio aparato, no la de tu cuenta de Shelly. Vacía si no pide. Se guarda cifrada."
+        hint={t("La del propio aparato, no la de tu cuenta de Shelly. Vacía si no pide. Se guarda cifrada.")}
       />
     </>
   );
@@ -297,16 +297,16 @@ function Row(props: {
     return (
       <li className="editing">
         <p>
-          <strong>De dónde se lee {m.name}</strong>
+          <strong>{t("De dónde se lee {0}", m.name)}</strong>
         </p>
         <p className="muted small">
-          Cambian todas las pinzas de este aparato. El histórico se conserva y no se cuenta nada dos veces.
+          {t("Cambian todas las pinzas de este aparato. El histórico se conserva y no se cuenta nada dos veces.")}
         </p>
         <AccessForm
           s={props.s}
           offers={props.offers}
           busy={busy}
-          submit="Cambiar"
+          submit={t("Cambiar")}
           device={m}
           cancel={() => setMoving(false)}
           onSubmit={async (access) => {
@@ -329,32 +329,30 @@ function Row(props: {
         >
           <Options m={m} others={props.others} />
           <p className="muted small">
-            Dispositivo {m.device_id}, canal {m.channel + 1}
-            {m.gateway
-              ? `, por el gateway ${m.gateway}`
+            {t("Dispositivo {0}, canal {1}{2}{3}", m.device_id, m.channel + 1, m.gateway
+              ? t(", por el gateway {0}", m.gateway)
               : m.address
-                ? `, en la red local (${m.address})`
-                : ", por la nube de Shelly"}
-            {m.last_poll_at && `. Última lectura: ${fmt.when(m.last_poll_at)}`}
+                ? t(", en la red local ({0})", m.address)
+                : t(", por la nube de Shelly"), m.last_poll_at && t(". Última lectura: {0}", fmt.when(m.last_poll_at)))}
           </p>
           <span className="actions">
-            <button disabled={busy}>Guardar</button>
+            <button disabled={busy}>{t("Guardar")}</button>
             <button type="button" className="quiet" onClick={() => setEditing(false)}>
-              Cancelar
+              {t("Cancelar")}
             </button>
             {(props.s.local_network || m.address || m.gateway || props.offers.length > 0) && (
               <button type="button" className="quiet" disabled={busy} onClick={() => setMoving(true)}>
-                Cambiar de dónde se lee
+                {t("Cambiar de dónde se lee")}
               </button>
             )}
             <button
               type="button"
               className="quiet danger"
-              aria-label={`Quitar medidor ${m.name}`}
+              aria-label={t("Quitar medidor {0}", m.name)}
               disabled={busy}
               onClick={props.remove}
             >
-              Quitar medidor
+              {t("Quitar medidor")}
             </button>
           </span>
         </Form>
@@ -368,12 +366,12 @@ function Row(props: {
         <span className="muted small">
           {[
             m.power_w !== null && fmt.watts(m.power_w),
-            m.excluded && "excluida del total",
-            m.address && "red local",
-            m.gateway && `gateway ${m.gateway}`,
+            m.excluded && t("excluida del total"),
+            m.address && t("red local"),
+            m.gateway && t("gateway {0}", m.gateway),
             // A bare «Otro» says nothing.
             m.appliances.some((a) => a !== "other") && applianceNames(m.appliances),
-            !m.last_poll_at && !m.last_poll_error && "primera lectura en menos de 5 minutos",
+            !m.last_poll_at && !m.last_poll_error && t("primera lectura en menos de 5 minutos"),
           ]
             .filter(Boolean)
             .join(" · ")}
@@ -381,19 +379,19 @@ function Row(props: {
         {m.last_poll_error && <span className="note bad small">⚠ {m.last_poll_error}</span>}
         {m.gateway && silent(m.last_poll_at) && m.last_poll_at && (
           <span className="note bad small">
-            ⚠ El gateway no envía este medidor desde el {fmt.when(m.last_poll_at)}.
+            ⚠ {t("El gateway no envía este medidor desde el {0}.", fmt.when(m.last_poll_at))}
           </span>
         )}
         {/* A few negative watts are measurement noise. */}
         {m.power_w !== null && m.power_w < -10 && (
           <span className="note bad small">
-            ⚠ Potencia negativa: la pinza puede estar al revés. Es normal si tienes placas solares.
+            ⚠ {t("Potencia negativa: la pinza puede estar al revés. Es normal si tienes placas solares.")}
           </span>
         )}
       </div>
       <span className="actions">
-        <button className="quiet" aria-label={`Editar ${m.name}`} disabled={busy} onClick={() => setEditing(true)}>
-          Editar
+        <button className="quiet" aria-label={t("Editar {0}", m.name)} disabled={busy} onClick={() => setEditing(true)}>
+          {t("Editar")}
         </button>
       </span>
     </li>
@@ -411,7 +409,7 @@ function Options({ m, others }: { m?: Meter; others: boolean }) {
   const [excluded, setExcluded] = useState(m?.excluded ?? false);
   return (
     <>
-      <Field label="Nombre" name="name" required maxLength={60} defaultValue={m?.name ?? (others ? "" : "General")} />
+      <Field label={t("Nombre")} name="name" required maxLength={60} defaultValue={m?.name ?? (others ? "" : t("General"))} />
       <label className="check">
         <input
           type="checkbox"
@@ -420,19 +418,19 @@ function Options({ m, others }: { m?: Meter; others: boolean }) {
           onChange={(e) => setExcluded(e.target.checked)}
         />
         <span>
-          Excluida de la suma total
-          <small>Márcala si mide una línea que otra pinza ya cuenta. Su consumo se verá en «En qué se va».</small>
+          {t("Excluida de la suma total")}
+          <small>{t("Márcala si mide una línea que otra pinza ya cuenta. Su consumo se verá en «En qué se va».")}</small>
         </span>
       </label>
       {!excluded && others && (
-        <p className="muted small">Se sumará a las demás pinzas que no están excluidas.</p>
+        <p className="muted small">{t("Se sumará a las demás pinzas que no están excluidas.")}</p>
       )}
       {m && excluded !== m.excluded && (
-        <p className="muted small">El cambio cuenta desde ahora. El histórico anterior no se modifica.</p>
+        <p className="muted small">{t("El cambio cuenta desde ahora. El histórico anterior no se modifica.")}</p>
       )}
       {excluded && (
         <fieldset>
-          <legend>Qué aparatos hay en esa línea</legend>
+          <legend>{t("Qué aparatos hay en esa línea")}</legend>
           {Object.entries(APPLIANCES).map(([id, name]) => (
             <label key={id}>
               <input
@@ -460,20 +458,20 @@ function NewMeter(props: {
   return (
     <Form onSubmit={(d) => props.save({ channel: Number(d.get("channel")), ...values(d) })}>
       <label className="field">
-        <span>Canal</span>
+        <span>{t("Canal")}</span>
         <select name="channel">
           {props.readings.map((r) => (
             <option key={r.channel} value={r.channel}>
-              Canal {r.channel + 1}: {fmt.watts(r.power_w)} ahora
+              {t("Canal {0}: {1} ahora", r.channel + 1, fmt.watts(r.power_w))}
             </option>
           ))}
         </select>
       </label>
       <Options others={props.others} />
       <span className="actions">
-        <button disabled={props.busy}>Añadir</button>
+        <button disabled={props.busy}>{t("Añadir")}</button>
         <button type="button" className="quiet" onClick={props.back}>
-          Volver
+          {t("Volver")}
         </button>
       </span>
     </Form>

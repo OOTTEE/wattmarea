@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { RANGES, type Range, type UsageSegment, type UsageTimeline, fmt } from "./api";
 import { BANDS, bandName } from "./Chart";
 import { Tabs, useLoad } from "./ui";
+import { LOCALE, t } from "./i18n";
 
 const ORDER = Object.keys(RANGES) as Range[];
 const DAY = 86_400_000;
@@ -48,7 +49,7 @@ function together(list: Lane[]): Lane {
   const sum = (f: (d: Lane) => number) => list.reduce((n, d) => n + f(d), 0);
   return {
     id: GROUP,
-    name: `${list.length} de poco consumo`,
+    name: t("{0} de poco consumo", list.length),
     detected: false,
     on_secs: 0,
     kwh: sum((d) => d.kwh),
@@ -60,7 +61,7 @@ function together(list: Lane[]): Lane {
 }
 
 const time = (iso: string, tz: string, options: Intl.DateTimeFormatOptions) =>
-  new Date(iso).toLocaleString("es-ES", { ...options, timeZone: tz });
+  new Date(iso).toLocaleString(LOCALE, { ...options, timeZone: tz });
 const date = (iso: string, tz: string) => time(iso, tz, { weekday: "short", day: "numeric", month: "short" });
 
 function duration(secs: number) {
@@ -79,7 +80,7 @@ function when(s: UsageSegment, data: UsageTimeline) {
 }
 
 const bandText = (s: UsageSegment, data: UsageTimeline) =>
-  !s.band ? (s.cost === null ? "Sin precio" : "Precio fijo") : `${data.step_hours ? "Sobre todo, franja" : "Franja"} ${bandName(s.band).toLowerCase()}`;
+  !s.band ? (s.cost === null ? t("Sin precio") : t("Precio fijo")) : data.step_hours ? t("Sobre todo, franja {0}", bandName(s.band).toLowerCase()) : t("Franja {0}", bandName(s.band).toLowerCase());
 
 /** One row per device, painted only when in use and with the color of the price band. */
 export function Timeline({ taxes }: { taxes: boolean }) {
@@ -104,14 +105,13 @@ export function Timeline({ taxes }: { taxes: boolean }) {
   }, [some]);
   useEffect(() => setActive(undefined), [data]);
 
-  if (!data) return <section className="panel">{error ?? "Cargando aparatos…"}</section>;
+  if (!data) return <section className="panel">{error ?? t("Cargando aparatos…")}</section>;
   if (!some) {
     return (
       <section className="panel">
-        <h2>Cuándo se usan</h2>
+        <h2>{t("Cuándo se usan")}</h2>
         <p className="empty-state">
-          Aquí se verá cuándo funciona cada aparato. En <a href="#/ajustes">Ajustes</a>, añade una pinza que mida una línea
-          o activa el asistente para reconocerlos.
+          {t("Aquí se verá cuándo funciona cada aparato. En")}{" "}<a href="#/ajustes">{t("Ajustes")}</a>{t(", añade una pinza que mida una línea o activa el asistente para reconocerlos.")}
         </p>
       </section>
     );
@@ -121,9 +121,9 @@ export function Timeline({ taxes }: { taxes: boolean }) {
   // Empty rows only push away the interesting ones: they are named below.
   const used = data.devices.filter((d) => d.segments.length > 0);
   /** Clamp where an appliance was recognized. The server names it «Horno (en Cocina)». */
-  const parent = (d: Lane) => (d.detected ? used.find((m) => !m.detected && d.name.endsWith(` (en ${m.name})`)) : undefined);
+  const parent = (d: Lane) => (d.detected ? used.find((m) => !m.detected && d.name.endsWith(t(" (en {0})", m.name))) : undefined);
   const inside = (m: Lane): Lane[] =>
-    used.filter((d) => parent(d) === m).map((d) => ({ ...d, inside: true, name: d.name.slice(0, -` (en ${m.name})`.length) }));
+    used.filter((d) => parent(d) === m).map((d) => ({ ...d, inside: true, name: d.name.slice(0, -t(" (en {0})", m.name).length) }));
   const low = used.filter(
     (d) =>
       !d.detected &&
@@ -141,7 +141,7 @@ export function Timeline({ taxes }: { taxes: boolean }) {
   const [t0, t1] = [+new Date(data.from), +new Date(data.to)];
   const x = (iso: string) => ((+new Date(iso) - t0) / (t1 - t0)) * width;
   const cost = (s: { cost: number | null; cost_base: number | null }) => (taxes ? s.cost : s.cost_base);
-  const eur = (s: UsageSegment) => (cost(s) === null ? "sin precio" : fmt.eur(cost(s)!));
+  const eur = (s: UsageSegment) => (cost(s) === null ? t("sin precio") : fmt.eur(cost(s)!));
 
   /** Moves or zooms the period. On reaching the present, it follows the clock again. */
   const show = (next: Range, end: number) => {
@@ -205,9 +205,9 @@ export function Timeline({ taxes }: { taxes: boolean }) {
   return (
     <section className="panel timeline">
       <div className="now">
-        <h2>Cuándo se usan</h2>
+        <h2>{t("Cuándo se usan")}</h2>
         <Tabs
-          label="Periodo de la línea de tiempo"
+          label={t("Periodo de la línea de tiempo")}
           value={range}
           onChange={setRange}
           options={ORDER.map((r) => [r, RANGES[r]])}
@@ -217,19 +217,19 @@ export function Timeline({ taxes }: { taxes: boolean }) {
         <button
           type="button"
           className="quiet"
-          aria-label="Periodo anterior"
+          aria-label={t("Periodo anterior")}
           disabled={!data.first || t0 <= +new Date(data.first)}
           onClick={() => show(range, t1 - LENGTH[range] * DAY)}
         >
           ‹
         </button>
         <strong aria-live="polite">
-          {short(data.from)} – {to ? short(data.to) : "ahora"}
+          {short(data.from)} – {to ? short(data.to) : t("ahora")}
         </strong>
         <button
           type="button"
           className="quiet"
-          aria-label="Periodo siguiente"
+          aria-label={t("Periodo siguiente")}
           disabled={!to}
           onClick={() => show(range, t1 + LENGTH[range] * DAY)}
         >
@@ -245,12 +245,12 @@ export function Timeline({ taxes }: { taxes: boolean }) {
         ))}
         {anyFixed && (
           <li>
-            <i className="swatch step fixed-price" style={{ height: HEIGHT["fixed-price"] }} /> Precio fijo
+            <i className="swatch step fixed-price" style={{ height: HEIGHT["fixed-price"] }} />{" "}{t("Precio fijo")}
           </li>
         )}
         {anyWithout && (
           <li>
-            <i className="swatch none" /> Sin precio
+            <i className="swatch none" />{" "}{t("Sin precio")}
           </li>
         )}
       </ul>
@@ -260,7 +260,7 @@ export function Timeline({ taxes }: { taxes: boolean }) {
         aria-busy={data.range !== range}
         tabIndex={0}
         role="group"
-        aria-label={`Cuándo se usa cada dispositivo, ${RANGES[data.range]}. Flechas para recorrer los usos. Los valores están en la tabla.`}
+        aria-label={t("Cuándo se usa cada dispositivo, {0}. Flechas para recorrer los usos. Los valores están en la tabla.", RANGES[data.range])}
         onPointerLeave={() => setActive(undefined)}
         onBlur={() => setActive(undefined)}
         onKeyDown={(e) => {
@@ -305,7 +305,7 @@ export function Timeline({ taxes }: { taxes: boolean }) {
                 <strong>{d.name || d.id}</strong>
               )}
               <span className="muted small">
-                {d.detected && "Detectado · "}
+                {d.detected && t("Detectado · ")}
                 {d.id !== GROUP && `${duration(d.on_secs)} · `}
                 {fmt.kwh(d.kwh)} kWh · {fmt.eur(cost(d)!)}
               </span>
@@ -347,7 +347,7 @@ export function Timeline({ taxes }: { taxes: boolean }) {
                     </span>
                   ))
                 ) : (
-                  <span>En uso {duration(seg.on_secs)}</span>
+                  <span>{t("En uso {0}", duration(seg.on_secs))}</span>
                 )}
                 <span>
                   {fmt.kwh(seg.kwh)} kWh · {eur(seg)}
@@ -357,7 +357,7 @@ export function Timeline({ taxes }: { taxes: boolean }) {
             )}
           </div>
         ))}
-        {devices.length === 0 && <p className="empty-state">Ningún dispositivo se ha usado en este periodo.</p>}
+        {devices.length === 0 && <p className="empty-state">{t("Ningún dispositivo se ha usado en este periodo.")}</p>}
         {width > 0 && devices.length > 0 && (
           <svg className="lane" width={width} height={AXIS} aria-hidden="true">
             {ticks.map(
@@ -374,28 +374,25 @@ export function Timeline({ taxes }: { taxes: boolean }) {
       <p className="sr-only" aria-live="polite">
         {byKey && seg && `${devices[active[0]]!.name}, ${when(seg, data)}, ${fmt.kwh(seg.kwh)} kWh, ${eur(seg)}, ${bandText(seg, data)}`}
       </p>
-      {devices.length > 0 && unused && <p className="muted small">Sin uso en este periodo: {unused}.</p>}
-      {unread && <p className="muted small">Sin lecturas en este periodo: {unread}.</p>}
+      {devices.length > 0 && unused && <p className="muted small">{t("Sin uso en este periodo: {0}.", unused)}</p>}
+      {unread && <p className="muted small">{t("Sin lecturas en este periodo: {0}.", unread)}</p>}
       <p className="muted small">
-        {anyBand && "Cuanto más alta la marca, más cara la hora. "}En uso: más de {data.min_watts} W de media.{" "}
-        {small.length > 0 && `Poco consumo: menos de ${SMALL_WATTS} W de media o de ${fmt.kwh(SMALL_KWH)} kWh cada vez, como las luces. `}
-        {data.step_hours
-          ? `Cada marca es ${data.step_hours === 24 ? "un día" : data.step_hours === 1 ? "una hora" : `un tramo de ${data.step_hours} horas`} con algún uso, y su color, la franja en la que más se gastó. `
-          : ""}
-        Donde falta la línea gris no hay lecturas{devices.some((d) => d.detected) && "; los detectados no la llevan"}.
+        {t("{0}En uso: más de {1} W de media. {2}{3}Donde falta la línea gris no hay lecturas{4}.", anyBand && t("Cuanto más alta la marca, más cara la hora. "), data.min_watts, small.length > 0 && t("Poco consumo: menos de {0} W de media o de {1} kWh cada vez, como las luces. ", SMALL_WATTS, fmt.kwh(SMALL_KWH)), data.step_hours
+          ? t("Cada marca es {0} con algún uso, y su color, la franja en la que más se gastó. ", data.step_hours === 24 ? t("un día") : data.step_hours === 1 ? t("una hora") : t("un tramo de {0} horas", data.step_hours))
+          : "", devices.some((d) => d.detected) && t("; los detectados no la llevan"))}
       </p>
       <details>
-        <summary>Ver tabla</summary>
+        <summary>{t("Ver tabla")}</summary>
         <table>
-          <caption>Uso de cada dispositivo</caption>
+          <caption>{t("Uso de cada dispositivo")}</caption>
           <thead>
             <tr>
-              <th scope="col">Cuándo</th>
-              <th scope="col">Dispositivo</th>
-              <th scope="col">En uso</th>
+              <th scope="col">{t("Cuándo")}</th>
+              <th scope="col">{t("Dispositivo")}</th>
+              <th scope="col">{t("En uso")}</th>
               <th scope="col">kWh</th>
-              <th scope="col">Coste</th>
-              <th scope="col">Franja</th>
+              <th scope="col">{t("Coste")}</th>
+              <th scope="col">{t("Franja")}</th>
             </tr>
           </thead>
           <tbody>
@@ -407,7 +404,7 @@ export function Timeline({ taxes }: { taxes: boolean }) {
                   <td>{duration(s.on_secs)}</td>
                   <td>{fmt.kwh(s.kwh)}</td>
                   <td>{eur(s)}</td>
-                  <td>{s.band ? bandName(s.band) : s.cost === null ? "—" : "Precio fijo"}</td>
+                  <td>{s.band ? bandName(s.band) : s.cost === null ? "—" : t("Precio fijo")}</td>
                 </tr>
               )),
             )}

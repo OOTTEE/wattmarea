@@ -1,60 +1,60 @@
 import { type Standby as Data, fmt } from "./api";
 import { BarChart } from "./Chart";
 import { useLoad } from "./ui";
+import { t } from "./i18n";
 
 /** Calculated from finished days: checking now and then is enough. */
 const REFRESH = 10 * 60_000;
 
 export function Standby({ taxes }: { taxes: boolean }) {
   const { data, error } = useLoad<Data>("/energy/standby", REFRESH);
-  if (!data) return <section className="panel">{error ?? "Cargando consumo fantasma…"}</section>;
+  if (!data) return <section className="panel">{error ?? t("Cargando consumo fantasma…")}</section>;
   const year = data.year && (taxes ? data.year.cost : data.year.cost_base);
   return (
     <section className="panel">
-      <h2>Consumo fantasma</h2>
+      <h2>{t("Consumo fantasma")}</h2>
       {error && <p className="note bad">⚠ {error}</p>}
       {data.exports ? (
         <p className="empty-state">
-          La casa devuelve energía a la red, así que la pinza no mide todo lo que gasta y este dato no se puede calcular.
+          {t("La casa devuelve energía a la red, así que la pinza no mide todo lo que gasta y este dato no se puede calcular.")}
         </p>
       ) : data.watts === null ? (
         <p className="empty-state">
-          Es lo que gasta tu casa cuando no usas nada. El primer dato sale al terminar un día con más de 20 horas de
-          lecturas.
+          {t("Es lo que gasta tu casa cuando no usas nada. El primer dato sale al terminar un día con más de 20 horas de lecturas.")}
         </p>
       ) : (
         <>
           {data.rise && (
             <p className="note bad">
-              ⚠ Lleva 3 días más alto: ahora {fmt.watts(data.rise.now)}, antes {fmt.watts(data.rise.before)}.
+              ⚠ {t("Lleva 3 días más alto: ahora {0}, antes {1}.", fmt.watts(data.rise.now), fmt.watts(data.rise.before))}
             </p>
           )}
           <dl className="facts">
             <div>
-              <dt>Siempre encendido</dt>
+              <dt>{t("Siempre encendido")}</dt>
               <dd>{fmt.watts(data.watts)}</dd>
               {data.days_used < data.days_needed && (
                 <dd className="muted">
-                  Provisional: {data.days_used} de {data.days_needed} días
+                  {t("Provisional: {0} de {1} días", data.days_used, data.days_needed)}
                 </dd>
               )}
             </div>
             <div>
-              <dt>Al mes</dt>
+              <dt>{t("Al mes")}</dt>
               <dd>{year === null ? "—" : fmt.eur(year / 12)}</dd>
               <dd className="muted">{fmt.kwh(data.kwh_year! / 12)} kWh</dd>
             </div>
             <div>
-              <dt>Al año</dt>
+              <dt>{t("Al año")}</dt>
               <dd>{year === null ? "—" : fmt.eur(year)}</dd>
               <dd className="muted">{fmt.kwh(data.kwh_year!)} kWh</dd>
             </div>
           </dl>
           {data.days.length > 1 && (
             <details>
-              <summary>Ver cada día</summary>
+              <summary>{t("Ver cada día")}</summary>
               <BarChart
-                title="Consumo fantasma de cada día (W)"
+                title={t("Consumo fantasma de cada día (W)")}
                 caption
                 bars={data.days.map((d) => ({
                   key: fmt.day(d.date),
@@ -67,8 +67,7 @@ export function Standby({ taxes }: { taxes: boolean }) {
             </details>
           )}
           <p className="muted small">
-            Incluye todo lo que está siempre encendido, como el router. Para saber cuánto gasta un aparato, desenchúfalo y
-            mira cuánto baja la potencia. Coste estimado con el precio medio reciente, {taxes ? "con" : "sin"} impuestos.
+            {t("Incluye todo lo que está siempre encendido, como el router. Para saber cuánto gasta un aparato, desenchúfalo y mira cuánto baja la potencia. Coste estimado con el precio medio reciente, {0} impuestos.", taxes ? t("con") : t("sin"))}
           </p>
         </>
       )}

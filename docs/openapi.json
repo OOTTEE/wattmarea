@@ -1304,7 +1304,7 @@
         "description": "Body of every error.",
         "properties": {
           "error": {
-            "description": "For the user to read, in Spanish.",
+            "description": "For the user to read. In Spanish, or in English if `Accept-Language` asks for it.",
             "type": "string"
           }
         },
