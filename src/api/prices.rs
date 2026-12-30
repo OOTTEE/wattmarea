@@ -229,10 +229,9 @@ pub async fn history(
     };
     let mut days = load().await?;
     let mut absent = missing(&days);
-    // A day that fails isn't requested endlessly, nor can an account request years at once.
-    let wanted: Vec<NaiveDate> =
-        absent.iter().copied().filter(|d| s.limiter.hit(format!("prices:{d}"), 3, TEN_MINUTES)).collect();
-    if !wanted.is_empty() && s.limiter.hit(format!("prices-user:{}", user.id), 40, TEN_MINUTES) {
+    // An account can't request years at once either.
+    let wanted = not_insisting(&s, &absent).await;
+    if !wanted.is_empty() && s.limiter.hit(&format!("prices-user:{}", user.id), 40, TEN_MINUTES).await {
         if tokio::time::timeout(PATIENCE, s.prices.ensure_days(&wanted)).await.is_err() {
             tracing::warn!(%from, %to, "the price download is taking too long");
         }
@@ -286,4 +285,15 @@ pub async fn history(
         missing: absent.len(),
         days: rows,
     }))
+}
+
+/// Leaves out the days that have just been requested several times: one that fails isn't asked for endlessly.
+pub(super) async fn not_insisting(s: &AppState, days: &[NaiveDate]) -> Vec<NaiveDate> {
+    let mut wanted = Vec::new();
+    for d in days {
+        if s.limiter.hit(&format!("prices:{d}"), 3, TEN_MINUTES).await {
+            wanted.push(*d);
+        }
+    }
+    wanted
 }

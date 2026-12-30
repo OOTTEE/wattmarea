@@ -10,7 +10,7 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
-use super::tariff::EnergyPrices;
+use super::{prices::not_insisting, tariff::EnergyPrices};
 use crate::{
     AppState,
     account::User,
@@ -102,15 +102,9 @@ async fn load_prices(
     let (from, to) = contract.period(day);
     let days: Vec<NaiveDate> =
         bill::prices_from(from).max(FIRST_DAY).iter_days().take_while(|d| *d <= to.min(today)).collect();
-    let wanted: Vec<NaiveDate> = s
-        .prices
-        .incomplete(user.zone(), &days)
-        .await?
-        .into_iter()
-        .filter(|d| s.limiter.hit(format!("prices:{d}"), 3, TEN_MINUTES))
-        .collect();
+    let wanted = not_insisting(s, &s.prices.incomplete(user.zone(), &days).await?).await;
     if !wanted.is_empty()
-        && s.limiter.hit(format!("prices-user:{}", user.id), 40, TEN_MINUTES)
+        && s.limiter.hit(&format!("prices-user:{}", user.id), 40, TEN_MINUTES).await
         && tokio::time::timeout(PATIENCE, s.prices.ensure_days(&wanted)).await.is_err()
     {
         tracing::warn!("the price download for the bill is taking too long");

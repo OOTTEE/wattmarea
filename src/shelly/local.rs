@@ -172,8 +172,7 @@ impl ShellyClient {
         let address =
             network.context("La lectura por la red local está desactivada")?.parse_address(address)?;
         // These devices handle few connections at once.
-        let turn = self.turn(&address).await;
-        let _turn = turn.lock().await;
+        let _turn = self.turns.wait(&address).await;
         let mut req = self.http.get(self.local_url(&address, "status")?).timeout(READ_TIMEOUT);
         if let Some((user, password)) = login.split_once(':') {
             req = req.basic_auth(user, Some(password));

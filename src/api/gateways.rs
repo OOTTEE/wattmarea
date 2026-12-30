@@ -51,7 +51,7 @@ impl FromRequestParts<AppState> for Gateway {
                 .await?;
         let (id, user_id) = row.ok_or_else(denied)?;
         // Before reading the body.
-        if !s.limiter.hit(format!("ingest:{id}"), MAX_BATCHES, Duration::from_secs(60)) {
+        if !s.limiter.hit(&format!("ingest:{id}"), MAX_BATCHES, Duration::from_secs(60)).await {
             return Err(AppError::User(
                 StatusCode::TOO_MANY_REQUESTS,
                 "Demasiados envíos. Espera un poco.".into(),

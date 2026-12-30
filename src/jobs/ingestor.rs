@@ -1,5 +1,7 @@
 //! Prices, readings, sending the price to Shelly, closing days and cleanup.
 
+use std::time::Instant;
+
 use chrono::{DateTime, Days, DurationRound, NaiveDate, NaiveTime, TimeDelta, Utc};
 use chrono_tz::Tz;
 use rust_decimal::Decimal;
@@ -146,7 +148,7 @@ pub async fn push_tariffs(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()
                     .await?;
                 }
                 Err(e) => {
-                    tracing::warn!(user = %a.user_id, error = format!("{e:#}"), "tariff not sent");
+                    tracing::warn!(source = "shelly_tariff", user = %a.user_id, error = format!("{e:#}"), "tariff not sent");
                     sqlx::query("UPDATE shelly_accounts SET last_tariff_error = $2 WHERE user_id = $1")
                         .bind(a.user_id)
                         .bind(format!("{e:#}"))
@@ -165,19 +167,21 @@ async fn read(s: &AppState, m: &MeterSource) -> anyhow::Result<Vec<(Uuid, anyhow
     m.read(s.sources.get(&m.kind)?, &Access { server: m.server.clone(), key }).await
 }
 
-/// Applies `job` to each source, several at a time. One that fails doesn't stop the others.
-async fn for_each_source<F, Fut>(s: &AppState, sources: Vec<MeterSource>, job: F) -> anyhow::Result<()>
+/// Applies `job` to each source, several at a time. One that fails doesn't stop the others. Adds up what they
+/// return: the meters that couldn't be read.
+async fn for_each_source<F, Fut>(s: &AppState, sources: Vec<MeterSource>, job: F) -> anyhow::Result<usize>
 where
     F: Fn(AppState, MeterSource) -> Fut,
-    Fut: Future<Output = anyhow::Result<()>> + Send + 'static,
+    Fut: Future<Output = anyhow::Result<usize>> + Send + 'static,
 {
-    let mut first_error = Ok(());
-    let mut keep = |r: Result<anyhow::Result<()>, tokio::task::JoinError>| {
-        if let Err(e) = r.map_err(anyhow::Error::from).flatten()
-            && first_error.is_ok()
-        {
-            first_error = Err(e);
-        }
+    let mut total = Ok(0);
+    let mut keep = |r: Result<anyhow::Result<usize>, tokio::task::JoinError>| match (
+        r.map_err(anyhow::Error::from).flatten(),
+        &mut total,
+    ) {
+        (Ok(n), Ok(sum)) => *sum += n,
+        (Err(e), Ok(_)) => total = Err(e),
+        (_, Err(_)) => {}
     };
     let mut running = JoinSet::new();
     for a in sources {
@@ -191,12 +195,15 @@ where
     while let Some(r) = running.join_next().await {
         keep(r);
     }
-    first_error
+    total
 }
 
 pub async fn poll_meters(s: &AppState) -> anyhow::Result<()> {
-    let list = sources::active(&s.db, &s.sources.kinds(), None).await?;
-    for_each_source(s, list, |s, a| async move {
+    let started = Instant::now();
+    let list = sources::active(&s.db, &s.sources.kinds(), false, Utc::now()).await?;
+    let (sources, meters) = (list.len(), list.iter().map(|a| a.ids.len()).sum::<usize>());
+    let failed = for_each_source(s, list, |s, a| async move {
+        let mut failed = 0;
         let results = match read(&s, &a).await {
             Ok(r) => r,
             Err(e) => a.ids.iter().map(|id| (*id, Err(anyhow::anyhow!("{e:#}")))).collect(),
@@ -210,36 +217,56 @@ pub async fn poll_meters(s: &AppState) -> anyhow::Result<()> {
             };
             let error = result.err().map(|e| format!("{e:#}"));
             if let Some(e) = &error {
-                tracing::warn!(user = %a.user_id, device = %id, error = e, "meter not read");
+                failed += 1;
+                tracing::warn!(source = a.kind, user = %a.user_id, device = %id, error = e, "meter not read");
             }
             sources::polled(&s.db, id, at, error).await?;
         }
-        Ok(())
+        Ok(failed)
     })
-    .await
+    .await?;
+    if sources > 0 {
+        tracing::info!(sources, meters, failed, elapsed_ms = elapsed_ms(started), "meters read");
+    }
+    Ok(())
+}
+
+fn elapsed_ms(since: Instant) -> u64 {
+    since.elapsed().as_millis() as u64
 }
 
 /// Power every 10 seconds, only in accounts with the assistant turned on.
 pub async fn poll_fine(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
-    let list = sources::active(&s.db, &s.sources.kinds(), Some(now)).await?;
-    for_each_source(s, list, move |s, a| async move {
+    let started = Instant::now();
+    let list = sources::active(&s.db, &s.sources.kinds(), true, now).await?;
+    let sources = list.len();
+    let failed = for_each_source(s, list, move |s, a| async move {
         let results = match read(&s, &a).await {
             Ok(r) => r,
             Err(e) => {
-                tracing::warn!(user = %a.user_id, error = format!("{e:#}"), "fast reading failed");
+                tracing::warn!(source = a.kind, user = %a.user_id, error = format!("{e:#}"), "fast reading failed");
                 sources::failed(&s.db, a.id, now).await?;
-                return Ok(());
+                return Ok(a.ids.len());
             }
         };
         let at = Utc::now();
         // A disconnected meter is already recorded by the 5-minute reading.
-        for (id, r) in results.into_iter().filter_map(|(id, r)| Some((id, r.ok()?))) {
-            sources::save_power(&s.db, id, at, &r).await?;
+        let mut failed = 0;
+        for (id, r) in results {
+            match r {
+                Ok(r) => sources::save_power(&s.db, id, at, &r).await?,
+                Err(_) => failed += 1,
+            }
         }
         sources::recovered(&s.db, a.id).await?;
-        Ok(())
+        Ok(failed)
     })
-    .await
+    .await?;
+    if sources > 0 {
+        // Every 10 seconds: only for whoever asks for the detail.
+        tracing::debug!(sources, failed, elapsed_ms = elapsed_ms(started), "fast readings done");
+    }
+    Ok(())
 }
 
 /// Stores the totals of the finished days.
@@ -258,7 +285,9 @@ pub async fn cleanup(s: &AppState) -> anyhow::Result<()> {
         "DELETE FROM sessions WHERE expires_at < now()",
         "DELETE FROM email_tokens WHERE expires_at < now()",
         "DELETE FROM recipient_invites WHERE expires_at < now()",
-        "DELETE FROM power_fine WHERE taken_at < now() - interval '14 days'",
+        "DELETE FROM power_fine f USING devices d, users u, plans p
+         WHERE d.id = f.device_id AND u.id = d.user_id AND p.id = u.plan
+           AND f.taken_at < now() - p.fast_days * interval '1 day'",
         "DELETE FROM gateway_seen WHERE taken_at < now() - interval '7 days'",
         "DELETE FROM notification_outbox WHERE ref_date < now() - interval '90 days'",
     ] {

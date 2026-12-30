@@ -2,26 +2,23 @@
 
 pub mod local;
 pub mod sources;
+pub mod turns;
 
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::HashSet, time::Duration};
 
 use anyhow::{Context, bail};
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
-use tokio::{sync::Mutex, time::Instant};
+use tokio::sync::Mutex;
 use url::Url;
 
 use crate::meters::Reading;
+use turns::Turns;
 
 pub struct ShellyClient {
     http: reqwest::Client,
     base_override: Option<Url>,
-    /// Per account: when it can be asked again. Locked while a request is in progress.
-    turns: Mutex<HashMap<String, Arc<Mutex<Instant>>>>,
+    turns: Box<dyn Turns>,
     /// Keys only accepted by the classic route: avoids repeating the rejection on every reading.
     legacy_keys: Mutex<HashSet<String>>,
     /// Locked while the home network is being searched.
@@ -183,7 +180,7 @@ impl ShellyClient {
                 .user_agent("wattmarea")
                 .build()?,
             base_override,
-            turns: Mutex::default(),
+            turns: Box::new(turns::InMemory::default()),
             legacy_keys: Mutex::default(),
             searching: Mutex::default(),
         })
@@ -297,9 +294,7 @@ impl ShellyClient {
     /// One request at a time per account, with a pause counted from the previous response: if it were
     /// counted from sending, a slow connection would make two reach Shelly together.
     async fn request(&self, key: &str, req: reqwest::RequestBuilder) -> anyhow::Result<Value> {
-        let turn = self.turn(key).await;
-        let mut free_at = turn.lock().await;
-        tokio::time::sleep_until(*free_at).await;
+        let turn = self.turns.wait(key).await;
         let again = req.try_clone();
         let mut res = send(req).await;
         // The Shelly app or another program with the same key also uses up the limit.
@@ -309,16 +304,8 @@ impl ShellyClient {
             tokio::time::sleep(RETRY_PAUSE).await;
             res = send(again).await;
         }
-        *free_at = Instant::now() + PAUSE;
+        turn.finish(PAUSE).await;
         res
-    }
-
-    async fn turn(&self, key: &str) -> Arc<Mutex<Instant>> {
-        let mut map = self.turns.lock().await;
-        let now = Instant::now();
-        // Accounts with no request in progress or pause pending are forgotten.
-        map.retain(|_, t| Arc::strong_count(t) > 1 || t.try_lock().is_ok_and(|at| *at > now));
-        map.entry(key.to_owned()).or_insert_with(|| Arc::new(Mutex::new(now))).clone()
     }
 }
 
@@ -422,7 +409,7 @@ mod tests {
         use wiremock::{Mock, MockServer, ResponseTemplate, matchers::any};
         const SLOW: Duration = Duration::from_millis(1500);
         let server = MockServer::start().await;
-        let arrivals = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let arrivals = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let log = arrivals.clone();
         Mock::given(any())
             .respond_with(move |_: &wiremock::Request| {

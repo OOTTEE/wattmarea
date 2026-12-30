@@ -41,7 +41,7 @@ async fn run_bot(s: AppState) {
     let mut offset = 0;
     loop {
         if let Err(e) = bot::poll(&s, &mut offset).await {
-            tracing::warn!(error = format!("{e:#}"), "Telegram is not responding");
+            tracing::warn!(source = "telegram", error = format!("{e:#}"), "Telegram is not responding");
             tokio::time::sleep(Duration::from_secs(15)).await;
         }
     }

@@ -38,7 +38,7 @@ pub struct AppState {
     pub sources: Arc<sources::Sources>,
     pub prices: Arc<prices::PriceService>,
     pub notifiers: Arc<notify::Notifiers>,
-    pub limiter: Arc<ratelimit::RateLimiter>,
+    pub limiter: Arc<dyn ratelimit::RateLimiter>,
 }
 
 impl AppState {
@@ -54,7 +54,7 @@ impl AppState {
             sources: Arc::new(sources),
             prices: Arc::new(prices::PriceService::pvpc(db.clone())?),
             notifiers: Arc::new(notify::Notifiers::new(&config)?),
-            limiter: Arc::default(),
+            limiter: Arc::new(ratelimit::InMemory::default()),
             config: Arc::new(config),
             db,
         })

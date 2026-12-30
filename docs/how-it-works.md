@@ -87,8 +87,36 @@ One server does everything, and that is enough for a home. Several can share a d
 - **Taking over:** the lock belongs to a connection. If the server closes, PostgreSQL frees it at once; if it vanishes from the network, after about 25 seconds.
 - **Losing the lock:** the server checks its connection every 5 seconds. If there is no answer in 5 more, it stops those jobs and waits for its turn again. If PostgreSQL closes the connection itself, two servers can overlap during those seconds. Notices and prices to Shelly are reserved in the database before they are sent, so they aren't repeated.
 - **Direct connection:** the lock doesn't work through a pooler in transaction mode, such as PgBouncer's.
-- **Limits:** versions before this one ignore the lock. And it only joins servers that share a database: two with different ones and the same configuration still clash on Telegram and on Shelly's limits. Attempts to log in and other requests are limited by each server on its own.
+- **Limits:** versions before this one ignore the lock. And it only joins servers that share a database: two with different ones and the same configuration still clash on Telegram and on Shelly's limits. Attempts to log in and the turns to ask Shelly are counted by each server on its own: see [Extending it](#extending-it).
 - All of them need the same `APP_SECRET`, and at least one server must run each group.
+
+## Plans
+
+Each account has a plan, in the `plans` table: how often its meters are read, how long the fast readings are kept and how many meters it can have. Every account starts with `default`. There is no screen or payment: a plan is added, and assigned in `users.plan`, in the database.
+
+| Column | What it sets | `default` | Allowed |
+|---|---|---|---|
+| `poll_minutes` | Minutes between readings | 5 | 5 or 10 |
+| `fast_seconds` | Seconds between the assistant's readings | 10 | 10 to 30 |
+| `fast_days` | Days the assistant's readings are kept | 14 | 2 to 90 |
+| `max_meters` | Meters in use | 10 | 1 to 10 |
+
+- The limits come from the calculations: usage read more than 15 minutes apart counts as estimated, and the assistant is tuned with readings every 10 seconds, so slower ones recognize less.
+- Usage and costs are never deleted, whatever the plan.
+- With fewer meters allowed than the account has, those it has are still read; it can't add more.
+- A gateway sets its own pace. The number of meters and the days apply to it too.
+- A reading that fails is tried again after 5 minutes, also with a slower plan.
+
+## What the log tells
+
+Lines carry fields that can be filtered. They never include keys or readings.
+
+| Message | Fields |
+|---|---|
+| `meters read`, every 5 minutes | `sources`, `meters`, `failed`, `elapsed_ms` |
+| `fast readings done`, with `RUST_LOG=wattmarea=debug` | `sources`, `failed`, `elapsed_ms` |
+| `notices delivered`, when there were any | `sent`, `not_sent`, `waiting` in the queue, most `attempts` of those waiting |
+| Warnings about an outside service | `source`: `shelly_cloud`, `shelly_local`, `shelly_tariff`, `telegram`, `email` or the price source; `error` |
 
 ## The advice in Hoy
 
@@ -116,7 +144,7 @@ The timeline in «Aparatos» has one row per excluded clamp and covers from 24 h
 
 Off by default, and in testing until it is right often enough in each home. It recognizes appliances by the shape of their consumption: it finds switch-ons, groups them into uses, compares them with what is usual for each appliance and learns from your answers. The full algorithm is in [Appliance detection](appliance-detection.md).
 
-- It reads the power every 10 seconds (`power_fine`) and keeps it for 14 days, about 15 MB per meter. If Shelly fails or rate-limits, it waits longer each time, up to 10 minutes.
+- It reads the power every 10 seconds (`power_fine`) and keeps it for 14 days, about 15 MB per meter; the [plan](#plans) can change both. If Shelly fails or rate-limits, it waits longer each time, up to 10 minutes.
 - On the home's total it doesn't see anything using less than 300 W, except the [fridge](appliance-detection.md#the-fridge), which is estimated separately. On an appliance clamp, from 50 W for 10 minutes.
 - What is confirmed, or recognized with 85% or more, appears as estimated in «En qué se va» and «Cuándo se usan».
 
@@ -139,4 +167,5 @@ The charts in notifications use Liberation Sans (SIL OFL license, in `assets/fon
 - **Canary Islands:** how ESIOS applies local time is still to be confirmed; that is why it isn't offered as a zone.
 - **Another country:** implement `PriceProvider` (`src/prices/mod.rs`) and add its zone to `ZONES`.
 - **Another source of readings:** implement `EnergySource` (`src/sources/mod.rs`), add it to the list in `AppState::new` and its kind to the `sources` table, in a migration. `server` and `auth_key_enc` keep its address and its key; the key is always encrypted. The two Shelly ones, in `src/shelly/sources.rs`, are the example. The jobs don't change: they store what any source reads. If the server can't reach the device, a gateway can send its readings instead.
+- **Limits shared by several servers:** implement `RateLimiter` (`src/ratelimit.rs`) for attempts and `Turns` (`src/shelly/turns.rs`) for Shelly's request per second, with PostgreSQL or Redis behind. Today both are in memory. Keys can be secrets: store their hash.
 - **Another channel:** implement `Notifier` (`src/notify/mod.rs`) and add the type to the `notification_channels` table.

@@ -10,26 +10,35 @@ use super::{
 };
 use crate::meters::Reading;
 
-/// Sources of these kinds with a key and active meters. With `fast`, only those of accounts with the
-/// assistant turned on that aren't waiting after a failure.
+/// Sources of these kinds with a key and active meters, if the account's plan says it is time. With `fast`,
+/// only those of accounts with the assistant turned on that aren't waiting after a failure.
 pub async fn active(
     db: &PgPool,
     kinds: &[&str],
-    fast: Option<DateTime<Utc>>,
+    fast: bool,
+    now: DateTime<Utc>,
 ) -> sqlx::Result<Vec<MeterSource>> {
+    // At the pace of the jobs, 5 minutes and 10 seconds, it is always time. With a slower one, half a turn
+    // of margin: the time stored is when the reading ended. A failed one is tried again on the next turn.
     sqlx::query_as(
         "SELECT a.id, a.user_id, a.kind, a.server, a.auth_key_enc, array_agg(d.id ORDER BY d.id) AS ids,
                 array_agg(d.external_id ORDER BY d.id) AS external_ids,
                 array_agg(d.channel ORDER BY d.id) AS channels
-         FROM sources a JOIN users u ON u.id = a.user_id
+         FROM sources a JOIN users u ON u.id = a.user_id JOIN plans p ON p.id = u.plan
          JOIN devices d ON d.source_id = a.id AND d.retired_at IS NULL
          WHERE a.kind = ANY($1) AND a.auth_key_enc IS NOT NULL
-           AND ($2::timestamptz IS NULL
-                OR u.assistant_enabled AND (a.retry_at IS NULL OR a.retry_at <= $2))
-         GROUP BY a.id",
+           AND (NOT $2 OR u.assistant_enabled AND (a.retry_at IS NULL OR a.retry_at <= $3)
+                AND (p.fast_seconds <= 10 OR NOT EXISTS (
+                    SELECT 1 FROM devices m JOIN power_fine f ON f.device_id = m.id
+                    WHERE m.source_id = a.id AND m.retired_at IS NULL
+                      AND f.taken_at > $3 - (p.fast_seconds - 5) * interval '1 second')))
+         GROUP BY a.id, p.id
+         HAVING $2 OR p.poll_minutes <= 5 OR max(d.last_poll_at) IS NULL
+             OR max(d.last_poll_at) <= $3 - (p.poll_minutes - 2.5) * interval '1 minute'",
     )
     .bind(kinds)
     .bind(fast)
+    .bind(now)
     .fetch_all(db)
     .await
 }

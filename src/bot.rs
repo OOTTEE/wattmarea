@@ -35,7 +35,7 @@ pub async fn poll(s: &AppState, offset: &mut i64) -> anyhow::Result<()> {
     let Some(tg) = &s.notifiers.telegram else { return Ok(()) };
     for u in tg.updates(*offset).await? {
         if let Some((chat, text)) = &u.private_text
-            && s.limiter.hit(format!("bot:{chat}"), 20, Duration::from_secs(60))
+            && s.limiter.hit(&format!("bot:{chat}"), 20, Duration::from_secs(60)).await
         {
             let sent = if is_command(text, "perfilar") {
                 match assistant::profile_menu(&s.db, chat).await? {
@@ -50,7 +50,7 @@ pub async fn poll(s: &AppState, offset: &mut i64) -> anyhow::Result<()> {
             }
         }
         if let Some(p) = &u.press
-            && s.limiter.hit(format!("bot:{}", p.chat), 20, Duration::from_secs(60))
+            && s.limiter.hit(&format!("bot:{}", p.chat), 20, Duration::from_secs(60)).await
         {
             let reply = assistant::press(s, &p.chat, &p.data, Utc::now()).await?;
             if let Err(e) = tg.answer_press(p, reply.as_ref()).await {

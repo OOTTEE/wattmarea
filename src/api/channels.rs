@@ -156,8 +156,11 @@ pub async fn create(
 
 /// Creates an invitation. For Telegram it returns the link; for email, it sends it.
 async fn invite_to(s: &AppState, user: &User, id: Uuid, email: Option<&str>) -> AppResult<Option<String>> {
-    let allowed = s.limiter.hit(format!("invite:{}", user.id), 20, HOUR)
-        && email.is_none_or(|e| s.limiter.hit(format!("invite-to:{e}"), 3, HOUR));
+    let allowed = s.limiter.hit(&format!("invite:{}", user.id), 20, HOUR).await
+        && match email {
+            Some(e) => s.limiter.hit(&format!("invite-to:{e}"), 3, HOUR).await,
+            None => true,
+        };
     if !allowed {
         return Err(AppError::User(
             StatusCode::TOO_MANY_REQUESTS,
@@ -299,7 +302,7 @@ pub async fn remove(user: User, State(s): State<AppState>, Path(id): Path<Uuid>)
 pub async fn test(user: User, State(s): State<AppState>, Path(id): Path<Uuid>) -> AppResult<StatusCode> {
     let (kind, address, verified) = find(&s, &user, id).await?;
     let address = address.filter(|_| verified).ok_or_else(|| AppError::bad("Todavía no ha confirmado."))?;
-    if !s.limiter.hit(format!("test:{}", user.id), 5, Duration::from_secs(600)) {
+    if !s.limiter.hit(&format!("test:{}", user.id), 5, Duration::from_secs(600)).await {
         return Err(AppError::User(
             StatusCode::TOO_MANY_REQUESTS,
             "Demasiadas pruebas. Espera un poco.".into(),

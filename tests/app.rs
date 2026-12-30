@@ -1518,6 +1518,65 @@ async fn two_sources(db: &PgPool) -> (MockServer, AppState, Router, Uuid, String
 }
 
 #[sqlx::test]
+async fn the_plan_sets_the_pace_the_history_and_the_meters(db: PgPool) {
+    let (shelly, s, app, u, cookie) = two_sources(&db).await;
+    let add = async |device: &str| {
+        let body = json!({"server": "x.shelly.cloud", "auth_key": "k", "device_id": device,
+                          "channel": 0, "name": device});
+        call(&app, Method::POST, "/api/shelly/meters", &cookie, body).await
+    };
+    let run = async |sql: &'static str| sqlx::query(sql).execute(&db).await.unwrap();
+    let requests = async || shelly.received_requests().await.unwrap().len();
+    let fine = async || {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM power_fine").fetch_one(&db).await.unwrap()
+    };
+    assert_eq!(add("abc").await.status, 200);
+    run("UPDATE users SET assistant_enabled = true").await;
+
+    // The default plan keeps the fast readings for 14 days.
+    run("INSERT INTO power_fine (device_id, taken_at, power_w)
+         SELECT id, now() - d * interval '1 day', 1 FROM devices, unnest(ARRAY[3, 13, 15]) d")
+    .await;
+    jobs::cleanup(&s).await.unwrap();
+    assert_eq!(fine().await, 2);
+
+    run("INSERT INTO plans VALUES ('small', 10, 30, 2, 1)").await;
+    run("UPDATE users SET plan = 'small'").await;
+    jobs::cleanup(&s).await.unwrap();
+    assert_eq!(fine().await, 0);
+
+    let r = add("enchufe").await;
+    assert_eq!(
+        (r.status, &r.body["error"]),
+        (StatusCode::BAD_REQUEST, &json!("El máximo de medidores de tu cuenta es 1."))
+    );
+
+    // Every 10 minutes: it isn't time after 5, and it is after 10, even if the last one ended a bit late.
+    let n = requests().await;
+    run("UPDATE devices SET last_poll_at = now() - interval '5 minutes'").await;
+    jobs::poll_meters(&s).await.unwrap();
+    assert_eq!(requests().await, n);
+    run("UPDATE devices SET last_poll_at = now() - interval '9 minutes 40 seconds'").await;
+    jobs::poll_meters(&s).await.unwrap();
+    assert_eq!(requests().await, n + 1);
+
+    // Fast ones, every 30 seconds.
+    let now = Utc::now();
+    jobs::poll_fine(&s, now).await.unwrap();
+    assert_eq!((requests().await, fine().await), (n + 2, 1));
+    jobs::poll_fine(&s, now + TimeDelta::seconds(20)).await.unwrap();
+    assert_eq!(requests().await, n + 2);
+    jobs::poll_fine(&s, now + TimeDelta::seconds(35)).await.unwrap();
+    assert_eq!((requests().await, fine().await), (n + 3, 2));
+
+    // Another account keeps the default plan.
+    let b = user(&db, "b@example.com").await;
+    let plans: Vec<(Uuid, String)> =
+        sqlx::query_as("SELECT id, plan FROM users ORDER BY created_at").fetch_all(&db).await.unwrap();
+    assert_eq!(plans, [(u, "small".into()), (b, "default".into())]);
+}
+
+#[sqlx::test]
 async fn sub_meters_never_add_to_the_house_total(db: PgPool) {
     let (shelly, s, app, u, cookie) = two_sources(&db).await;
     let add = async |device: &str, excluded: bool, key: &str| {
