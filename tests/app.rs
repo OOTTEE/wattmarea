@@ -2740,18 +2740,22 @@ async fn regulated_prices_come_from_the_database(db: PgPool) {
     };
     let expected = |lines: &str, social: &str, meter: &str| (lines.into(), social.into(), meter.into());
     let october = (date(2026, 10, 1), date(2026, 10, 31));
-    let january = (date(2027, 1, 1), date(2027, 1, 31));
+    // A year without its own prices.
+    let january = (date(2090, 1, 1), date(2090, 1, 31));
 
     // The amounts from when the prices were in the code. March has another social discount.
     let old = expected("1082 28 122", "77", "83");
     assert_eq!(bill(date(2026, 3, 1), date(2026, 3, 31)).await, expected("1082 28 122", "59", "83"));
     assert_eq!(bill(october.0, october.1).await, old);
-    assert_eq!(bill(january.0, january.1).await, old, "without 2027 prices, the last ones apply");
+    let last = expected("1065 27 122", "77", "83");
+    assert_eq!(bill(date(2027, 1, 1), date(2027, 1, 31)).await, last);
+    assert!(!Contract::load(&db, ana).await.unwrap().outdated(date(2027, 12, 31)));
+    assert_eq!(bill(january.0, january.1).await, last, "without that year's prices, the last ones apply");
     assert!(Contract::load(&db, ana).await.unwrap().outdated(january.1));
 
     // Another country's prices don't count.
     add("PT", january.0, 99).await;
-    assert_eq!(bill(january.0, january.1).await, old);
+    assert_eq!(bill(january.0, january.1).await, last);
 
     // A new row applies from its day, without restarting, and leaves the past alone.
     add("ES", january.0, 36).await;

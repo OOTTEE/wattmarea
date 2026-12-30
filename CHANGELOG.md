@@ -4,6 +4,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [se
 
 ## [Unreleased]
 
+### Added
+
+- Regulated prices of 2027 for contracted power, in the simulated bill. The social discount levy for 2027 isn't published yet, so the last one still applies.
+
 ### Changed
 
 - The image is published as `stable` and `latest`. **If your `compose.yaml` says `estable`, change it to `stable`:** the old name stays at 0.7.0 and won't be updated.
