@@ -35,10 +35,17 @@ async fn main() -> anyhow::Result<()> {
     MIGRATOR.run(&db).await?;
 
     let (bind, role) = (config.bind, config.role);
+    let closed = config.registration_open && !config.accepts_accounts();
     let state = AppState::new(db, config)?;
     // They stop when this is dropped, at the end.
     let _jobs = jobs::spawn_all(&state);
 
+    if closed && role.serves_web() {
+        tracing::warn!(
+            "registration is closed: with http and a public address, passwords would travel unencrypted. \
+             Use https in PUBLIC_URL, or set REGISTRATION_OPEN=false to remove this warning"
+        );
+    }
     if !role.serves_web() {
         tracing::info!(version = VERSION, ?role, "Wattmarea is running, without the web app");
         shutdown().await;

@@ -289,6 +289,45 @@ async fn account_lifecycle(db: PgPool) {
 }
 
 #[sqlx::test]
+async fn accounts_need_https_except_at_home(db: PgPool) {
+    let body = json!({"email": "ana@example.com", "password": "una contraseña larga"});
+    for (address, open, status) in [
+        ("https://luz.example", true, 202),
+        ("http://luz.example", true, 403),
+        ("http://192.168.1.10", true, 202),
+        ("http://localhost:8090", true, 202),
+        ("https://luz.example", false, 403),
+        ("http://192.168.1.10", false, 403),
+    ] {
+        let public_url: url::Url = address.parse().unwrap();
+        let config = Config { public_url, registration_open: open, ..config(None, None) };
+        let app = api::router(AppState::new(db.clone(), config).unwrap());
+        let r = call(&app, Method::POST, "/api/auth/register", "", body.clone()).await;
+        assert_eq!(r.status, status, "{address} {open}");
+        let req = Request::get("/health").body(Body::empty()).unwrap();
+        let res = app.oneshot(req).await.unwrap();
+        assert_eq!(res.status(), 200);
+        let https = address.starts_with("https");
+        assert_eq!(res.headers().contains_key(header::STRICT_TRANSPORT_SECURITY), https, "{address}");
+    }
+}
+
+/// Closing registration by itself doesn't open the home network: strangers may have an account.
+#[sqlx::test]
+async fn an_unsafe_address_does_not_open_the_home_network(db: PgPool) {
+    user(&db, "ana@example.com").await;
+    let config = Config {
+        public_url: "http://luz.example".parse().unwrap(),
+        local_network: Some("192.168.1.5/32".parse().unwrap()),
+        ..config(None, None)
+    };
+    let c = login(&api::router(state(db.clone(), None, None)), "ana@example.com").await;
+    let app = api::router(AppState::new(db, config).unwrap());
+    let r = call(&app, Method::POST, "/api/shelly/local/discover", &c, Value::Null).await;
+    assert_eq!(r.status, 400);
+}
+
+#[sqlx::test]
 async fn login_is_rate_limited_and_logout_ends_the_session(db: PgPool) {
     let app = api::router(state(db.clone(), None, None));
     user(&db, "a@example.com").await;

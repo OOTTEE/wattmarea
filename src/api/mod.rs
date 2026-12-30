@@ -147,5 +147,10 @@ pub fn router(state: AppState) -> Router {
         .layer(header("x-content-type-options", "nosniff"))
         // Links in emails carry a token.
         .layer(header("referrer-policy", "no-referrer"))
+        // Browsers remember it: from then on they don't even try http.
+        .layer(SetResponseHeaderLayer::overriding(
+            HeaderName::from_static("strict-transport-security"),
+            state.config.https().then(|| HeaderValue::from_static("max-age=31536000")),
+        ))
         .with_state(state)
 }

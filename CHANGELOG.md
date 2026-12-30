@@ -12,6 +12,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [se
 
 - The image is published as `stable` and `latest`. **If your `compose.yaml` says `estable`, change it to `stable`:** the old name stays at 0.7.0 and won't be updated.
 
+### Security
+
+- With `http` and a public address, nobody can create an account, even with `REGISTRATION_OPEN=true`: passwords would travel unencrypted. The log explains it. Existing accounts still work, and so does `http` at home: on the machine itself or on a private network.
+- With `https`, browsers are told to always use it (HSTS).
+
 ## [0.7.0] - 2026-12-30
 
 ### Added

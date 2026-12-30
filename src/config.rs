@@ -1,7 +1,7 @@
 use std::{env, net::SocketAddr, path::PathBuf};
 
 use anyhow::{Context, bail};
-use url::Url;
+use url::{Host, Url};
 
 use crate::{jobs::Role, shelly::local::LocalNetwork};
 
@@ -13,6 +13,7 @@ pub struct Config {
     pub public_url: Url,
     pub app_secret: [u8; 32],
     pub web_dir: PathBuf,
+    /// What the setting says. Whether an account can be created is in `accepts_accounts`.
     pub registration_open: bool,
     pub trust_proxy: bool,
     pub smtp_url: String,
@@ -82,11 +83,69 @@ impl Config {
 
     /// The network that accounts can search and add meters from. With open registration, none: anyone could
     /// sign up and look around the home of whoever runs the server. Meters already added are still read.
+    /// It follows the setting, not `accepts_accounts`: strangers may have signed up before.
     pub fn searchable_network(&self) -> Option<LocalNetwork> {
         self.local_network.filter(|_| !self.registration_open)
     }
 
-    pub fn secure_cookies(&self) -> bool {
+    /// Open registration, unless passwords would travel unencrypted over the internet.
+    pub fn accepts_accounts(&self) -> bool {
+        self.registration_open && (self.https() || at_home(&self.public_url))
+    }
+
+    pub fn https(&self) -> bool {
         self.public_url.scheme() == "https"
+    }
+}
+
+/// Whether an address only works on the machine itself or on a private network.
+fn at_home(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Ipv4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
+        Some(Host::Domain(name)) => {
+            // Names without a dot, and endings that don't exist on the internet.
+            let name = name.trim_end_matches('.');
+            !name.contains('.')
+                || [".localhost", ".local", ".lan", ".internal", ".home.arpa"]
+                    .iter()
+                    .any(|end| name.ends_with(end))
+        }
+        None => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_private_addresses_are_at_home() {
+        let check = |host: &str| at_home(&format!("http://{host}:8090").parse().unwrap());
+        for host in [
+            "localhost",
+            "127.0.0.1",
+            "[::1]",
+            "192.168.1.10",
+            "10.0.0.2",
+            "172.16.0.1",
+            "[fd00::1]",
+            "raspberrypi",
+            "RaspberryPi.local",
+            "luz.home.arpa",
+        ] {
+            assert!(check(host), "{host}");
+        }
+        for host in [
+            "luz.example",
+            "192.168.1.10.example",
+            "local.example",
+            "8.8.8.8",
+            "172.32.0.1",
+            "[2001:db8::1]",
+            "0.0.0.0",
+        ] {
+            assert!(!check(host), "{host}");
+        }
     }
 }
