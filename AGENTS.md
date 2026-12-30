@@ -93,7 +93,7 @@ Don't run two servers with the same configuration: they clash on Telegram and on
 - **Price of an hour:** always from `hour_price` (SQL), never by reading `prices` in a cost query: that is only the market, not what the account pays.
 - **PVPC:** it already includes the energy tolls and charges; don't add them again. Each year's regulated prices are a new row in `regulated_prices`, in a migration, without changing the earlier ones.
 - **Version:** it is only written in `Cargo.toml` and `release.sh` changes it. Every change that Wattmarea users will notice adds a line under "Unreleased" in `CHANGELOG.md`. Which number goes up is in `docs/development.md`.
-- **Image tags:** `stable` and `estable` are the same image. Don't remove `estable`: existing installations follow it.
+- **Image tags:** `stable` and `latest` are the same image. Don't remove either: existing installations follow them.
 - **Assistant:** if you change how it detects or classifies, raise `VERSION` in `src/assistant/mod.rs`.
 - **Time:** UTC in the database and the account's zone for days, with `day_bounds`. Some days have 23 or 25 hours.
 - **Accounts:** every query for user data filters by `user_id`. A new route is also tested with another account.

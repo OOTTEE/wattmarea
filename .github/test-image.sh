@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks that an image starts without privileges and with little memory, using an empty database it deletes at the end.
 #   .github/test-image.sh IMAGE [X.Y.Z]
-# With podman: ENGINE=podman .github/test-image.sh ...
+# ENGINE chooses another command compatible with docker.
 set -euo pipefail
 ENGINE=${ENGINE:-docker}
 image=${1:?Usage: $0 IMAGE [X.Y.Z]}
