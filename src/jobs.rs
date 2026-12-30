@@ -435,6 +435,7 @@ pub async fn cleanup(s: &AppState) -> anyhow::Result<()> {
         "DELETE FROM email_tokens WHERE expires_at < now()",
         "DELETE FROM recipient_invites WHERE expires_at < now()",
         "DELETE FROM power_fine WHERE taken_at < now() - interval '14 days'",
+        "DELETE FROM gateway_seen WHERE taken_at < now() - interval '7 days'",
         "DELETE FROM notification_outbox WHERE ref_date < now() - interval '90 days'",
     ] {
         sqlx::query(sql).execute(&s.db).await?;

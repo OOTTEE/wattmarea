@@ -4,7 +4,10 @@ use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::MeterSource;
+use super::{
+    MeterSource,
+    push::{MIN_GAP, PushMeter, Pushed},
+};
 use crate::meters::Reading;
 
 /// Sources of these kinds with a key and active meters. With `fast`, only those of accounts with the
@@ -80,6 +83,93 @@ pub async fn save_power(db: &PgPool, device: Uuid, at: DateTime<Utc>, r: &Readin
     .bind(r.power_w as f32)
     .bind(r.apparent_va.map(|v| v as f32))
     .bind(r.voltage.map(|v| v as f32))
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Channels remembered for each gateway, so that it can't fill the database.
+const MAX_SEEN: i64 = 50;
+
+/// The active meters of a gateway. `oldest`: nothing from before is accepted.
+pub async fn push_meters(db: &PgPool, source: Uuid, oldest: DateTime<Utc>) -> sqlx::Result<Vec<PushMeter>> {
+    // The oldest meters were added at minus infinity, which doesn't fit in DateTime.
+    sqlx::query_as(
+        "SELECT d.id, d.external_id, d.channel, greatest(d.created_at, $2) AS since,
+                (SELECT max(taken_at) FROM energy_samples WHERE device_id = d.id) AS last
+         FROM devices d WHERE d.source_id = $1 AND d.retired_at IS NULL ORDER BY d.id",
+    )
+    .bind(source)
+    .bind(oldest)
+    .fetch_all(db)
+    .await
+}
+
+/// Records the last reading of a meter that sends them. A late batch doesn't turn it back.
+pub async fn pushed(db: &PgPool, device: Uuid, at: DateTime<Utc>) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE devices SET last_poll_error = NULL, last_poll_at = greatest(last_poll_at, $2) WHERE id = $1",
+    )
+    .bind(device)
+    .bind(at)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Like `save_power`, with many at once. Those next to one already stored are left out.
+pub async fn save_powers(db: &PgPool, list: &[(Uuid, Pushed)]) -> sqlx::Result<()> {
+    let column = |f: fn(&Pushed) -> Option<f64>| -> Vec<Option<f32>> {
+        list.iter().map(|x| f(&x.1).map(|v| v as f32)).collect()
+    };
+    sqlx::query(
+        "INSERT INTO power_fine (device_id, taken_at, power_w, apparent_va, voltage)
+         SELECT d.id, r.at, r.power_w, r.apparent_va, r.voltage
+         FROM unnest($1::uuid[], $2::timestamptz[], $3::real[], $4::real[], $5::real[])
+              AS r (device, at, power_w, apparent_va, voltage)
+         JOIN devices d ON d.id = r.device JOIN users u ON u.id = d.user_id
+         WHERE d.retired_at IS NULL AND u.assistant_enabled AND NOT EXISTS (
+             SELECT 1 FROM power_fine f WHERE f.device_id = d.id
+               AND f.taken_at > r.at - $6 * interval '1 second' AND f.taken_at < r.at + $6 * interval '1 second')
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(list.iter().map(|x| x.0).collect::<Vec<_>>())
+    .bind(list.iter().map(|x| x.1.taken_at).collect::<Vec<_>>())
+    .bind(column(|r| Some(r.power_w)))
+    .bind(column(|r| r.apparent_va))
+    .bind(column(|r| r.voltage))
+    .bind(MIN_GAP.num_seconds() as f64)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Remembers what a gateway sends that isn't a meter yet. Only the most recent.
+pub async fn save_seen(db: &PgPool, source: Uuid, list: &[Pushed]) -> sqlx::Result<()> {
+    for r in list {
+        sqlx::query(
+            "INSERT INTO gateway_seen (source_id, external_id, channel, taken_at, power_w, total_wh)
+             SELECT id, $2, $3, $4, $5, $6 FROM sources WHERE id = $1 AND token_hash IS NOT NULL
+             ON CONFLICT (source_id, external_id, channel) DO UPDATE SET taken_at = excluded.taken_at,
+               power_w = excluded.power_w, total_wh = excluded.total_wh
+             WHERE gateway_seen.taken_at < excluded.taken_at",
+        )
+        .bind(source)
+        .bind(&r.device)
+        .bind(r.channel)
+        .bind(r.taken_at)
+        .bind(r.power_w)
+        .bind(r.total_wh)
+        .execute(db)
+        .await?;
+    }
+    sqlx::query(
+        "DELETE FROM gateway_seen g WHERE source_id = $1 AND (external_id, channel) IN (
+             SELECT external_id, channel FROM gateway_seen WHERE source_id = $1
+             ORDER BY taken_at DESC, external_id, channel OFFSET $2)",
+    )
+    .bind(source)
+    .bind(MAX_SEEN)
     .execute(db)
     .await?;
     Ok(())

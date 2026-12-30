@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use serde_json::{Value, json};
 use utoipa::{
     Modify, OpenApi,
-    openapi::security::{ApiKey, ApiKeyValue, SecurityScheme},
+    openapi::security::{ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder, SecurityScheme},
 };
 use utoipa_axum::router::OpenApiRouter;
 
@@ -28,7 +28,10 @@ struct Session;
 impl Modify for Session {
     fn modify(&self, api: &mut utoipa::openapi::OpenApi) {
         let cookie = ApiKey::Cookie(ApiKeyValue::new(SESSION_COOKIE));
-        api.components.get_or_insert_default().add_security_scheme("session", SecurityScheme::ApiKey(cookie));
+        let token = HttpBuilder::new().scheme(HttpAuthScheme::Bearer).build();
+        let components = api.components.get_or_insert_default();
+        components.add_security_scheme("session", SecurityScheme::ApiKey(cookie));
+        components.add_security_scheme("gateway", SecurityScheme::Http(token));
     }
 }
 
@@ -98,8 +101,8 @@ fn reach(api: &Value, v: &Value, out: &mut BTreeSet<String>) {
 /// Adds the errors that come from what the operation takes, not from its code.
 fn complete(operation: &mut Value) {
     let mut errors = vec![500];
-    // Only public operations have their own security.
-    if operation.get("security").is_none() {
+    // The public ones say that nothing is needed: `[{}]`.
+    if operation.get("security") != Some(&json!([{}])) {
         errors.push(401);
     }
     if operation.get("requestBody").is_some() {

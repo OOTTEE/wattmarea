@@ -362,7 +362,8 @@ async fn described_routes_exist_and_ask_for_login(db: PgPool) {
             let status = call(&app, method, &uri, "", Value::Null).await.status;
             let described = operation["responses"].get(status.as_str());
             assert!(described.is_some(), "{name} {path}: {status}");
-            if operation.get("security").is_some() {
+            // `[{}]`: nothing is asked for. The gateway's route asks for its token.
+            if operation.get("security") == Some(&json!([{}])) {
                 assert_ne!(status, 401, "{name} {path}");
                 public.push(path.as_str());
             } else {
@@ -732,6 +733,272 @@ async fn the_home_network_is_closed_unless_the_server_allows_it(db: PgPool) {
         assert_eq!(status.body["local_network"], false);
     }
     assert!(shelly.received_requests().await.unwrap().is_empty());
+}
+
+/// Creates a gateway and returns its id and token.
+async fn gateway(app: &Router, cookie: &str) -> (String, String) {
+    let r = call(app, Method::POST, "/api/gateways", cookie, json!({"name": "Casa"})).await;
+    assert_eq!(r.status, 200);
+    let text = |k: &str| r.body[k].as_str().unwrap().to_owned();
+    (text("id"), text("token"))
+}
+
+async fn push(app: &Router, token: &str, readings: &[Value]) -> (u16, Value) {
+    let req = Request::post("/api/ingest")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::from(json!({"readings": readings}).to_string()))
+        .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status().as_u16();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+fn sent_reading(channel: i16, at: DateTime<Utc>, wh: f64) -> Value {
+    json!({"device": "AABBCCDDEEFF", "channel": channel, "taken_at": at, "power_w": 120.0, "total_wh": wh})
+}
+
+async fn used_wh(db: &PgPool, user: Uuid) -> i64 {
+    let wh: f64 =
+        sqlx::query_scalar("SELECT coalesce(sum(wh), 0)::float8 FROM energy_hourly WHERE user_id = $1")
+            .bind(user)
+            .fetch_one(db)
+            .await
+            .unwrap();
+    wh.round() as i64
+}
+
+/// A meter read through a gateway, added `age` ago.
+async fn pushed_meter(db: &PgPool, app: &Router, cookie: &str, token: &str, gateway: &str, age: TimeDelta) {
+    let now = Utc::now();
+    assert_eq!(push(app, token, &[sent_reading(0, now, 1.0)]).await.0, 200);
+    let body = json!({"gateway": gateway, "device_id": "aabbccddeeff", "channel": 0, "name": "General"});
+    let r = call(app, Method::POST, "/api/shelly/meters", cookie, body).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    sqlx::query("UPDATE devices SET created_at = $1").bind(now - age).execute(db).await.unwrap();
+}
+
+#[sqlx::test]
+async fn a_gateway_token_only_sends_and_only_for_its_account(db: PgPool) {
+    let app = api::router(state(db.clone(), None, None));
+    let ana = user(&db, "ana@example.com").await;
+    let luis = user(&db, "luis@example.com").await;
+    let (ca, cl) = (login(&app, "ana@example.com").await, login(&app, "luis@example.com").await);
+    let (id, token) = gateway(&app, &ca).await;
+    let (_, other) = gateway(&app, &cl).await;
+
+    // Luis can't see it, revoke it or add its devices.
+    let now = Utc::now();
+    let r = push(&app, &token, &[sent_reading(0, now, 5.0), sent_reading(1, now, 7.0)]).await;
+    assert_eq!(r, (200, json!({"accepted": 2, "rejected": 0})));
+    let list = async |c: &str| call(&app, Method::GET, "/api/gateways", c, Value::Null).await.body;
+    let mine = list(&ca).await;
+    assert_eq!(mine[0]["seen"].as_array().unwrap().len(), 2);
+    assert_eq!(mine[0]["seen"][0]["device_id"], "aabbccddeeff");
+    assert!(!mine.to_string().contains(&token), "the token is only shown once");
+    assert_eq!(list(&cl).await[0]["seen"], json!([]));
+    let uri = format!("/api/gateways/{id}");
+    assert_eq!(call(&app, Method::DELETE, &uri, &cl, Value::Null).await.status, 404);
+    let body = json!({"gateway": id, "device_id": "aabbccddeeff", "channel": 0, "name": "General"});
+    for uri in ["/api/shelly/meters/test", "/api/shelly/meters"] {
+        assert_eq!(call(&app, Method::POST, uri, &cl, body.clone()).await.status, 400);
+    }
+    let stored: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM sources WHERE token_hash = $1)")
+        .bind(token.as_bytes())
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert!(!stored);
+
+    // Ana adds it. The same readings with Luis's token are his, not Ana's.
+    assert_eq!(call(&app, Method::POST, "/api/shelly/meters", &ca, body.clone()).await.status, 200);
+    let again = call(&app, Method::POST, "/api/shelly/meters", &ca, body).await;
+    assert_eq!(again.status, 400);
+    let later = |s: i64| Utc::now() + TimeDelta::seconds(s);
+    assert_eq!(push(&app, &token, &[sent_reading(0, later(1), 100.0)]).await.0, 200);
+    assert_eq!(push(&app, &other, &[sent_reading(0, later(60), 9000.0)]).await.0, 200);
+    assert_eq!((used_wh(&db, ana).await, used_wh(&db, luis).await), (0, 0));
+    let shown = call(&app, Method::GET, "/api/shelly", &ca, Value::Null).await.body;
+    assert_eq!(
+        (&shown["meters"][0]["gateway"], &shown["meters"][0]["power_w"]),
+        (&json!("Casa"), &json!(120.0))
+    );
+    assert_eq!(list(&ca).await[0]["seen"].as_array().unwrap().len(), 1, "only the other channel is left");
+
+    // The token doesn't open anything else, in either place where a session could go.
+    for (name, value) in [
+        (header::AUTHORIZATION, format!("Bearer {token}")),
+        (header::COOKIE, format!("wattmarea_session={token}")),
+    ] {
+        for uri in ["/api/me", "/api/energy", "/api/shelly", "/api/gateways"] {
+            let req = Request::get(uri).header(&name, &value).body(Body::empty()).unwrap();
+            assert_eq!(app.clone().oneshot(req).await.unwrap().status(), 401, "{uri}");
+        }
+    }
+    let session = ca.split_once('=').unwrap().1;
+    assert_eq!(push(&app, session, &[]).await.0, 401, "nor does a session send readings");
+
+    // Revoked at once. The meter and its readings stay.
+    assert_eq!(call(&app, Method::DELETE, &uri, &ca, Value::Null).await.status, 204);
+    assert_eq!(push(&app, &token, &[sent_reading(0, later(2), 200.0)]).await.0, 401);
+    assert_eq!(list(&ca).await, json!([]));
+    assert_eq!(call(&app, Method::DELETE, &uri, &ca, Value::Null).await.status, 404);
+    let shown = call(&app, Method::GET, "/api/shelly", &ca, Value::Null).await.body;
+    assert_eq!(shown["meters"].as_array().unwrap().len(), 1);
+    sqlx::query("DELETE FROM users WHERE id = $1").bind(ana).execute(&db).await.unwrap();
+}
+
+#[sqlx::test]
+async fn repeated_or_unordered_batches_count_once(db: PgPool) {
+    let app = api::router(state(db.clone(), None, None));
+    let ana = user(&db, "ana@example.com").await;
+    sqlx::query("UPDATE users SET assistant_enabled = true").execute(&db).await.unwrap();
+    let c = login(&app, "ana@example.com").await;
+    let (id, token) = gateway(&app, &c).await;
+    pushed_meter(&db, &app, &c, &token, &id, TimeDelta::days(2)).await;
+
+    // An hour, every 10 seconds: 1 Wh each. It arrives in pieces.
+    let start = Utc::now() - TimeDelta::hours(3);
+    let all: Vec<Value> =
+        (0..=360).map(|i| sent_reading(0, start + TimeDelta::seconds(10 * i), 1000.0 + i as f64)).collect();
+    let parts: Vec<&[Value]> = all.chunks(100).collect();
+    assert_eq!(push(&app, &token, parts[0]).await, (200, json!({"accepted": 100, "rejected": 0})));
+    let first = used_wh(&db, ana).await;
+    assert!((60..=99).contains(&first), "{first}");
+    assert_eq!(push(&app, &token, parts[0]).await.0, 200);
+    assert_eq!(used_wh(&db, ana).await, first, "a repeated batch");
+    let mut last = parts[2].to_vec();
+    last.reverse();
+    push(&app, &token, &last).await;
+    let done = used_wh(&db, ana).await;
+    assert!((260..=299).contains(&done), "the counter recovers the piece that is missing: {done}");
+    push(&app, &token, parts[1]).await;
+    assert_eq!(used_wh(&db, ana).await, done, "a late batch");
+    push(&app, &token, parts[3]).await;
+    let done = used_wh(&db, ana).await;
+    assert!((330..=360).contains(&done), "{done}");
+
+    // Every power is kept, and one counter per slot, except in the piece that came late.
+    let count = async |sql: &'static str| -> i64 { sqlx::query_scalar(sql).fetch_one(&db).await.unwrap() };
+    assert_eq!(count("SELECT count(*) FROM power_fine").await, 361);
+    let samples = count("SELECT count(*) FROM energy_samples").await;
+    assert!((9..=11).contains(&samples), "{samples}");
+    let close: Vec<Value> = (0..5).map(|i| sent_reading(0, start + TimeDelta::seconds(i), 1.0)).collect();
+    push(&app, &token, &close).await;
+    assert_eq!(count("SELECT count(*) FROM power_fine").await, 361, "too close to add anything");
+
+    // An outage of an hour and a half: what was used is recovered.
+    push(&app, &token, &[sent_reading(0, start + TimeDelta::minutes(150), 2000.0)]).await;
+    assert_eq!(used_wh(&db, ana).await, 1000);
+
+    // The oldest meters were added at minus infinity.
+    sqlx::query("UPDATE devices SET created_at = '-infinity'").execute(&db).await.unwrap();
+    let r = push(&app, &token, &[sent_reading(0, Utc::now() + TimeDelta::days(1), 9e6)]).await;
+    assert_eq!(r, (200, json!({"accepted": 0, "rejected": 1})));
+    // A batch with something wrong stores nothing.
+    let r = push(&app, &token, &[sent_reading(0, Utc::now(), 3000.0), sent_reading(-1, start, 0.0)]).await;
+    assert_eq!(r.0, 400);
+    assert_eq!(used_wh(&db, ana).await, 1000);
+}
+
+#[sqlx::test]
+async fn a_gateway_has_limits(db: PgPool) {
+    let app = api::router(state(db.clone(), None, None));
+    user(&db, "ana@example.com").await;
+    let c = login(&app, "ana@example.com").await;
+    let (_, token) = gateway(&app, &c).await;
+    let (_, second) = gateway(&app, &c).await;
+    let now = Utc::now();
+    // Many made-up devices: only the last ones are remembered.
+    let made_up = |from: i32| -> Vec<Value> {
+        (from..from + 40)
+            .map(|i| {
+                json!({"device": format!("aparato {i}"), "channel": 0, "taken_at": now + TimeDelta::seconds(i64::from(i)),
+                       "power_w": 1.0, "total_wh": 1.0})
+            })
+            .collect()
+    };
+    assert_eq!(push(&app, &token, &made_up(0)).await.0, 200);
+    assert_eq!(push(&app, &token, &made_up(40)).await.0, 200);
+    let seen: (i64, i64) = sqlx::query_as(
+        "SELECT count(*), count(*) FILTER (WHERE external_id = 'aparato 79') FROM gateway_seen",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    assert_eq!(seen, (50, 1));
+    let big = vec![sent_reading(0, now, 1.0); 400];
+    assert_eq!(push(&app, &token, &big).await.0, 413);
+    for _ in 0..57 {
+        assert_eq!(push(&app, &token, &[]).await.0, 200);
+    }
+    assert_eq!(push(&app, &token, &[]).await.0, 429);
+    assert_eq!(push(&app, &second, &[]).await.0, 200, "each one has its own limit");
+    for _ in 0..3 {
+        gateway(&app, &c).await;
+    }
+    let r = call(&app, Method::POST, "/api/gateways", &c, json!({"name": "Otro"})).await;
+    assert_eq!(r.status, 400);
+}
+
+#[sqlx::test]
+async fn a_cloud_meter_moves_to_a_gateway_with_its_history(db: PgPool) {
+    let shelly = MockServer::start().await;
+    same_meter_twice(&shelly, 1000.0, 0.0).await;
+    let s = state(db.clone(), Some(&shelly.uri()), None);
+    let app = api::router(s.clone());
+    let ana = user(&db, "ana@example.com").await;
+    let c = login(&app, "ana@example.com").await;
+    let cloud = json!({"server": "a.shelly.cloud", "auth_key": "clave", "device_id": "aabbccddeeff"});
+    let mut meter = String::new();
+    for channel in [1, 0] {
+        let mut body = cloud.clone();
+        body["name"] = json!(format!("Pinza {channel}"));
+        body["channel"] = json!(channel);
+        let r = call(&app, Method::POST, "/api/shelly/meters", &c, body).await;
+        meter = r.body["id"].as_str().unwrap().to_owned();
+    }
+    // The last cloud reading was 20 minutes ago.
+    sqlx::query("UPDATE energy_samples SET taken_at = taken_at - interval '20 minutes'")
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE devices SET created_at = created_at - interval '1 day'").execute(&db).await.unwrap();
+
+    let (id, token) = gateway(&app, &c).await;
+    let uri = format!("/api/shelly/meters/{meter}/source");
+    let to_gateway = json!({"gateway": id});
+    let put = async |body: &Value| call(&app, Method::PUT, &uri, &c, body.clone()).await.status;
+    assert_eq!(put(&to_gateway).await, 400, "it hasn't sent anything");
+    let minutes = |m: i64| Utc::now() - TimeDelta::minutes(m);
+    push(&app, &token, &[sent_reading(0, minutes(11), 1100.0)]).await;
+    assert_eq!(put(&to_gateway).await, 400, "the other clamp would stop being read");
+    push(&app, &token, &[sent_reading(1, minutes(11), 10.0)]).await;
+    assert_eq!(used_wh(&db, ana).await, 0, "until it moves, the cloud's readings are the ones that count");
+    assert_eq!(put(&to_gateway).await, 204);
+
+    let used = minutes(1);
+    push(&app, &token, &[sent_reading(0, used, 1300.0), sent_reading(1, used, 10.0)]).await;
+    assert_eq!(used_wh(&db, ana).await, 300, "counted once since the last cloud reading");
+    let shown = call(&app, Method::GET, "/api/shelly", &c, Value::Null).await.body;
+    assert!(shown["meters"].as_array().unwrap().iter().all(|m| m["gateway"] == "Casa"));
+    assert_eq!(shown["meters"].as_array().unwrap().len(), 2);
+    assert_eq!(shown["server"], Value::Null, "the cloud key is no longer needed");
+
+    // The cloud is no longer asked.
+    same_meter_twice(&shelly, 9999.0, 0.0).await;
+    jobs::poll_meters(&s).await.unwrap();
+    jobs::poll_fine(&s, Utc::now()).await.unwrap();
+    assert!(shelly.received_requests().await.unwrap().is_empty());
+    assert_eq!(used_wh(&db, ana).await, 300);
+
+    // And back: the gateway's readings no longer count.
+    same_meter_twice(&shelly, 1350.0, 0.0).await;
+    assert_eq!(put(&cloud).await, 204);
+    assert_eq!(used_wh(&db, ana).await, 350);
+    push(&app, &token, &[sent_reading(0, Utc::now() + TimeDelta::seconds(90), 8000.0)]).await;
+    assert_eq!(used_wh(&db, ana).await, 350);
 }
 
 #[sqlx::test]

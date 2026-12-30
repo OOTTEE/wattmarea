@@ -17,14 +17,15 @@ use crate::{
     energy,
     error::{AppError, AppResult},
     jobs,
-    meters::{APPLIANCES, Reading},
+    meters::{APPLIANCES, Reading, same_device},
     schema::Appliance,
     shelly::{
         MAX_DEVICES,
-        local::{FoundShelly, LocalNetwork, parse_login, same_device},
+        local::{FoundShelly, LocalNetwork, parse_login},
         parse_auth_key, parse_server, parse_tariff_url,
         sources::{CLOUD, LOCAL},
     },
+    sources::GATEWAY,
 };
 
 /// Connection state. It never includes the key or the tariff URL.
@@ -56,6 +57,8 @@ struct Meter {
     channel: i16,
     /// Address on the home network. Empty if it is read through the cloud.
     address: Option<String>,
+    /// Name of the gateway that sends its readings, if any.
+    gateway: Option<String>,
     /// Last power read. Negative if the clamp is reversed or power is exported to the grid.
     power_w: Option<f64>,
     last_poll_at: Option<DateTime<Utc>>,
@@ -82,7 +85,8 @@ pub async fn get(user: User, State(s): State<AppState>) -> AppResult<Json<Status
     .await?;
     let meters = sqlx::query_as(
         "SELECT d.id, d.name, d.role = 'sub' AS excluded, d.appliances, d.external_id AS device_id, d.channel,
-                CASE WHEN c.kind = 'shelly_local' THEN c.server END AS address, last_poll_at, last_poll_error,
+                CASE WHEN c.kind = 'shelly_local' THEN c.server END AS address, c.name AS gateway,
+                last_poll_at, last_poll_error,
                 (SELECT power_w FROM energy_samples WHERE device_id = d.id ORDER BY taken_at DESC LIMIT 1) AS power_w
          FROM devices d JOIN sources c ON c.id = d.source_id
          WHERE d.user_id = $1 AND d.retired_at IS NULL ORDER BY d.role, d.name, d.id",
@@ -160,6 +164,9 @@ pub struct MeterAccess {
     /// To read it on the home network instead of through the cloud.
     #[serde(default)]
     local: Option<LocalAccess>,
+    /// To take it from what this gateway sends.
+    #[serde(default)]
+    gateway: Option<Uuid>,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -178,6 +185,8 @@ struct Access {
     key: String,
     device: String,
     readings: Vec<Reading>,
+    /// Only a gateway, which is already stored.
+    gateway: Option<Uuid>,
 }
 
 fn searchable(s: &AppState) -> AppResult<LocalNetwork> {
@@ -193,14 +202,60 @@ impl LocalAccess {
         let server = network.parse_address(&self.address).map_err(|e| AppError::bad(e.to_string()))?;
         let key = parse_login(&self.user, &self.password).map_err(bad)?;
         let (device, readings) = s.shelly.read_local(Some(network), &server, &key).await.map_err(bad)?;
-        Ok(Access { kind: LOCAL, server, key, device, readings })
+        Ok(Access { kind: LOCAL, server, key, device, readings, gateway: None })
     }
+}
+
+/// The last thing a gateway sent about a device that isn't one of its meters yet.
+async fn seen(s: &AppState, user: Uuid, gateway: Uuid, device: &str) -> AppResult<Access> {
+    let rows: Vec<(String, i16, f64, f64)> = sqlx::query_as(
+        "SELECT g.external_id, g.channel, g.power_w, g.total_wh
+         FROM gateway_seen g JOIN sources c ON c.id = g.source_id
+         WHERE c.id = $1 AND c.user_id = $2 AND c.token_hash IS NOT NULL ORDER BY g.external_id, g.channel",
+    )
+    .bind(gateway)
+    .bind(user)
+    .fetch_all(&s.db)
+    .await?;
+    let id = rows
+        .iter()
+        .find(|r| r.0.eq_ignore_ascii_case(device))
+        .or_else(|| rows.iter().find(|r| same_device(&r.0, device)))
+        .map(|r| r.0.clone())
+        .ok_or_else(|| AppError::bad("Ese gateway no ha enviado lecturas de ese dispositivo."))?;
+    let readings = rows
+        .into_iter()
+        .filter(|r| r.0 == id)
+        .map(|(_, channel, power_w, total_wh)| Reading { channel, power_w, total_wh, ..Default::default() })
+        .collect();
+    Ok(Access {
+        kind: GATEWAY,
+        server: String::new(),
+        key: String::new(),
+        device: id,
+        readings,
+        gateway: Some(gateway),
+    })
+}
+
+/// It becomes a meter: it is no longer something to add.
+async fn forget_seen(tx: &mut PgConnection, a: &Access, channel: i16) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM gateway_seen WHERE source_id = $1 AND external_id = $2 AND channel = $3")
+        .bind(a.gateway)
+        .bind(&a.device)
+        .bind(channel)
+        .execute(tx)
+        .await?;
+    Ok(())
 }
 
 impl MeterAccess {
     async fn read(&self, s: &AppState, user: Uuid) -> AppResult<Access> {
         if let Some(local) = &self.local {
             return local.read(s).await;
+        }
+        if let Some(gateway) = self.gateway {
+            return seen(s, user, gateway, self.device_id.trim()).await;
         }
         let (server, key) = if self.server.trim().is_empty() && self.auth_key.trim().is_empty() {
             let saved: Option<(String, Vec<u8>)> = sqlx::query_as(
@@ -225,18 +280,29 @@ impl MeterAccess {
         }
         let readings =
             s.shelly.read(&server, &key, &device).await.map_err(|e| AppError::bad(format!("{e:#}")))?;
-        Ok(Access { kind: CLOUD, server, key, device, readings })
+        Ok(Access { kind: CLOUD, server, key, device, readings, gateway: None })
     }
 }
 
 /// Locks the account: two simultaneous changes to its meters can't break the maximum or repeat one.
-async fn lock(tx: &mut PgConnection, user: Uuid) -> sqlx::Result<()> {
+pub(super) async fn lock(tx: &mut PgConnection, user: Uuid) -> sqlx::Result<()> {
     sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE").bind(user).execute(tx).await?;
     Ok(())
 }
 
 /// Stores the access to the source. The cloud is one per account; on the network, one per address.
 async fn save_source(s: &AppState, tx: &mut PgConnection, user: Uuid, a: &Access) -> AppResult<Uuid> {
+    if let Some(gateway) = a.gateway {
+        // It may have been revoked in the meantime.
+        return sqlx::query_scalar(
+            "SELECT id FROM sources WHERE id = $1 AND user_id = $2 AND token_hash IS NOT NULL",
+        )
+        .bind(gateway)
+        .bind(user)
+        .fetch_optional(tx)
+        .await?
+        .ok_or_else(|| AppError::bad("Ese gateway ya no existe."));
+    }
     let sql = match a.kind {
         LOCAL => {
             "INSERT INTO sources (user_id, kind, server, auth_key_enc) VALUES ($1, 'shelly_local', $2, $3)
@@ -340,7 +406,7 @@ pub struct MeterNew {
     channel: i16,
 }
 
-fn meter_name(raw: &str) -> AppResult<&str> {
+pub(super) fn meter_name(raw: &str) -> AppResult<&str> {
     let name = raw.trim();
     if name.is_empty() || name.chars().count() > 60 {
         return Err(AppError::bad("El nombre debe tener entre 1 y 60 caracteres."));
@@ -387,7 +453,7 @@ pub async fn add_meter(
     let id: Uuid = sqlx::query_scalar(
         "INSERT INTO devices (user_id, source_id, external_id, channel, name, role, appliances,
                               created_at, last_poll_at)
-         VALUES ($1, $8, $2, $3, $4, $5, $6, $7, $7) RETURNING id",
+         VALUES ($1, $8, $2, $3, $4, $5, $6, $7, CASE WHEN $9 THEN $7 END) RETURNING id",
     )
     .bind(user.id)
     .bind(&a.device)
@@ -397,11 +463,16 @@ pub async fn add_meter(
     .bind(appliances)
     .bind(now)
     .bind(source)
+    .bind(a.gateway.is_none())
     .fetch_one(&mut *tx)
     .await?;
+    forget_seen(&mut tx, &a, r.channel).await?;
     tx.commit().await?;
-    // The check has already read the counter: it serves as the first baseline.
-    energy::record(&s.db, user.id, id, now, reading).await?;
+    // The check has already read the counter: it serves as the first baseline. What a gateway sent is
+    // from before; its next reading does.
+    if a.gateway.is_none() {
+        energy::record(&s.db, user.id, id, now, reading).await?;
+    }
     Ok(Json(Created { id }))
 }
 
@@ -439,17 +510,28 @@ pub async fn change_source(
     lock(&mut tx, user.id).await?;
     let source = save_source(&s, &mut tx, user.id, &a).await?;
     let moved: Vec<(Uuid, i16)> = sqlx::query_as(
-        "UPDATE devices SET source_id = $3, last_poll_error = NULL, last_poll_at = $4
+        "UPDATE devices SET source_id = $3, last_poll_error = NULL, last_poll_at = coalesce($4, last_poll_at)
          WHERE user_id = $1 AND lower(external_id) = lower($2) AND retired_at IS NULL RETURNING id, channel",
     )
     .bind(user.id)
     .bind(&device)
     .bind(source)
-    .bind(now)
+    .bind(a.gateway.is_none().then_some(now))
     .fetch_all(&mut *tx)
     .await?;
+    if a.gateway.is_some() {
+        for (_, channel) in &moved {
+            if !a.readings.iter().any(|x| x.channel == *channel) {
+                return Err(AppError::bad("Ese gateway no envía todos los canales de este dispositivo."));
+            }
+            forget_seen(&mut tx, &a, *channel).await?;
+        }
+    }
     forget_unused(&mut tx, user.id).await?;
     tx.commit().await?;
+    if a.gateway.is_some() {
+        return found(moved.len() as u64); // Its next reading counts what was used in between.
+    }
     // It is the same counter: what was used since the last reading is counted once.
     for (id, channel) in &moved {
         if let Some(reading) = a.readings.iter().find(|x| x.channel == *channel) {

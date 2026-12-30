@@ -4,12 +4,9 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
-use super::{
-    ShellyClient,
-    local::{LocalNetwork, same_device},
-};
+use super::{ShellyClient, local::LocalNetwork};
 use crate::{
-    meters::Reading,
+    meters::{Reading, same_device},
     sources::{Access, EnergySource},
 };
 

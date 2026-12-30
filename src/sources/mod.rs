@@ -1,5 +1,7 @@
-//! Where meters are read from. Each kind of source has an adapter, and the jobs only know this interface.
+//! Where meters are read from. Each kind of source that is asked has an adapter, and the jobs only know
+//! this interface. A gateway isn't asked: it sends its readings, and `push` sorts them.
 
+pub mod push;
 mod store;
 
 use std::sync::Arc;
@@ -8,7 +10,10 @@ use async_trait::async_trait;
 use uuid::Uuid;
 
 use crate::meters::Reading;
-pub use store::{active, failed, polled, recovered, save_power};
+pub use store::{active, failed, polled, push_meters, pushed, recovered, save_power, save_powers, save_seen};
+
+/// The kind of the sources that send their readings.
+pub const GATEWAY: &str = "gateway";
 
 /// What a source needs to be asked, already decrypted. Each kind gives them its own meaning.
 pub struct Access {

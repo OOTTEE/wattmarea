@@ -349,6 +349,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/gateways": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The account's gateways, with the devices that can be added as meters. */
+        get: operations["list_gateways"];
+        put?: never;
+        /** Creates a gateway and its token. */
+        post: operations["create_gateway"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/gateways/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Revokes the token at once. Its meters stay, with their history, until they change source. */
+        delete: operations["revoke_gateway"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ingest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Receives readings from a gateway. A batch can be sent again if the answer didn't arrive. */
+        post: operations["ingest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/me": {
         parameters: {
             query?: never;
@@ -1002,6 +1054,21 @@ export interface components {
             /** @description It can be read on the network: only the first generation. */
             supported: boolean;
         };
+        Gateway: {
+            /** Format: uuid */
+            id: string;
+            /**
+             * Format: date-time
+             * @description Last time it sent something.
+             */
+            last_seen_at: string | null;
+            name: string;
+            /** @description What it sends that isn't a meter yet. */
+            seen: components["schemas"]["SeenDevice"][];
+        };
+        GatewayNew: {
+            name: string;
+        };
         Heat: {
             /** Format: date-time */
             from: string;
@@ -1032,6 +1099,12 @@ export interface components {
             kwh: number;
             /** Format: double */
             total_kwh: number;
+        };
+        Ingested: {
+            /** @description Repeated ones are also accepted, but don't count twice. */
+            accepted: number;
+            /** @description Of the future, older than 7 days or from before the meter was added. Sending them again is useless. */
+            rejected: number;
         };
         Invitation: {
             /** @description Telegram link. Empty if the invitation went by email. */
@@ -1068,6 +1141,8 @@ export interface components {
             device_id: string;
             /** @description Doesn't add to the home's total: it measures a line another clamp already counts. */
             excluded: boolean;
+            /** @description Name of the gateway that sends its readings, if any. */
+            gateway: string | null;
             /** Format: uuid */
             id: string;
             /** Format: date-time */
@@ -1085,6 +1160,11 @@ export interface components {
             auth_key?: string;
             /** @description Not needed on the home network: the device itself says which one it is. */
             device_id?: string;
+            /**
+             * Format: uuid
+             * @description To take it from what this gateway sends.
+             */
+            gateway?: string | null;
             local?: components["schemas"]["LocalAccess"] | null;
             server?: string;
         };
@@ -1106,6 +1186,12 @@ export interface components {
              *     it wasn't needed.
              */
             url?: string | null;
+        };
+        NewGateway: {
+            /** Format: uuid */
+            id: string;
+            /** @description It isn't shown again: only its hash is stored. */
+            token: string;
         };
         NewRecipient: {
             email?: string | null;
@@ -1237,6 +1323,32 @@ export interface components {
             /** Format: double */
             vat_pct: number;
         };
+        /** @description One channel of a device at a given moment. */
+        Pushed: {
+            /** Format: double */
+            apparent_va?: number | null;
+            /**
+             * Format: int32
+             * @description From 0.
+             */
+            channel: number;
+            /** @description Always the same for each device, such as its MAC. */
+            device: string;
+            /** Format: double */
+            power_w: number;
+            /**
+             * Format: date-time
+             * @description When it was measured, not when it is sent. The same for everything read at once.
+             */
+            taken_at: string;
+            /**
+             * Format: double
+             * @description Accumulated imported energy. It recovers what was used while nothing was sent.
+             */
+            total_wh: number;
+            /** Format: double */
+            voltage?: number | null;
+        };
         /** @enum {string} */
         Range: "24h" | "1w" | "1m" | "3m" | "6m" | "1y";
         Reading: {
@@ -1256,6 +1368,10 @@ export interface components {
             total_wh: number;
             /** Format: double */
             voltage: number | null;
+        };
+        ReadingBatch: {
+            /** @description Up to 200, in any order. */
+            readings: components["schemas"]["Pushed"][];
         };
         /** @description Last 24 hours of the main meters. */
         Readings: {
@@ -1298,6 +1414,15 @@ export interface components {
             name: string;
             receives_prices: boolean;
             receives_spending: boolean;
+        };
+        SeenDevice: {
+            /** Format: int32 */
+            channel: number;
+            device_id: string;
+            /** Format: double */
+            power_w: number;
+            /** Format: date-time */
+            taken_at: string;
         };
         Settings: {
             /** Format: double */
@@ -1490,10 +1615,13 @@ export type EnergyPrices = components['schemas']['EnergyPrices'];
 export type EnergyView = components['schemas']['EnergyView'];
 export type Error = components['schemas']['Error'];
 export type FoundShelly = components['schemas']['FoundShelly'];
+export type Gateway = components['schemas']['Gateway'];
+export type GatewayNew = components['schemas']['GatewayNew'];
 export type Heat = components['schemas']['Heat'];
 export type Hits = components['schemas']['Hits'];
 export type HourTotal = components['schemas']['HourTotal'];
 export type Identified = components['schemas']['Identified'];
+export type Ingested = components['schemas']['Ingested'];
 export type Invitation = components['schemas']['Invitation'];
 export type Label = components['schemas']['Label'];
 export type LineKind = components['schemas']['LineKind'];
@@ -1504,6 +1632,7 @@ export type MeterAccess = components['schemas']['MeterAccess'];
 export type MeterNew = components['schemas']['MeterNew'];
 export type MeterSettings = components['schemas']['MeterSettings'];
 export type NewChannel = components['schemas']['NewChannel'];
+export type NewGateway = components['schemas']['NewGateway'];
 export type NewRecipient = components['schemas']['NewRecipient'];
 export type NewTariff = components['schemas']['NewTariff'];
 export type NewTerms = components['schemas']['NewTerms'];
@@ -1517,12 +1646,15 @@ export type PriceDay = components['schemas']['PriceDay'];
 export type PriceHistory = components['schemas']['PriceHistory'];
 export type PriceView = components['schemas']['PriceView'];
 export type Prices = components['schemas']['Prices'];
+export type Pushed = components['schemas']['Pushed'];
 export type Range = components['schemas']['Range'];
 export type Reading = components['schemas']['Reading'];
+export type ReadingBatch = components['schemas']['ReadingBatch'];
 export type Readings = components['schemas']['Readings'];
 export type Recipient = components['schemas']['Recipient'];
 export type RecipientKind = components['schemas']['RecipientKind'];
 export type RecipientPreferences = components['schemas']['RecipientPreferences'];
+export type SeenDevice = components['schemas']['SeenDevice'];
 export type Settings = components['schemas']['Settings'];
 export type Shelly = components['schemas']['Shelly'];
 export type ShellyTariff = components['schemas']['ShellyTariff'];
@@ -3059,6 +3191,266 @@ export interface operations {
             };
             /** @description Unauthorized */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    list_gateways: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Gateway"][];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    create_gateway: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GatewayNew"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NewGateway"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Payload Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unsupported Media Type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    revoke_gateway: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Gateway */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    ingest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReadingBatch"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Ingested"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Payload Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unsupported Media Type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
