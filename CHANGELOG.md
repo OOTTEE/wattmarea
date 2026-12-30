@@ -4,6 +4,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [se
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-30
+
 ### Added
 
 - A first-generation Shelly, such as the Shelly EM, can be read on the home network, without the Shelly cloud. With `LOCAL_NETWORK` set and registration closed, Ajustes finds the devices, and a meter that is already added can change without losing its history.
@@ -84,7 +86,8 @@ First numbered version. It gathers everything before it.
 - Simulated PVPC bill and full cost.
 - Appliance assistant, in testing.
 
-[Unreleased]: https://github.com/OOTTEE/wattmarea/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/OOTTEE/wattmarea/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/OOTTEE/wattmarea/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/OOTTEE/wattmarea/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/OOTTEE/wattmarea/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/OOTTEE/wattmarea/compare/v0.3.0...v0.4.0
