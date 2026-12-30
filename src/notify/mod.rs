@@ -127,6 +127,7 @@ pub async fn deliver_due(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<usi
     .bind(now)
     .fetch_all(db)
     .await?;
+    let mut sent = 0;
     for d in &mut due {
         add_leave_link(s, &d.kind, d.channel_id, &mut d.message);
         let result = match s.notifiers.get(&d.kind) {
@@ -134,10 +135,13 @@ pub async fn deliver_due(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<usi
             None => Err(anyhow::anyhow!("canal {} no configurado", d.kind)),
         };
         let (status, error) = match result {
-            Ok(()) => ("sent", None),
+            Ok(()) => {
+                sent += 1;
+                ("sent", None)
+            }
             Err(e) => {
                 tracing::warn!(
-                    kind = d.kind,
+                    source = d.kind,
                     attempt = d.attempts,
                     error = format!("{e:#}"),
                     "aviso no enviado"
@@ -154,6 +158,15 @@ pub async fn deliver_due(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<usi
         .bind(error)
         .execute(db)
         .await?;
+    }
+    if !due.is_empty() {
+        let (waiting, attempts): (i64, Option<i32>) = sqlx::query_as(
+            "SELECT count(*), max(attempts) FROM notification_outbox WHERE status = 'pending'",
+        )
+        .fetch_one(db)
+        .await?;
+        let attempts = attempts.unwrap_or(0);
+        tracing::info!(sent, not_sent = due.len() - sent, waiting, attempts, "notices delivered");
     }
     Ok(due.len())
 }

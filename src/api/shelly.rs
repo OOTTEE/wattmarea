@@ -20,7 +20,6 @@ use crate::{
     meters::{APPLIANCES, Reading, same_device},
     schema::Appliance,
     shelly::{
-        MAX_DEVICES,
         local::{FoundShelly, LocalNetwork, parse_login},
         parse_auth_key, parse_server, parse_tariff_url,
         sources::{CLOUD, LOCAL},
@@ -446,8 +445,13 @@ pub async fn add_meter(
     if active.iter().any(|(id, channel)| *channel == r.channel && same_device(id, &a.device)) {
         return Err(AppError::bad("Ese canal ya está añadido."));
     }
-    if active.len() >= MAX_DEVICES {
-        return Err(AppError::bad(format!("Hay un máximo de {MAX_DEVICES} medidores.")));
+    let max: i16 =
+        sqlx::query_scalar("SELECT p.max_meters FROM plans p JOIN users u ON u.plan = p.id WHERE u.id = $1")
+            .bind(user.id)
+            .fetch_one(&mut *tx)
+            .await?;
+    if active.len() >= max as usize {
+        return Err(AppError::bad(format!("El máximo de medidores de tu cuenta es {max}.")));
     }
     let source = save_source(&s, &mut tx, user.id, &a).await?;
     let id: Uuid = sqlx::query_scalar(

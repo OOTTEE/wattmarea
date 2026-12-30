@@ -70,12 +70,13 @@ Don't run two servers with the same configuration: they clash on Telegram and on
 | `src/account.rs`, `meters.rs` | The account with its zone and taxes; what a meter reads, whichever source it comes from |
 | `src/api/` | HTTP routes in `mod.rs`; one file per area. `openapi.rs` generates `docs/openapi.json` from them |
 | `src/jobs/` | Periodic jobs, in the groups a server's role chooses: `ingestor` (prices, readings, sending to Shelly, cleanup), `nilm` (assistant) and `notify` (notices and bot). `mod.rs` has the roles and the lock that lets one server run each group |
+| `src/ratelimit.rs` | Attempt limits, behind an interface; in memory for now |
 | `src/schema.rs` | Fixed lists of texts the API describes, such as the appliances |
 | `src/prices/` | Zones, day bounds, `PriceProvider` and PVPC |
 | `src/bill/` | Simulated bill; regulated prices are in the `regulated_prices` table |
 | `src/tariff/` | What each account pays: PVPC, fixed price or periods. The price of an hour comes from `hour_price`, in the database |
 | `src/sources/` | `EnergySource`, the interface of whatever the meters are read from, and the list of kinds the jobs use. `push.rs` sorts what a gateway sends to `POST /api/ingest` |
-| `src/shelly/` | Shelly cloud client; `sources.rs` offers it as a source of readings; `local.rs` reads on the home network, only inside `LOCAL_NETWORK`. Each meter's origin and its key are in the `sources` table; `shelly_accounts` is only for sending the price |
+| `src/shelly/` | Shelly cloud client; `sources.rs` offers it as a source of readings; `local.rs` reads on the home network, only inside `LOCAL_NETWORK`; `turns.rs` spaces the requests. Each meter's origin and its key are in the `sources` table; `shelly_accounts` is only for sending the price |
 | `src/energy/`, `usage/`, `standby/` | Usage and cost, when each appliance is used, standby power |
 | `src/assistant/` | `detect` finds uses, `classify` names them, `known` allocates them, `fridge` estimates the fridge, `estimates` gives the usage of each one; `run` coordinates the passes |
 | `src/notify/`, `src/bot.rs` | Messages, PNG chart, email and Telegram; bot commands |

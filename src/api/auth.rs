@@ -90,8 +90,10 @@ fn too_many() -> AppError {
     AppError::User(StatusCode::TOO_MANY_REQUESTS, "Demasiados intentos. Espera un poco.".into())
 }
 
-fn limit_mail(s: &AppState, ip: &str, email: &str) -> AppResult<()> {
-    if s.limiter.hit(format!("mail-ip:{ip}"), 20, HOUR) && s.limiter.hit(format!("mail:{email}"), 4, HOUR) {
+async fn limit_mail(s: &AppState, ip: &str, email: &str) -> AppResult<()> {
+    if s.limiter.hit(&format!("mail-ip:{ip}"), 20, HOUR).await
+        && s.limiter.hit(&format!("mail:{email}"), 4, HOUR).await
+    {
         Ok(())
     } else {
         Err(too_many())
@@ -160,7 +162,7 @@ pub async fn register(
     }
     let email = clean_email(&c.email)?;
     check_password(&c.password)?;
-    limit_mail(&s, &ip, &email)?;
+    limit_mail(&s, &ip, &email).await?;
     let hash = crypto::hash_password(c.password).await?;
     if exists(&s, &email).await? {
         let url = s.config.public_url.to_string();
@@ -261,7 +263,7 @@ pub async fn login(
     }
     let window = Duration::from_secs(900);
     let key = format!("login:{ip}:{email}");
-    if !s.limiter.hit(format!("login-ip:{ip}"), 50, window) || !s.limiter.hit(key.clone(), 6, window) {
+    if !s.limiter.hit(&format!("login-ip:{ip}"), 50, window).await || !s.limiter.hit(&key, 6, window).await {
         return Err(too_many());
     }
     let row: Option<(Uuid, String)> = sqlx::query_as("SELECT id, password_hash FROM users WHERE email = $1")
@@ -273,7 +275,7 @@ pub async fn login(
     let Some(id) = id.filter(|_| ok) else {
         return Err(AppError::bad("Mail o contraseña incorrectos."));
     };
-    s.limiter.clear(&key);
+    s.limiter.clear(&key).await;
     let (token, hash) = crypto::new_token();
     sqlx::query("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ($1, $2, $3)")
         .bind(hash)
@@ -321,7 +323,7 @@ pub async fn forgot(
     Json(r): Json<EmailOnly>,
 ) -> AppResult<StatusCode> {
     let email = clean_email(&r.email)?;
-    limit_mail(&s, &ip, &email)?;
+    limit_mail(&s, &ip, &email).await?;
     if exists(&s, &email).await? {
         let token = store_token(&s, "reset", &email, None, TimeDelta::hours(1)).await?;
         let url = link(&s, "restablecer", &token);
