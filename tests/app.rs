@@ -42,6 +42,7 @@ fn state(db: PgPool, shelly: Option<&str>, telegram: Option<&str>) -> AppState {
 
 fn config(shelly: Option<&str>, telegram: Option<&str>) -> Config {
     Config {
+        role: jobs::Role::All,
         database_url: String::new(),
         bind: "127.0.0.1:0".parse().unwrap(),
         public_url: "https://luz.example".parse().unwrap(),
@@ -3247,4 +3248,82 @@ async fn fridge_is_estimated_from_its_night_rhythm(db: PgPool) {
     assert_eq!(nights().await.len(), 2);
     assert_eq!(call(&app, Method::DELETE, "/api/assistant", &cookie, Value::Null).await.status, 204);
     assert!(nights().await.is_empty());
+}
+
+/// Waits for a condition that depends on the servers' jobs.
+async fn eventually(what: &str, mut ok: impl AsyncFnMut() -> bool) {
+    for _ in 0..200 {
+        if ok().await {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("it didn't happen: {what}");
+}
+
+/// Connections that hold a lock, by group of jobs.
+async fn job_locks(db: &PgPool) -> Vec<(i32, i32)> {
+    sqlx::query_as(
+        "SELECT objid::int, pid FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 2 AND granted
+           AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) ORDER BY 1",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap()
+}
+
+/// Each server has its own simulated Telegram: whoever asks it for messages is running the notices.
+#[sqlx::test]
+async fn one_server_runs_each_group_of_jobs(db: PgPool) {
+    let server = async |role: &str| {
+        let tg = MockServer::start().await;
+        Mock::given(path("/botTOKEN/getUpdates"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"ok": true, "result": []}))
+                    .set_delay(std::time::Duration::from_millis(100)),
+            )
+            .mount(&tg)
+            .await;
+        let mut config = config(None, Some(&tg.uri()));
+        config.role = role.parse().unwrap();
+        (AppState::new(db.clone(), config).unwrap(), tg)
+    };
+    let asked = async |tg: &MockServer| tg.received_requests().await.unwrap().len();
+    let (a, tg_a) = server("notify").await;
+    let (b, tg_b) = server("notify").await;
+
+    let jobs_a = jobs::spawn_all(&a);
+    eventually("the first server runs the jobs", async || asked(&tg_a).await > 1).await;
+    let mut jobs_b = jobs::spawn_all(&b);
+    // Another group has its own lock, and the web server needs none.
+    let (c, _tg_c) = server("nilm").await;
+    let mut jobs_c = jobs::spawn_all(&c);
+    let (web, _tg_web) = server("api").await;
+    assert!(jobs::spawn_all(&web).is_empty());
+    eventually("both groups are running", async || job_locks(&db).await.len() == 2).await;
+    // More than a check, so that the second server has tried.
+    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+    assert_eq!(asked(&tg_b).await, 0);
+
+    // The first server loses the connection that holds its lock: the second takes over and it stops.
+    let notify = job_locks(&db).await.into_iter().find(|(group, _)| *group == 3).unwrap();
+    sqlx::query("SELECT pg_terminate_backend($1)").bind(notify.1).execute(&db).await.unwrap();
+    eventually("the second server takes over", async || asked(&tg_b).await > 1).await;
+    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+    let before = asked(&tg_a).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    assert_eq!(asked(&tg_a).await, before);
+
+    // The second server closes: the first is still waiting and comes back.
+    jobs_b.shutdown().await;
+    let before_b = asked(&tg_b).await;
+    eventually("the first server comes back", async || asked(&tg_a).await > before).await;
+    assert_eq!(asked(&tg_b).await, before_b);
+
+    // The database can't be dropped while someone is connected.
+    let mut jobs_a = jobs_a;
+    jobs_a.shutdown().await;
+    jobs_c.shutdown().await;
+    eventually("the locks are free", async || job_locks(&db).await.is_empty()).await;
 }

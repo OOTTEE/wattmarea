@@ -7,6 +7,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [se
 ### Added
 
 - A first-generation Shelly, such as the Shelly EM, can be read on the home network, without the Shelly cloud. With `LOCAL_NETWORK` set and registration closed, Ajustes finds the devices, and a meter that is already added can change without losing its history.
+- Several servers can share a database. `ROLE` or `--role` chooses what each one does, and only one at a time runs each group of periodic jobs; if it stops, another takes over. A single server works as before, with nothing to set.
 
 ## [0.5.0] - 2026-12-29
 

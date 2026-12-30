@@ -1,9 +1,4 @@
-//! Periodic jobs. Each function does one pass and receives the time, so that it can be tested.
-
-use std::{
-    collections::{HashMap, hash_map::Entry},
-    time::Duration,
-};
+//! Prices, readings, sending the price to Shelly, closing days and cleanup.
 
 use chrono::{DateTime, Days, DurationRound, NaiveDate, NaiveTime, TimeDelta, Utc};
 use chrono_tz::Tz;
@@ -11,80 +6,29 @@ use rust_decimal::Decimal;
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
+use super::every;
 use crate::{
-    AppState,
-    account::User,
-    assistant, bot, energy,
+    AppState, energy,
     meters::Reading,
-    notify::{self, messages},
-    prices::{ZONES, day_bounds, final_kwh, tax_factor},
+    prices::{ZONES, final_kwh, tax_factor},
     shelly,
     sources::{self, Access, MeterSource},
-    standby, tariff,
 };
 
 /// Sources read at the same time.
 const PARALLEL_SOURCES: usize = 10;
-const SUMMARY_TIME: NaiveTime = NaiveTime::from_hms_opt(8, 0, 0).unwrap();
-const SUMMARY_DEADLINE: NaiveTime = NaiveTime::from_hms_opt(12, 0, 0).unwrap();
 /// Retry of a failed push. The minimum Shelly accepts is one minute.
 const TARIFF_RETRY: TimeDelta = TimeDelta::minutes(5);
 /// Minimum gap between pushes, with some margin over the minute.
 const TARIFF_MIN_GAP: TimeDelta = TimeDelta::seconds(65);
 
-fn every<F, Fut>(name: &'static str, secs: u64, state: AppState, job: F)
-where
-    F: Fn(AppState) -> Fut + Send + 'static,
-    Fut: Future<Output = anyhow::Result<()>> + Send,
-{
-    tokio::spawn(async move {
-        let mut tick = tokio::time::interval(Duration::from_secs(secs));
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
-            tick.tick().await;
-            if let Err(e) = job(state.clone()).await {
-                tracing::error!(job = name, error = format!("{e:#}"), "job failed");
-            }
-        }
-    });
-}
-
-pub fn spawn_all(state: &AppState) {
-    every("precios", 600, state.clone(), |s| async move { refresh_prices(&s, Utc::now()).await });
-    every("avisos", 60, state.clone(), |s| async move { enqueue_daily(&s, Utc::now()).await });
-    every("resumen", 60, state.clone(), |s| async move { enqueue_summaries(&s, Utc::now()).await });
-    every("fantasma", 3600, state.clone(), |s| async move { enqueue_standby(&s, Utc::now()).await });
-    every(
-        "envios",
-        10,
-        state.clone(),
-        |s| async move { notify::deliver_due(&s, Utc::now()).await.map(drop) },
-    );
-    every("tarifa", 10, state.clone(), |s| async move { push_tariffs(&s, Utc::now()).await });
-    every("consumo", 300, state.clone(), |s| async move { poll_meters(&s).await });
-    every("lectura rápida", 10, state.clone(), |s| async move { poll_fine(&s, Utc::now()).await });
-    every("aparatos", 300, state.clone(), |s| async move { assistant::detect(&s, Utc::now()).await });
-    every("nevera", 1800, state.clone(), |s| async move { assistant::estimate_fridge(&s, Utc::now()).await });
-    every("preguntas", 300, state.clone(), |s| async move { assistant::ask(&s, Utc::now()).await });
-    every("cierre", 600, state.clone(), |s| async move { close_days(&s, Utc::now()).await });
-    every("limpieza", 3600, state.clone(), |s| async move { cleanup(&s).await });
-
-    if state.notifiers.telegram.is_some() {
-        let s = state.clone();
-        tokio::spawn(async move {
-            let tg = s.notifiers.telegram.as_ref().expect("checked above");
-            if let Err(e) = tg.set_commands(bot::COMMANDS).await {
-                tracing::warn!(error = format!("{e:#}"), "could not publish the bot menu");
-            }
-            let mut offset = 0;
-            loop {
-                if let Err(e) = bot::poll(&s, &mut offset).await {
-                    tracing::warn!(error = format!("{e:#}"), "Telegram is not responding");
-                    tokio::time::sleep(Duration::from_secs(15)).await;
-                }
-            }
-        });
-    }
+pub(super) fn start(s: &AppState, jobs: &mut JoinSet<()>) {
+    every(jobs, "precios", 600, s, |s| async move { refresh_prices(&s, Utc::now()).await });
+    every(jobs, "tarifa", 10, s, |s| async move { push_tariffs(&s, Utc::now()).await });
+    every(jobs, "consumo", 300, s, |s| async move { poll_meters(&s).await });
+    every(jobs, "lectura rápida", 10, s, |s| async move { poll_fine(&s, Utc::now()).await });
+    every(jobs, "cierre", 600, s, |s| async move { close_days(&s, Utc::now()).await });
+    every(jobs, "limpieza", 3600, s, |s| async move { cleanup(&s).await });
 }
 
 /// Tomorrow's prices are published around 20:15, Madrid time.
@@ -114,126 +58,6 @@ pub async fn refresh_prices(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<
     .await?;
     for date in missing {
         s.prices.ensure_day(date).await?;
-    }
-    Ok(())
-}
-
-/// An account with the channels still waiting for tomorrow's prices.
-#[derive(sqlx::FromRow)]
-struct PriceAccount {
-    #[sqlx(flatten)]
-    user: User,
-    channels: Vec<Uuid>,
-}
-
-/// Tomorrow's prices, to whoever has them turned on, if some hours are cheaper than others.
-pub async fn enqueue_daily(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
-    for zone in ZONES {
-        let date = zone.today(now) + Days::new(1);
-        if !s.prices.is_complete(zone, date).await? {
-            continue;
-        }
-        let accounts: Vec<PriceAccount> = sqlx::query_as(
-            "SELECT u.id, u.email, u.zone, u.electricity_tax_pct, u.vat_pct, array_agg(c.id) AS channels
-             FROM notification_channels c JOIN users u ON u.id = c.user_id
-             WHERE c.verified_at IS NOT NULL AND c.receives_prices AND u.zone = $1 AND NOT EXISTS (
-                 SELECT 1 FROM notification_outbox o
-                 WHERE o.channel_id = c.id AND o.kind = 'daily' AND o.ref_date = $2)
-             GROUP BY u.id",
-        )
-        .bind(zone.id)
-        .bind(date)
-        .fetch_all(&s.db)
-        .await?;
-        let (from, to) = day_bounds(date, zone.tz);
-        // Same prices and taxes, same message: the chart is drawn only once.
-        let mut ready: HashMap<(Decimal, Vec<Decimal>), notify::Message> = HashMap::new();
-        for a in accounts {
-            let prices = tariff::day(&s.db, &s.prices, &a.user, date, now).await?;
-            let covered: i64 = prices.iter().map(|p| p.duration_secs as i64).sum();
-            // With the same price all day there is nothing to tell. An incomplete day waits.
-            if covered != (to - from).num_seconds() || tariff::is_flat(&prices) {
-                continue;
-            }
-            let factor = a.user.factor();
-            let msg = match ready.entry((factor, prices.iter().map(|p| p.price_mwh).collect())) {
-                Entry::Occupied(e) => e.into_mut(),
-                Entry::Vacant(e) => e.insert(messages::day_prices(zone, date, &prices, factor).await),
-            };
-            for channel in a.channels {
-                notify::enqueue(&s.db, channel, "daily", date, msg).await?;
-            }
-        }
-    }
-    Ok(())
-}
-
-/// From 8:00, yesterday's spending to whoever has it turned on.
-pub async fn enqueue_summaries(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
-    for zone in ZONES {
-        let time = now.with_timezone(&zone.tz).time();
-        if time < SUMMARY_TIME {
-            continue;
-        }
-        let today = zone.today(now);
-        let yesterday = today - Days::new(1);
-        // If yesterday's prices are missing, wait for them, but not past midday.
-        if time < SUMMARY_DEADLINE && !s.prices.is_complete(zone, yesterday).await? {
-            continue;
-        }
-        let (from, to) = day_bounds(yesterday, zone.tz);
-        // Without a reading from today, yesterday's usage may be incomplete.
-        let channels: Vec<(Uuid, Uuid)> = sqlx::query_as(
-            "SELECT c.id, u.id FROM notification_channels c JOIN users u ON u.id = c.user_id
-             WHERE c.verified_at IS NOT NULL AND c.receives_spending AND u.zone = $1
-               AND EXISTS (SELECT 1 FROM devices d JOIN energy_samples e ON e.device_id = d.id
-                           WHERE d.user_id = u.id AND d.role = 'main' AND d.retired_at IS NULL
-                             AND e.taken_at >= $3)
-               AND NOT EXISTS (SELECT 1 FROM notification_outbox o
-                   WHERE o.channel_id = c.id AND o.kind = 'summary' AND o.ref_date = $2)",
-        )
-        .bind(zone.id)
-        .bind(today)
-        .bind(to)
-        .fetch_all(&s.db)
-        .await?;
-        for (channel, user) in channels {
-            let hours = energy::hours(&s.db, user, from, to).await?;
-            if let Some(msg) = messages::summary(zone, yesterday, &hours) {
-                notify::enqueue(&s.db, channel, "summary", today, &msg).await?;
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Warns whoever receives the spending if standby power rises. Once every 14 days at most.
-pub async fn enqueue_standby(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
-    for zone in ZONES {
-        if now.with_timezone(&zone.tz).time() < SUMMARY_TIME {
-            continue;
-        }
-        let today = zone.today(now);
-        let accounts: Vec<(Uuid, Vec<Uuid>)> = sqlx::query_as(
-            "SELECT u.id, array_agg(c.id) FROM notification_channels c JOIN users u ON u.id = c.user_id
-             WHERE c.verified_at IS NOT NULL AND c.receives_spending AND u.zone = $1
-               AND EXISTS (SELECT 1 FROM devices d
-                           WHERE d.user_id = u.id AND d.role = 'main' AND d.retired_at IS NULL)
-               AND NOT EXISTS (SELECT 1 FROM notification_outbox o
-                   WHERE o.channel_id = c.id AND o.kind = 'standby' AND o.ref_date > $2 - 14)
-             GROUP BY u.id",
-        )
-        .bind(zone.id)
-        .bind(today)
-        .fetch_all(&s.db)
-        .await?;
-        for (user, channels) in accounts {
-            let Some(rise) = standby::of(&s.db, user, zone, now).await?.rise else { continue };
-            let msg = messages::standby_rise(&rise);
-            for channel in channels {
-                notify::enqueue(&s.db, channel, "standby", today, &msg).await?;
-            }
-        }
     }
     Ok(())
 }
