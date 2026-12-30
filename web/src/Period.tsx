@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { EnergyView, PriceView } from "./api";
 import { Tabs } from "./ui";
+import { LOCALE, t } from "./i18n";
 
 /** Adds periods to a YYYY-MM-DD date. For month and year it returns the 1st. */
 export function shift(date: string, view: EnergyView | PriceView, n: number) {
@@ -22,7 +23,7 @@ export const monday = (date: string) => shift(date, "day", -((new Date(`${date}T
 export function title(date: string, view: EnergyView | PriceView) {
   if (view === "week") {
     const from = monday(date);
-    return new Intl.DateTimeFormat("es-ES", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }).formatRange(
+    return new Intl.DateTimeFormat(LOCALE, { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }).formatRange(
       new Date(`${from}T12:00:00Z`),
       new Date(`${shift(from, "day", 6)}T12:00:00Z`),
     );
@@ -32,7 +33,7 @@ export function title(date: string, view: EnergyView | PriceView) {
     month: { month: "long", year: "numeric" },
     year: { year: "numeric" },
   };
-  return new Date(`${date}T12:00:00Z`).toLocaleDateString("es-ES", { ...options[view], timeZone: "UTC" });
+  return new Date(`${date}T12:00:00Z`).toLocaleDateString(LOCALE, { ...options[view], timeZone: "UTC" });
 }
 
 /** Chosen period. Without a date it is the current one, which the server decides in the account's zone. */
@@ -54,19 +55,19 @@ export function PeriodHeader(props: { period: ReturnType<typeof usePeriod>; toda
   return (
     <div className="head">
       <Tabs
-        label="Periodo"
+        label={t("Periodo")}
         value={view}
         onChange={setView}
         options={[
-          ["day", "Día"],
-          ["month", "Mes"],
-          ["year", "Año"],
+          ["day", t("Día")],
+          ["month", t("Mes")],
+          ["year", t("Año")],
         ]}
       />
       <div className="pager">
         <button
           className="quiet"
-          aria-label="Periodo anterior"
+          aria-label={t("Periodo anterior")}
           disabled={!first || period(now, view) <= period(first, view)}
           onClick={() => go(-1)}
         >
@@ -75,7 +76,7 @@ export function PeriodHeader(props: { period: ReturnType<typeof usePeriod>; toda
         <strong aria-live="polite">{title(now, view)}</strong>
         <button
           className="quiet"
-          aria-label="Periodo siguiente"
+          aria-label={t("Periodo siguiente")}
           disabled={period(now, view) >= period(today, view)}
           onClick={() => go(1)}
         >

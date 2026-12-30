@@ -43,6 +43,16 @@ npm --prefix web/openapi run generate
 
 `web/openapi` only has the generator, which still needs TypeScript 5; the web app uses a later one. The integration tests compare every response with the description.
 
+## Languages
+
+Texts are written in Spanish where they are used, and that text is the key of its translation:
+
+- **Web app:** `t("Faltan {0} días", n)`. The English is in `web/src/en.ts`; without it, the web app doesn't compile. Use whole sentences: the order of the words changes between languages.
+- **API messages:** the code writes them in Spanish and `src/lang.rs` translates them on the way out, following `Accept-Language`. A test fails if one is missing.
+- **Emails and Telegram:** only in Spanish for now.
+
+To add a language: another file like `en.ts` and its entry in `web/src/i18n.ts`, and another column in `src/lang.rs`.
+
 ## Propose a change
 
 Each change goes in its own branch and enters `main` through a pull request, merged with squash: one change, one commit. The template asks what was checked and whether the README or the Wiki need updating. Agents follow the steps in [AGENTS.md](../AGENTS.md#workflow-for-a-task).

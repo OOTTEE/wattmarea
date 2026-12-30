@@ -7,6 +7,7 @@ import { PeriodHeader, title, usePeriod } from "./Period";
 import { PowerChart } from "./PowerChart";
 import { Standby } from "./Standby";
 import { useLoad } from "./ui";
+import { t } from "./i18n";
 
 const MINUTE = 60_000;
 
@@ -15,9 +16,12 @@ export const amounts = (taxes: boolean, full = false) => {
   const net = (t: Total) => (taxes ? t.cost : t.cost_base) + (full ? t.fixed : 0);
   return {
     net,
-    taxes: (t: Total) => `${taxes ? "Incluye" : "Más"} ${fmt.eur(t.cost - t.cost_base)} de impuestos`,
-    detail: (t: Total) =>
-      `${t.kwh_without_price > 0 ? "sin precio" : fmt.eur(net(t))}${t.estimated ? " (estimado)" : ""}`,
+    taxes: ({ cost, cost_base }: Total) => {
+      const amount = fmt.eur(cost - cost_base);
+      return taxes ? t("Incluye {0} de impuestos", amount) : t("Más {0} de impuestos", amount);
+    },
+    detail: (total: Total) =>
+      `${total.kwh_without_price > 0 ? t("sin precio") : fmt.eur(net(total))}${total.estimated ? t(" (estimado)") : ""}`,
   };
 };
 
@@ -31,10 +35,10 @@ export function MeterWarnings() {
     <>
       {mains.length === 0 && (
         <p className="muted small">
-          No hay ningún medidor que sume al total de la casa. <a href="#/ajustes">Revisar los medidores</a>
+          {t("No hay ningún medidor que sume al total de la casa.")}{" "}<a href="#/ajustes">{t("Revisar los medidores")}</a>
         </p>
       )}
-      {failed && <p className="note bad">⚠ Última lectura fallida: {failed.last_poll_error}</p>}
+      {failed && <p className="note bad">⚠ {t("Última lectura fallida: {0}", failed.last_poll_error)}</p>}
     </>
   );
 }
@@ -46,7 +50,7 @@ export function Consumption() {
   return (
     <>
       <div className="head">
-        <h2>Consumo</h2>
+        <h2>{t("Consumo")}</h2>
         {select}
       </div>
       <MeterWarnings />
@@ -61,7 +65,7 @@ function HistoryPanel({ taxes, full, period }: { taxes: boolean; full: boolean; 
   const { data, error } = useLoad<EnergyHistory>(`/energy/history?${period.query}`, MINUTE);
   // When the view or date changes, the previous data stays on screen for a moment.
   const kind = data && ("hours" in data ? "day" : "days" in data ? "month" : "year");
-  if (!data || !kind) return <section className="panel">{error ?? "Cargando histórico…"}</section>;
+  if (!data || !kind) return <section className="panel">{error ?? t("Cargando histórico…")}</section>;
 
   const show = amounts(taxes, full);
   const bar = (key: string, label: string, t: Total): Bar => ({ key, label, value: t.kwh, extra: show.detail(t) });
@@ -70,7 +74,7 @@ function HistoryPanel({ taxes, full, period }: { taxes: boolean; full: boolean; 
     const seen = new Set<string>();
     bars = data.hours.map((h) => {
       const label = fmt.hour(h.at, data.timezone);
-      const key = seen.has(label) ? `${label} (repetida)` : label;
+      const key = seen.has(label) ? t("{0} (repetida)", label) : label;
       seen.add(label);
       return bar(key, label.slice(0, 2), h.total);
     });
@@ -79,7 +83,7 @@ function HistoryPanel({ taxes, full, period }: { taxes: boolean; full: boolean; 
   } else {
     bars = data.months.map((m) => bar(title(m.date, "month"), title(m.date, "month").slice(0, 3), m.total));
   }
-  const unit = { day: "horas", month: "días", year: "meses" }[kind];
+  const unit = { day: t("por horas"), month: t("por días"), year: t("por meses") }[kind];
 
   return (
     <section className="panel">
@@ -94,39 +98,37 @@ function HistoryPanel({ taxes, full, period }: { taxes: boolean; full: boolean; 
             <p className="muted small">
               {!full ? (
                 <>
-                  {show.taxes(data.total)}. Es la energía con sus peajes y cargos, sin potencia contratada, bono social ni
-                  contador.
+                  {t("{0}. Es la energía con sus peajes y cargos, sin potencia contratada, bono social ni contador.", show.taxes(data.total))}
                 </>
               ) : data.total.fixed > 0 ? (
                 <>
-                  Con impuestos y parte fija: potencia, bono social y contador, que se pagan cada día aunque no gastes. No
-                  se reparte por horas ni aparatos. <a href="#/factura">Ver la factura</a>
+                  {t("Con impuestos y parte fija: potencia, bono social y contador, que se pagan cada día aunque no gastes. No se reparte por horas ni aparatos.")}{" "}<a href="#/factura">{t("Ver la factura")}</a>
                 </>
               ) : (
                 <>
-                  Para sumar la parte fija faltan los datos de tu contrato. <a href="#/factura">Ponerlos en Factura</a>
+                  {t("Para sumar la parte fija faltan los datos de tu contrato.")}{" "}<a href="#/factura">{t("Ponerlos en Factura")}</a>
                 </>
               )}
             </p>
           </div>
           {full && data.total.fixed > 0 && <FixedSplit energy={data.total.cost} fixed={data.total.fixed} />}
           <BarChart
-            title={`Consumo por ${unit} (kWh)`}
+            title={t("Consumo {0} (kWh)", unit)}
             caption
             bars={bars}
             format={fmt.kwh}
             unit="kWh"
-            extraName="Coste"
+            extraName={t("Coste")}
           />
           {data.total.kwh_without_price > 0 && (
-            <p className="muted small">Faltan precios para {fmt.kwh(data.total.kwh_without_price)} kWh.</p>
+            <p className="muted small">{t("Faltan precios para {0} kWh.", fmt.kwh(data.total.kwh_without_price))}</p>
           )}
         </>
       ) : (
         <p className="empty-state">
           {"samples" in data && data.samples.length > 0
-            ? "El primer consumo aparece tras dos lecturas, en unos 5 o 10 minutos."
-            : "No hay consumo guardado en este periodo."}
+            ? t("El primer consumo aparece tras dos lecturas, en unos 5 o 10 minutos.")
+            : t("No hay consumo guardado en este periodo.")}
         </p>
       )}
       {"samples" in data && data.samples.length > 0 && (

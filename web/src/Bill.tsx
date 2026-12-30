@@ -3,38 +3,39 @@ import { type BillLine, type BillPage, type BillTotals, api, fmt } from "./api";
 import { Compare } from "./Compare";
 import { shift } from "./Period";
 import { Field, Form, Note, Tabs, useAction, useLoad } from "./ui";
+import { LOCALE, t } from "./i18n";
 
 type Names = Partial<Record<BillLine["kind"], string>>;
 
 const MINUTE = 60_000;
-const number = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 6 });
-const pct = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 8 });
+const number = new Intl.NumberFormat(LOCALE, { maximumFractionDigits: 6 });
+const pct = new Intl.NumberFormat(LOCALE, { maximumFractionDigits: 8 });
 const plural = (n: number, one: string, many: string) => `${number.format(n)} ${n === 1 ? one : many}`;
 export const long = (date: string) =>
-  new Date(`${date}T12:00:00Z`).toLocaleDateString("es-ES", {
+  new Date(`${date}T12:00:00Z`).toLocaleDateString(LOCALE, {
     day: "numeric",
     month: "long",
     year: "numeric",
     timeZone: "UTC",
   });
 
-const POWER: Names = { peak: "Punta", valley: "Valle", margin: "Margen de comercialización" };
+const POWER: Names = { peak: t("Punta"), valley: t("Valle"), margin: t("Margen de comercialización") };
 const ENERGY: Names = {
-  peak: "Peajes y cargos, punta",
-  flat: "Peajes y cargos, llano",
-  valley: "Peajes y cargos, valle",
-  market: "Coste de la energía",
-  fixed: "Energía a precio fijo",
-  peak_price: "Energía en punta",
-  flat_price: "Energía en llano",
-  valley_price: "Energía en valle",
+  peak: t("Peajes y cargos, punta"),
+  flat: t("Peajes y cargos, llano"),
+  valley: t("Peajes y cargos, valle"),
+  market: t("Coste de la energía"),
+  fixed: t("Energía a precio fijo"),
+  peak_price: t("Energía en punta"),
+  flat_price: t("Energía en llano"),
+  valley_price: t("Energía en valle"),
 };
 
 export function Bill() {
   // Any day of the period. Without it, the current one.
   const [date, setDate] = useState<string>();
   const { data, error, reload } = useLoad<BillPage>(`/bill${date ? `?date=${date}` : ""}`, MINUTE);
-  if (!data) return <section className="panel">{error ?? "Calculando la factura…"}</section>;
+  if (!data) return <section className="panel">{error ?? t("Calculando la factura…")}</section>;
   return (
     <>
       {data.bill ? (
@@ -44,10 +45,9 @@ export function Bill() {
         </>
       ) : (
         <section className="panel">
-          <h2>Tu factura simulada</h2>
+          <h2>{t("Tu factura simulada")}</h2>
           <p>
-            Indica tu potencia contratada y verás cuánto llevas este mes y cuánto pagarás al cierre
-            {data.tariff === "pvpc" && ", con las mismas líneas que tu factura del PVPC"}.
+            {t("Indica tu potencia contratada y verás cuánto llevas este mes y cuánto pagarás al cierre{0}.", data.tariff === "pvpc" && t(", con las mismas líneas que tu factura del PVPC"))}
           </p>
         </section>
       )}
@@ -68,11 +68,11 @@ function Simulated(props: {
   const next = shift(bill.to, "day", 1);
   return (
     <section className="panel">
-      <h2>Tu factura simulada</h2>
+      <h2>{t("Tu factura simulada")}</h2>
       <div className="pager">
         <button
           className="quiet"
-          aria-label="Factura anterior"
+          aria-label={t("Factura anterior")}
           disabled={!data.first || bill.from <= data.first}
           onClick={() => go(shift(bill.from, "day", -1))}
         >
@@ -83,7 +83,7 @@ function Simulated(props: {
         </strong>
         <button
           className="quiet"
-          aria-label="Factura siguiente"
+          aria-label={t("Factura siguiente")}
           disabled={next > data.today}
           onClick={() => go(next)}
         >
@@ -93,20 +93,20 @@ function Simulated(props: {
       {props.error && <p className="note bad">⚠ {props.error}</p>}
       <dl className="facts bill-totals">
         <div>
-          <dt>{bill.closed ? "Total" : "Hasta hoy"}</dt>
+          <dt>{bill.closed ? t("Total") : t("Hasta hoy")}</dt>
           <dd>{fmt.eur(bill.now.total)}</dd>
           <dd className="muted">
-            {fmt.kwh(bill.now.kwh)} kWh en {plural(bill.now.days, "día", "días")}
+            {t("{0} kWh en {1}", fmt.kwh(bill.now.kwh), plural(bill.now.days, t("día"), t("días")))}
           </dd>
         </div>
         {!bill.closed && (
           <div>
-            <dt>Previsión al cierre</dt>
+            <dt>{t("Previsión al cierre")}</dt>
             <dd>{bill.forecast ? fmt.eur(bill.forecast.total) : "—"}</dd>
             <dd className="muted">
               {bill.forecast
-                ? `${fmt.kwh(bill.forecast.kwh)} kWh en ${plural(bill.forecast.days, "día", "días")}`
-                : "Hace falta un día de lecturas"}
+                ? t("{0} kWh en {1}", fmt.kwh(bill.forecast.kwh), plural(bill.forecast.days, t("día"), t("días")))
+                : t("Hace falta un día de lecturas")}
             </dd>
           </div>
         )}
@@ -114,19 +114,18 @@ function Simulated(props: {
       <Warnings data={data} bill={bill} />
       {bill.forecast && (
         <Tabs
-          label="Desglose"
+          label={t("Desglose")}
           value={which}
           onChange={setWhich}
           options={[
-            ["now", "Hasta hoy"],
-            ["forecast", "Previsión"],
+            ["now", t("Hasta hoy")],
+            ["forecast", t("Previsión")],
           ]}
         />
       )}
       <Breakdown b={shown} />
       <p className="muted small">
-        Es una simulación: tu contador y la pinza no miden exactamente igual. No incluye el descuento del bono social,
-        excedentes de placas ni otros servicios.
+        {t("Es una simulación: tu contador y la pinza no miden exactamente igual. No incluye el descuento del bono social, excedentes de placas ni otros servicios.")}
       </p>
     </section>
   );
@@ -134,34 +133,31 @@ function Simulated(props: {
 
 function Warnings({ data, bill }: { data: BillPage; bill: NonNullable<BillPage["bill"]> }) {
   const days = bill.missing_hours / 24;
-  const time = days >= 1 ? plural(Math.round(days), "día", "días") : plural(bill.missing_hours, "hora", "horas");
+  const time = days >= 1 ? plural(Math.round(days), t("día"), t("días")) : plural(bill.missing_hours, t("hora"), t("horas"));
   const { kwh_without_price: unpriced, kwh_without_toll: joined } = bill.now;
   return (
     <>
       {bill.missing_hours > 0 && (
         <p className="note">
-          ⚠ Sin lecturas durante {time}.{" "}
-          {bill.filled
-            ? `Se han estimado ${fmt.kwh(bill.now.estimated_kwh)} kWh con tu consumo medio.`
-            : "Ese consumo no está incluido."}
+          ⚠ {t("Sin lecturas durante {0}. {1}", time, bill.filled
+            ? t("Se han estimado {0} kWh con tu consumo medio.", fmt.kwh(bill.now.estimated_kwh))
+            : t("Ese consumo no está incluido."))}
         </p>
       )}
       {data.outdated && (
         <p className="note">
-          ⚠ Faltan los precios regulados de {bill.to.slice(0, 4)}: para sus días se usan los últimos conocidos. Cuando
-          los sepas, puedes ponerlos abajo.
+          ⚠ {t("Faltan los precios regulados de {0}: para sus días se usan los últimos conocidos. Cuando los sepas, puedes ponerlos abajo.", bill.to.slice(0, 4))}
         </p>
       )}
       {bill.now.guessed_power && (
         <p className="note">
-          ⚠ Falta el precio de la potencia de tu contrato: se usa el oficial. Ponlo abajo, en «Precios», con la fecha en que
-          empezó.
+          ⚠ {t("Falta el precio de la potencia de tu contrato: se usa el oficial. Ponlo abajo, en «Precios», con la fecha en que empezó.")}
         </p>
       )}
-      {unpriced > 0 && <p className="note">⚠ Faltan precios para {fmt.kwh(unpriced)} kWh: no están en el importe.</p>}
+      {unpriced > 0 && <p className="note">⚠ {t("Faltan precios para {0} kWh: no están en el importe.", fmt.kwh(unpriced))}</p>}
       {joined > 0 && (
         <p className="muted small">
-          De {fmt.kwh(joined)} kWh no se conocen los peajes por separado: van dentro del coste de la energía.
+          {t("De {0} kWh no se conocen los peajes por separado: van dentro del coste de la energía.", fmt.kwh(joined))}
         </p>
       )}
     </>
@@ -177,7 +173,7 @@ function Breakdown({ b }: { b: BillTotals }) {
           <small>
             {number.format(l.quantity)} {unit}
             {l.price !== null && ` × ${number.format(l.price)} ${each}`}
-            {l.days !== null && ` × ${plural(l.days, "día", "días")}`}
+            {l.days !== null && ` × ${plural(l.days, t("día"), t("días"))}`}
           </small>
         )}
       </td>
@@ -195,25 +191,25 @@ function Breakdown({ b }: { b: BillTotals }) {
   );
   return (
     <table className="bill">
-      <caption>Desglose</caption>
+      <caption>{t("Desglose")}</caption>
       <tbody>
-        {row("Potencia contratada (término fijo)", b.power)}
-        {b.power_lines.map(line(POWER, "kW", "€/kW y año"))}
-        {row("Energía consumida (término variable)", b.energy, `${fmt.kwh(b.kwh)} kWh`)}
+        {row(t("Potencia contratada (término fijo)"), b.power)}
+        {b.power_lines.map(line(POWER, "kW", t("€/kW y año")))}
+        {row(t("Energía consumida (término variable)"), b.energy, `${fmt.kwh(b.kwh)} kWh`)}
         {b.energy_lines.map(line(ENERGY, "kWh", "€/kWh"))}
-        {row("Financiación del bono social", b.social)}
-        {row("Excedentes de autoconsumo", b.surplus)}
+        {row(t("Financiación del bono social"), b.social)}
+        {row(t("Excedentes de autoconsumo"), b.surplus)}
         {row(
-          "Impuesto de electricidad",
+          t("Impuesto de electricidad"),
           b.electricity_tax.amount,
-          `${pct.format(b.electricity_tax.pct)} % de ${fmt.eur(b.electricity_tax.base)}`,
+          t("{0} % de {1}", pct.format(b.electricity_tax.pct), fmt.eur(b.electricity_tax.base)),
         )}
-        {row("Alquiler del contador", b.meter)}
-        {row("IVA, IGIC o IPSI", b.vat.amount, `${pct.format(b.vat.pct)} % de ${fmt.eur(b.vat.base)}`)}
+        {row(t("Alquiler del contador"), b.meter)}
+        {row(t("IVA, IGIC o IPSI"), b.vat.amount, t("{0} % de {1}", pct.format(b.vat.pct), fmt.eur(b.vat.base)))}
       </tbody>
       <tfoot>
         <tr>
-          <th scope="row">Total</th>
+          <th scope="row">{t("Total")}</th>
           <td>{fmt.eur(b.total)}</td>
         </tr>
       </tfoot>
@@ -222,11 +218,11 @@ function Breakdown({ b }: { b: BillTotals }) {
 }
 
 const PRICES = [
-  ["peak_kw_year", "Potencia punta (€/kW y año)"],
-  ["valley_kw_year", "Potencia valle (€/kW y año)"],
-  ["margin_kw_year", "Margen de comercialización (€/kW y año)"],
-  ["social_day", "Bono social (€/día)"],
-  ["meter_day", "Alquiler del contador (€/día)"],
+  ["peak_kw_year", t("Potencia punta (€/kW y año)")],
+  ["valley_kw_year", t("Potencia valle (€/kW y año)")],
+  ["margin_kw_year", t("Margen de comercialización (€/kW y año)")],
+  ["social_day", t("Bono social (€/día)")],
+  ["meter_day", t("Alquiler del contador (€/día)")],
 ] as const;
 
 function Terms({ data, reload }: { data: BillPage; reload: () => Promise<void> }) {
@@ -237,8 +233,8 @@ function Terms({ data, reload }: { data: BillPage; reload: () => Promise<void> }
   const optional = (d: FormData, k: string) => (d.get(k) ? Number(d.get(k)) : null);
   return (
     <section className="panel">
-      <h2>Datos de tu contrato</h2>
-      <p className="muted">Los tienes en tu factura. Los impuestos y la zona se cambian en <a href="#/ajustes">Ajustes</a>.</p>
+      <h2>{t("Datos de tu contrato")}</h2>
+      <p className="muted">{t("Los tienes en tu factura. Los impuestos y la zona se cambian en")}{" "}<a href="#/ajustes">{t("Ajustes")}</a>.</p>
       <Form
         onSubmit={(d) =>
           run(async () => {
@@ -252,7 +248,7 @@ function Terms({ data, reload }: { data: BillPage; reload: () => Promise<void> }
               last_cut: d.get("last_cut") || null,
             });
             await reload();
-            return "Guardado.";
+            return t("Guardado.");
           })
         }
       >
@@ -260,7 +256,7 @@ function Terms({ data, reload }: { data: BillPage; reload: () => Promise<void> }
           {(["peak", "valley"] as const).map((k) => (
             <Field
               key={k}
-              label={`Potencia contratada en ${k === "peak" ? "punta" : "valle"} (kW)`}
+              label={t("Potencia contratada en {0} (kW)", k === "peak" ? t("punta") : t("valle"))}
               name={`power_${k}_kw`}
               type="number"
               step="any"
@@ -272,23 +268,23 @@ function Terms({ data, reload }: { data: BillPage; reload: () => Promise<void> }
           ))}
         </div>
         <Field
-          label="Último día de tu última factura"
+          label={t("Último día de tu última factura")}
           name="last_cut"
           type="date"
           max={data.today}
           defaultValue={data.last_cut ?? undefined}
-          hint="El día final del «periodo de consumo». Los siguientes cortes se calculan cada mes. Vacío: meses naturales."
+          hint={t("El día final del «periodo de consumo». Los siguientes cortes se calculan cada mes. Vacío: meses naturales.")}
         />
         <details open={market || PRICES.some(([k]) => terms?.[k] != null)}>
-          <summary>Precios: de referencia o propios</summary>
+          <summary>{t("Precios: de referencia o propios")}</summary>
           <p className="muted">
-            Vacío usa el valor oficial, que ves en gris. Todos van sin impuestos.{" "}
+            {t("Vacío usa el valor oficial, que ves en gris. Todos van sin impuestos.")}{" "}
             {market ? (
               <>
-                El precio de la energía es el de <a href="#/ajustes">tu tarifa</a>.
+                {t("El precio de la energía es el de")}{" "}<a href="#/ajustes">{t("tu tarifa")}</a>.
               </>
             ) : (
-              "El precio de la energía y sus peajes vienen cada día de Red Eléctrica."
+              t("El precio de la energía y sus peajes vienen cada día de Red Eléctrica.")
             )}
           </p>
           <div className="row">
@@ -308,16 +304,16 @@ function Terms({ data, reload }: { data: BillPage; reload: () => Promise<void> }
         </details>
         {terms ? (
           <Field
-            label="Potencia y precios válidos desde"
+            label={t("Potencia y precios válidos desde")}
             name="valid_from"
             type="date"
             max={data.today}
             required
             defaultValue={terms.valid_from}
-            hint="Si cambias de potencia o de precio, pon el día del cambio: lo anterior no se toca. Si solo corriges un error, deja la fecha."
+            hint={t("Si cambias de potencia o de precio, pon el día del cambio: lo anterior no se toca. Si solo corriges un error, deja la fecha.")}
           />
         ) : null}
-        <button disabled={busy}>Guardar</button>
+        <button disabled={busy}>{t("Guardar")}</button>
         <Note note={note} />
       </Form>
     </section>
@@ -328,8 +324,8 @@ function Terms({ data, reload }: { data: BillPage; reload: () => Promise<void> }
 export function FixedSplit({ energy, fixed }: { energy: number; fixed: number }) {
   const total = energy + fixed;
   const parts = [
-    ["energy", "Energía", energy],
-    ["fixed", "Parte fija", fixed],
+    ["energy", t("Energía"), energy],
+    ["fixed", t("Parte fija"), fixed],
   ] as const;
   return (
     <div className="split">

@@ -1,5 +1,6 @@
 import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api, message } from "./api";
+import { LANGUAGES, type Language, language, setLanguage, t } from "./i18n";
 
 /** Loads a route and repeats it every `everyMs`. If the session expires, it goes back to the login. */
 export function useLoad<T>(path: string, everyMs?: number) {
@@ -50,6 +51,21 @@ export function useAction() {
     }
   };
   return { busy, note, run };
+}
+
+export function LanguageSelect() {
+  return (
+    <label className="field">
+      <span>{t("Idioma")}</span>
+      <select value={language} onChange={(e) => setLanguage(e.target.value as Language)}>
+        {LANGUAGES.map(([id, name]) => (
+          <option key={id} value={id} lang={id}>
+            {name}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
 }
 
 export function Note({ note }: { note?: { ok: boolean; text: string } }) {

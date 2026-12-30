@@ -343,6 +343,46 @@ async fn login_is_rate_limited_and_logout_ends_the_session(db: PgPool) {
 }
 
 #[sqlx::test]
+async fn the_api_answers_in_the_language_asked_for(db: PgPool) {
+    let app = api::router(state(db.clone(), None, None));
+    let ana = user(&db, "ana@example.com").await;
+    let c = login(&app, "ana@example.com").await;
+    let get = async |uri: &str, lang: Option<&str>| {
+        let mut req = Request::builder().uri(uri).header(header::COOKIE, &c);
+        if let Some(lang) = lang {
+            req = req.header(header::ACCEPT_LANGUAGE, lang);
+        }
+        let res = app.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        serde_json::from_slice::<Value>(&bytes).unwrap()
+    };
+    // Ours and the framework's.
+    for (uri, es, en) in [
+        ("/api/bill?date=1999-01-01", "No hay factura de esa fecha.", "There is no bill for that date."),
+        (
+            "/api/bill?date=ayer",
+            "Los datos enviados no son válidos. Revísalos.",
+            "The data sent isn't valid. Check it.",
+        ),
+    ] {
+        assert_eq!(get(uri, None).await["error"], es);
+        assert_eq!(get(uri, Some("es-ES,en;q=0.5")).await["error"], es);
+        assert_eq!(get(uri, Some("en-GB")).await["error"], en);
+    }
+    assert_eq!(get("/api/me", Some("en")).await["zones"][1]["name"], "Spain: Ceuta and Melilla");
+    // The jobs store their errors in Spanish.
+    sqlx::query(
+        "INSERT INTO shelly_accounts (user_id, last_tariff_error) VALUES ($1, 'Shelly respondió 500')",
+    )
+    .bind(ana)
+    .execute(&db)
+    .await
+    .unwrap();
+    assert_eq!(get("/api/shelly", None).await["last_tariff_error"], "Shelly respondió 500");
+    assert_eq!(get("/api/shelly", Some("en")).await["last_tariff_error"], "Shelly answered 500");
+}
+
+#[sqlx::test]
 async fn every_error_has_the_same_format(db: PgPool) {
     let app = api::router(state(db.clone(), None, None));
     user(&db, "ana@example.com").await;
@@ -2319,6 +2359,15 @@ async fn detected_appliances_come_out_of_the_rest_of_the_house(db: PgPool) {
         })
         .collect();
     assert_eq!(rows, [("Cocina", false, 0), ("Horno (en Cocina)", true, 1800), ("Lavavajillas", true, 940)]);
+    // In English the appliance changes and the name the user gave to the meter doesn't.
+    for (uri, name) in [(line, "Oven (in Cocina)"), (day_view, "Dishwasher")] {
+        let req =
+            Request::builder().uri(uri).header(header::COOKIE, &cookie).header(header::ACCEPT_LANGUAGE, "en");
+        let res = app.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let r: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(r["devices"].as_array().unwrap().iter().any(|d| d["name"] == name), "{name}");
+    }
 
     // With less usage measured in that hour, the estimate is trimmed.
     sqlx::query("UPDATE energy_hourly SET wh = 100 WHERE hour = $1").bind(start).execute(&db).await.unwrap();

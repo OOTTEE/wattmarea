@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { type Gateway, type Meter, type NewGateway, api, fmt } from "./api";
 import { Field, Form, Note, useAction } from "./ui";
+import { t } from "./i18n";
 
 const MAX = 5;
 const GUIDE = "https://github.com/OOTTEE/wattmarea-gateway#install";
@@ -49,12 +50,12 @@ export function Gateways(props: { list: Gateway[]; meters: Meter[]; reload: () =
       await reload();
     });
   const revoke = (g: Gateway) => {
-    const text = `¿Anular ${g.name}? Deja de poder enviar al momento. Sus medidores conservan el histórico, pero no tendrán lecturas nuevas hasta que cambies de dónde se leen.`;
+    const text = t("¿Anular {0}? Deja de poder enviar al momento. Sus medidores conservan el histórico, pero no tendrán lecturas nuevas hasta que cambies de dónde se leen.", g.name);
     if (!confirm(text)) return;
     void run(async () => {
       await api("DELETE", `/gateways/${g.id}`);
       await reload();
-      return "Gateway anulado.";
+      return t("Gateway anulado.");
     });
   };
 
@@ -62,10 +63,9 @@ export function Gateways(props: { list: Gateway[]; meters: Meter[]; reload: () =
     <section className="panel">
       <h2>Gateways</h2>
       <p className="muted">
-        Un gateway es un programa que instalas en casa: lee los medidores por tu red y envía aquí las lecturas. Las
-        contraseñas de los aparatos no salen de tu casa.{" "}
+        {t("Un gateway es un programa que instalas en casa: lee los medidores por tu red y envía aquí las lecturas. Las contraseñas de los aparatos no salen de tu casa.")}{" "}
         <a href={GUIDE} target="_blank" rel="noreferrer">
-          Cómo instalarlo
+          {t("Cómo instalarlo")}
         </a>
       </p>
       {created && <Token {...created} close={() => setCreated(undefined)} />}
@@ -78,16 +78,16 @@ export function Gateways(props: { list: Gateway[]; meters: Meter[]; reload: () =
       )}
       {adding ? (
         <Form onSubmit={create}>
-          <Field label="Nombre" name="name" required maxLength={60} defaultValue={list.length ? "" : "Casa"} />
+          <Field label={t("Nombre")} name="name" required maxLength={60} defaultValue={list.length ? "" : t("Casa")} />
           <span className="actions">
-            <button disabled={busy}>Crear</button>
+            <button disabled={busy}>{t("Crear")}</button>
             <button type="button" className="quiet" onClick={() => setAdding(false)}>
-              Cancelar
+              {t("Cancelar")}
             </button>
           </span>
         </Form>
       ) : (
-        !created && list.length < MAX && <button onClick={() => setAdding(true)}>Crear gateway</button>
+        !created && list.length < MAX && <button onClick={() => setAdding(true)}>{t("Crear gateway")}</button>
       )}
       <Note note={note} />
     </section>
@@ -100,22 +100,22 @@ function Row({ g, waiting, busy, revoke }: { g: Gateway; waiting: number; busy: 
       <div>
         <strong>{g.name}</strong>
         <span className="muted small">
-          {g.last_seen_at ? `Último envío: ${fmt.when(g.last_seen_at)}` : "Todavía no ha enviado nada"}
+          {g.last_seen_at ? t("Último envío: {0}", fmt.when(g.last_seen_at)) : t("Todavía no ha enviado nada")}
         </span>
         {waiting > 0 && (
           <span className="muted small">
             {waiting === 1
-              ? "Envía un canal sin medidor. Añádelo en «Medidores»."
-              : `Envía ${waiting} canales sin medidor. Añádelos en «Medidores».`}
+              ? t("Envía un canal sin medidor. Añádelo en «Medidores».")
+              : t("Envía {0} canales sin medidor. Añádelos en «Medidores».", waiting)}
           </span>
         )}
         {silent(g.last_seen_at) && (
-          <span className="note bad small">⚠ Ha dejado de enviar. Comprueba que está encendido y tiene conexión.</span>
+          <span className="note bad small">⚠ {t("Ha dejado de enviar. Comprueba que está encendido y tiene conexión.")}</span>
         )}
       </div>
       <span className="actions">
-        <button className="quiet danger" aria-label={`Anular ${g.name}`} disabled={busy} onClick={revoke}>
-          Anular
+        <button className="quiet danger" aria-label={t("Anular {0}", g.name)} disabled={busy} onClick={revoke}>
+          {t("Anular")}
         </button>
       </span>
     </li>
@@ -127,12 +127,12 @@ function Token({ name, token, close }: { name: string; token: string; close: () 
   return (
     <div className="token">
       <Field
-        label={`Token de ${name}`}
+        label={t("Token de {0}", name)}
         readOnly
         value={token}
         autoComplete="off"
         onFocus={(e) => e.currentTarget.select()}
-        hint="Cópialo ahora en gateway.toml: no se vuelve a mostrar. Solo permite enviar lecturas."
+        hint={t("Cópialo ahora en gateway.toml: no se vuelve a mostrar. Solo permite enviar lecturas.")}
       />
       <span className="actions">
         {/* Browsers only allow it with https; without it, the field selects itself. */}
@@ -142,15 +142,15 @@ function Token({ name, token, close }: { name: string; token: string; close: () 
             onClick={() =>
               run(async () => {
                 await navigator.clipboard.writeText(token);
-                return "Copiado.";
+                return t("Copiado.");
               })
             }
           >
-            Copiar
+            {t("Copiar")}
           </button>
         )}
         <button type="button" className="quiet" onClick={close}>
-          Ya lo he guardado
+          {t("Ya lo he guardado")}
         </button>
       </span>
       <Note note={note} />

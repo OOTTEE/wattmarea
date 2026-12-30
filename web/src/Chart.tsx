@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import type { Band } from "./api";
+import { LOCALE, t } from "./i18n";
 
 export const BANDS: [Band, string][] = [
-  ["low", "Barata"],
-  ["mid", "Media"],
-  ["high", "Cara"],
+  ["low", t("Barata")],
+  ["mid", t("Media")],
+  ["high", t("Cara")],
 ];
 export const bandName = (b: Band) => BANDS.find(([k]) => k === b)![1];
 
@@ -65,7 +66,7 @@ export const slider = (title: string, active: number | undefined, count: number,
     "aria-valuemin": 1,
     "aria-valuemax": Math.max(1, count),
     "aria-valuenow": (active ?? 0) + 1,
-    "aria-valuetext": text ?? `Flechas para recorrer los ${count} valores.${more ? ` ${more}` : ""}`,
+    "aria-valuetext": text ?? t("Flechas para recorrer los {0} valores.{1}", count, more ? ` ${more}` : ""),
   }) as const;
 
 export function BarChart(props: {
@@ -109,7 +110,7 @@ export function BarChart(props: {
   const x = (i: number) => LEFT + band * i + (band - bw) / 2;
   const asked = props.labelEvery === "given" ? 1 : (props.labelEvery ?? 1);
   const every = props.labelEvery === "given" ? 1 : asked * (band * asked < 34 ? 2 : 1);
-  const tick = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 3 });
+  const tick = new Intl.NumberFormat(LOCALE, { maximumFractionDigits: 3 });
 
   const path = (i: number, y0: number, y1: number) => {
     const r = Math.min(4, bw / 2, Math.abs(y0 - y1));
@@ -134,7 +135,7 @@ export function BarChart(props: {
   const spoken = (b: Bar) =>
     [
       `${b.key}: ${format(b.value)} ${unit}`,
-      b.band && `franja ${bandName(b.band).toLowerCase()}`,
+      b.band && t("franja {0}", bandName(b.band).toLowerCase()),
       b.extra,
       most > 0 && b.also !== undefined && `${props.also!.name.toLowerCase()} ${alsoText(b)}`,
     ]
@@ -169,7 +170,7 @@ export function BarChart(props: {
         className={`plot ${props.onPick ? "pickable" : ""}`}
         tabIndex={0}
         style={{ minHeight: total }}
-        {...slider(props.title, active, bars.length, shown && spoken(shown), props.onPick && "Intro abre el día.")}
+        {...slider(props.title, active, bars.length, shown && spoken(shown), props.onPick && t("Intro abre el día."))}
         onPointerDown={(e) => {
           const i = at(e);
           tap.current = { touch: e.pointerType === "touch", again: i !== undefined && i === active };
@@ -221,7 +222,7 @@ export function BarChart(props: {
             {most > 0 && (
               <g>
                 <text x={LEFT} y={H + 16} className="also-title">
-                  {props.also!.name}, máx. {props.also!.format(most)} {props.also!.unit}
+                  {t("{0}, máx. {1} {2}", props.also!.name, props.also!.format(most), props.also!.unit)}
                 </text>
                 {bars.map(
                   (b, i) =>
@@ -243,7 +244,7 @@ export function BarChart(props: {
               <g className="here">
                 <line x1={x(now) + bw / 2} x2={x(now) + bw / 2} y1={TOP - 4} y2={y(Math.max(0, bars[now]!.value)) - 3} />
                 <text x={Math.min(width - 22, Math.max(LEFT + 22, x(now) + bw / 2))} y={TOP - 9} textAnchor="middle">
-                  {props.here ?? "Ahora"}
+                  {props.here ?? t("Ahora")}
                 </text>
               </g>
             )}
@@ -261,27 +262,27 @@ export function BarChart(props: {
               {format(shown.value)} {unit}
             </strong>
             <span>{shown.key}</span>
-            {shown.band && <span>Franja {bandName(shown.band).toLowerCase()}</span>}
+            {shown.band && <span>{t("Franja {0}", bandName(shown.band).toLowerCase())}</span>}
             {shown.extra && <span>{shown.extra}</span>}
             {most > 0 && shown.also !== undefined && (
               <span>
                 {props.also!.name}: {alsoText(shown)}
-                {shown.current && " hasta ahora"}
+                {shown.current && t(" hasta ahora")}
               </span>
             )}
-            {props.onPick && <span>Pulsa para abrir el día</span>}
+            {props.onPick && <span>{t("Pulsa para abrir el día")}</span>}
           </div>
         )}
       </div>
       <details>
-        <summary>Ver tabla</summary>
+        <summary>{t("Ver tabla")}</summary>
         <table>
           <caption>{props.title}</caption>
           <thead>
             <tr>
-              <th scope="col">Cuándo</th>
+              <th scope="col">{t("Cuándo")}</th>
               <th scope="col">{unit}</th>
-              {legend.length > 0 && <th scope="col">Franja</th>}
+              {legend.length > 0 && <th scope="col">{t("Franja")}</th>}
               {props.extraName && <th scope="col">{props.extraName}</th>}
               {most > 0 && <th scope="col">{props.also!.name}</th>}
             </tr>

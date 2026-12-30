@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { api } from "./api";
-import { Field, Form, Note, useAction } from "./ui";
+import { Field, Form, LanguageSelect, Note, useAction } from "./ui";
+import { t } from "./i18n";
 
 type Mode = "login" | "register" | "forgot";
-const TITLE = { login: "Entrar", register: "Crear cuenta", forgot: "Recuperar contraseña" };
+const TITLE = { login: t("Entrar"), register: t("Crear cuenta"), forgot: t("Recuperar contraseña") };
 
 export function Auth({ onLogin }: { onLogin: () => void }) {
   const [mode, setMode] = useState<Mode>("login");
@@ -20,6 +21,7 @@ export function Auth({ onLogin }: { onLogin: () => void }) {
             </button>
           ))}
       </p>
+      <LanguageSelect />
     </section>
   );
 }
@@ -34,21 +36,21 @@ function AuthForm({ mode, onLogin }: { mode: Mode; onLogin: () => void }) {
           await api("POST", `/auth/${mode}`, body);
           if (mode === "login") return onLogin();
           return mode === "register"
-            ? "Te hemos enviado un mail. Abre el enlace para terminar."
-            : "Si hay una cuenta con ese mail, recibirás un enlace.";
+            ? t("Te hemos enviado un mail. Abre el enlace para terminar.")
+            : t("Si hay una cuenta con ese mail, recibirás un enlace.");
         })
       }
     >
-      <Field label="Mail" name="email" type="email" autoComplete="email" required />
+      <Field label={t("Mail")} name="email" type="email" autoComplete="email" required />
       {mode !== "forgot" && (
         <Field
-          label="Contraseña"
+          label={t("Contraseña")}
           name="password"
           type="password"
           required
           minLength={mode === "register" ? 10 : undefined}
           autoComplete={mode === "register" ? "new-password" : "current-password"}
-          hint={mode === "register" && "Al menos 10 caracteres."}
+          hint={mode === "register" && t("Al menos 10 caracteres.")}
         />
       )}
       <button disabled={busy}>{TITLE[mode]}</button>
@@ -59,24 +61,24 @@ function AuthForm({ mode, onLogin }: { mode: Mode; onLogin: () => void }) {
 
 /** Pages the links in the emails lead to. */
 const PAGES = {
-  verificar: { title: "Confirmar cuenta", action: "Confirmar", path: "/auth/verify", done: "Cuenta creada." },
+  verificar: { title: t("Confirmar cuenta"), action: t("Confirmar"), path: "/auth/verify", done: t("Cuenta creada.") },
   restablecer: {
-    title: "Nueva contraseña",
-    action: "Cambiar contraseña",
+    title: t("Nueva contraseña"),
+    action: t("Cambiar contraseña"),
     path: "/auth/reset",
-    done: "Contraseña cambiada.",
+    done: t("Contraseña cambiada."),
   },
   confirmar: {
-    title: "Avisos del precio de la luz",
-    action: "Aceptar los avisos",
+    title: t("Avisos del precio de la luz"),
+    action: t("Aceptar los avisos"),
     path: "/recipients/confirm",
-    done: "Listo. Recibirás los avisos en tu mail.",
+    done: t("Listo. Recibirás los avisos en tu mail."),
   },
   baja: {
-    title: "Dejar de recibir avisos",
-    action: "Darme de baja",
+    title: t("Dejar de recibir avisos"),
+    action: t("Darme de baja"),
     path: "/recipients/leave",
-    done: "Hecho. No recibirás más avisos.",
+    done: t("Hecho. No recibirás más avisos."),
   },
 };
 export type Page = keyof typeof PAGES;
@@ -99,13 +101,13 @@ export function TokenPage({ page, token }: { page: Page; token: string }) {
         >
           {page === "restablecer" && (
             <Field
-              label="Contraseña"
+              label={t("Contraseña")}
               name="password"
               type="password"
               autoComplete="new-password"
               minLength={10}
               required
-              hint="Al menos 10 caracteres."
+              hint={t("Al menos 10 caracteres.")}
             />
           )}
           <button disabled={busy}>{action}</button>
@@ -114,7 +116,7 @@ export function TokenPage({ page, token }: { page: Page; token: string }) {
       <Note note={note} />
       {(page === "verificar" || page === "restablecer") && (
         <p className="links">
-          <a href="#/">Ir a la entrada</a>
+          <a href="#/">{t("Ir a la entrada")}</a>
         </p>
       )}
     </section>

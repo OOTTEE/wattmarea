@@ -71,6 +71,7 @@ Don't run two servers with the same configuration: they clash on Telegram and on
 | `src/api/` | HTTP routes in `mod.rs`; one file per area. `openapi.rs` generates `docs/openapi.json` from them |
 | `src/jobs/` | Periodic jobs, in the groups a server's role chooses: `ingestor` (prices, readings, sending to Shelly, cleanup), `nilm` (assistant) and `notify` (notices and bot). `mod.rs` has the roles and the lock that lets one server run each group |
 | `src/ratelimit.rs` | Attempt limits, behind an interface; in memory for now |
+| `src/lang.rs` | Language the API answers in, and the English of its messages |
 | `src/schema.rs` | Fixed lists of texts the API describes, such as the appliances |
 | `src/prices/` | Zones, day bounds, `PriceProvider` and PVPC |
 | `src/bill/` | Simulated bill; regulated prices are in the `regulated_prices` table |
@@ -84,7 +85,7 @@ Don't run two servers with the same configuration: they clash on Telegram and on
 | `.github/workflows/` | `check` on every push to `main` and pull request, including known vulnerabilities in dependencies; `publish` builds the image for x86 and ARM when a tag is pushed, then creates the GitHub release from `CHANGELOG.md` |
 | `.github/pull_request_template.md` | What each pull request tells, with the decision about the README and the Wiki |
 | `tests/app.rs` | Integration, with a real PostgreSQL and simulated services |
-| `web/src/` | React without a chart library; `api.gen.ts` has the response types, generated from `docs/openapi.json` by `web/openapi/`; `api.ts` calls the server and `ui.tsx` has the shared pieces |
+| `web/src/` | React without a chart library; `api.gen.ts` has the response types, generated from `docs/openapi.json` by `web/openapi/`; `api.ts` calls the server and `ui.tsx` has the shared pieces; `i18n.ts` chooses the language and `en.ts` has the English |
 
 ## Rules that are never broken
 
@@ -108,7 +109,9 @@ Don't run two servers with the same configuration: they clash on Telegram and on
 
 ## Style
 
-- English everywhere in the repository and the Wiki: code, comments, logs, documents, commits and pull requests. What the user sees in the web app, emails and Telegram is in Spanish for now; quote those texts as they appear. Short sentences, no jargon.
+- English everywhere in the repository and the Wiki: code, comments, logs, documents, commits and pull requests. What the user sees is written in Spanish; quote those texts as they appear. Emails and Telegram are only in Spanish for now.
+- Every text of the web app goes through `t("…")`, with its English in `web/src/en.ts`; every message of the API has its English in `src/lang.rs`. `check.sh` fails if one is missing.
+- Short sentences, no jargon.
 - Comments explain why, not what the code already says.
 - Use what is there before adding a dependency or an abstraction.
 - In charts, color is never the only cue: there is text or a table. Blue, yellow and red are price bands; usage is purple (`--series`).

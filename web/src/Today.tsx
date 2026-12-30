@@ -8,9 +8,10 @@ import { MeterWarnings, amounts } from "./Consumption";
 import { shift } from "./Period";
 import { PriceExplorer, hours } from "./PriceExplorer";
 import { useLoad } from "./ui";
+import { LOCALE, t } from "./i18n";
 
 const MINUTE = 60_000;
-const pct = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 2 });
+const pct = new Intl.NumberFormat(LOCALE, { maximumFractionDigits: 2 });
 
 /** Breakdown of an hour. VAT also applies to the electricity tax. */
 function Taxes({ price, etax, vat, included }: { price: Price; etax: number; vat: number; included: boolean }) {
@@ -18,22 +19,22 @@ function Taxes({ price, etax, vat, included }: { price: Price; etax: number; vat
   const electricity = (price.base_kwh * etax) / 100;
   return (
     <details className="taxes">
-      <summary>Ver impuestos</summary>
+      <summary>{t("Ver impuestos")}</summary>
       <dl>
         <div className="total">
-          <dt>{included ? "Incluye impuestos" : "Faltan impuestos"}</dt>
+          <dt>{included ? t("Incluye impuestos") : t("Faltan impuestos")}</dt>
           <dd>{fmt.price(total)}</dd>
         </div>
         <div>
-          <dt>Impuesto eléctrico ({pct.format(etax)} %)</dt>
+          <dt>{t("Impuesto eléctrico ({0} %)", pct.format(etax))}</dt>
           <dd>{fmt.price(electricity)}</dd>
         </div>
         <div>
-          <dt>IVA ({pct.format(vat)} %)</dt>
+          <dt>{t("IVA ({0} %)", pct.format(vat))}</dt>
           <dd>{fmt.price(total - electricity)}</dd>
         </div>
         <div>
-          <dt>{included ? "Precio sin impuestos" : "Precio con impuestos"}</dt>
+          <dt>{included ? t("Precio sin impuestos") : t("Precio con impuestos")}</dt>
           <dd>{fmt.price(included ? price.base_kwh : price.price_kwh)}</dd>
         </div>
       </dl>
@@ -66,7 +67,7 @@ export function Today() {
   const { data, error } = useLoad<Prices>("/prices", MINUTE);
   const { data: energy, error: energyError } = useLoad<Energy>("/energy", MINUTE);
   const tomorrow = useTomorrow(data);
-  if (!data) return <section className="panel">{error ?? "Cargando precios…"}</section>;
+  if (!data) return <section className="panel">{error ?? t("Cargando precios…")}</section>;
 
   const { timezone: tz, current } = data;
   const value = (p: Price) => (taxes ? p.price_kwh : p.base_kwh);
@@ -74,23 +75,22 @@ export function Today() {
   const fixed = data.tariff === "fixed";
   const tip = current && !fixed && advice(data.today.prices, tomorrow, current.starts_at, value, tz);
   const show = amounts(taxes, full);
-  const month = new Date(`${data.today.date}T12:00:00Z`).toLocaleDateString("es-ES", { month: "long", timeZone: "UTC" });
+  const month = new Date(`${data.today.date}T12:00:00Z`).toLocaleDateString(LOCALE, { month: "long", timeZone: "UTC" });
   return (
     <>
       <section className="panel answer">
         <div>
-          <h2>{tip ? tip.title : "Precio de la luz ahora"}</h2>
+          <h2>{tip ? tip.title : t("Precio de la luz ahora")}</h2>
           {current ? (
             <p className="price">
-              {band && <i className={`swatch ${band}`} />} <strong>{fmt.price(value(current))}</strong> €/kWh, de{" "}
-              {hours(current, tz).replace("–", " a ")}
-              {band && <span className="sr-only">, franja {bandName(band).toLowerCase()}</span>}
+              {band && <i className={`swatch ${band}`} />} <strong>{fmt.price(value(current))}</strong>{" "}{t("€/kWh, de {0} a {1}", ...hours(current, tz).split("–"))}
+              {band && <span className="sr-only">{t(", franja {0}", bandName(band).toLowerCase())}</span>}
             </p>
           ) : (
-            <p className="muted">Todavía no hay precio para esta hora.</p>
+            <p className="muted">{t("Todavía no hay precio para esta hora.")}</p>
           )}
           {tip && <p className="muted">{tip.detail}</p>}
-          {current && fixed && <p className="muted">Tu tarifa es de precio fijo: cuesta lo mismo a cualquier hora.</p>}
+          {current && fixed && <p className="muted">{t("Tu tarifa es de precio fijo: cuesta lo mismo a cualquier hora.")}</p>}
           {current && <Taxes price={current} etax={data.electricity_tax_pct} vat={data.vat_pct} included={taxes} />}
           {error && <p className="note bad">⚠ {error}</p>}
         </div>
@@ -98,7 +98,7 @@ export function Today() {
           {energy ? (
             <dl>
               <div>
-                <dt>Hoy</dt>
+                <dt>{t("Hoy")}</dt>
                 <dd>
                   {fmt.eur(show.net(energy.today))} <small>{fmt.kwh(energy.today.kwh)} kWh</small>
                 </dd>
@@ -110,21 +110,21 @@ export function Today() {
                 </dd>
               </div>
               <div>
-                <dt>Potencia</dt>
+                <dt>{t("Potencia")}</dt>
                 <dd>
                   {energy.power ? fmt.watts(energy.power.watts) : "—"}{" "}
-                  {energy.power && <small>a las {fmt.hour(energy.power.at, tz)}</small>}
+                  {energy.power && <small>{t("a las {0}", fmt.hour(energy.power.at, tz))}</small>}
                 </dd>
               </div>
             </dl>
           ) : (
-            <p className="muted">{energyError ?? "Cargando consumo…"}</p>
+            <p className="muted">{energyError ?? t("Cargando consumo…")}</p>
           )}
           <MeterWarnings />
           {select}
           {full && energy && !energy.contract && (
             <p className="muted small">
-              Para sumar la parte fija faltan los datos de tu contrato. <a href="#/factura">Ponerlos en Factura</a>
+              {t("Para sumar la parte fija faltan los datos de tu contrato.")}{" "}<a href="#/factura">{t("Ponerlos en Factura")}</a>
             </p>
           )}
         </div>

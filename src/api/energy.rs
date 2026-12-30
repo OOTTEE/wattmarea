@@ -15,6 +15,7 @@ use crate::{
     bill::Contract,
     energy::{self, Total},
     error::{AppError, AppResult},
+    lang::Lang,
     prices::{Zone, day_bounds},
     schema::Appliance,
     standby, tariff,
@@ -284,6 +285,7 @@ pub struct Part {
 )]
 pub async fn devices(
     user: User,
+    lang: Lang,
     State(s): State<AppState>,
     Query(q): Query<HistoryQuery>,
 ) -> AppResult<Json<DevicesUsage>> {
@@ -313,7 +315,7 @@ pub async fn devices(
         measured = Total::sum([&measured, &total]);
         list.push(DeviceUsage {
             id: k.id(),
-            name: assistant::name(&k.kind).into(),
+            name: lang.text(assistant::name(&k.kind)).into_owned(),
             appliances: Vec::new(),
             active: true,
             since: None,
@@ -437,6 +439,7 @@ pub struct UsageTimeline {
 )]
 pub async fn usage(
     user: User,
+    lang: Lang,
     State(s): State<AppState>,
     Query(q): Query<UsageQuery>,
 ) -> AppResult<Json<UsageTimeline>> {
@@ -454,6 +457,10 @@ pub async fn usage(
     // An hour's band depends on the prices of its whole day.
     let days = (day_bounds(zone.today(from), zone.tz).0, day_bounds(zone.today(to), zone.tz).1);
     let prices = tariff::prices(&s.db, &s.prices, &user, days.0, days.1, now).await?;
+    let mut devices = usage::of(&s.db, &prices, user.id, zone, q.range, from, to).await?;
+    for d in devices.iter_mut().filter(|d| d.detected) {
+        d.name = lang.detected(&d.name);
+    }
     Ok(Json(UsageTimeline {
         range: q.range,
         from,
@@ -463,6 +470,6 @@ pub async fn usage(
         step_hours: q.range.step_hours(),
         min_watts: usage::MIN_WATTS,
         ticks: q.range.ticks(from, to, zone),
-        devices: usage::of(&s.db, &prices, user.id, zone, q.range, from, to).await?,
+        devices,
     }))
 }

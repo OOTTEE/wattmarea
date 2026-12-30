@@ -9,6 +9,7 @@ use crate::{
     account::User,
     error::{AppError, AppResult},
     jobs,
+    lang::Lang,
     prices::{ZONES, Zone},
 };
 
@@ -26,7 +27,7 @@ pub struct Me {
 #[derive(Serialize, ToSchema)]
 pub struct ZoneName {
     id: &'static str,
-    name: &'static str,
+    name: String,
 }
 
 /// The account, its zone and its taxes.
@@ -37,14 +38,14 @@ pub struct ZoneName {
     tag = "Account",
     responses((status = 200, body = Me)),
 )]
-pub async fn me(user: User) -> Json<Me> {
+pub async fn me(user: User, lang: Lang) -> Json<Me> {
     Json(Me {
         email: user.email,
         version: crate::VERSION,
         zone: user.zone,
         electricity_tax_pct: user.electricity_tax_pct,
         vat_pct: user.vat_pct,
-        zones: ZONES.iter().map(|z| ZoneName { id: z.id, name: z.name }).collect(),
+        zones: ZONES.iter().map(|z| ZoneName { id: z.id, name: lang.text(z.name).into_owned() }).collect(),
     })
 }
 

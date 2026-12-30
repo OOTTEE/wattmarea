@@ -21,7 +21,7 @@ Wattmarea combines the price of each hour with what your [Shelly](https://www.sh
 
 ![Where the usage goes and when each appliance is used](docs/devices.png)
 
-*Screenshots show the usage of a made-up home. The app is in Spanish for now.*
+*Screenshots show the usage of a made-up home. The web app is in Spanish and English; emails and Telegram, in Spanish for now.*
 
 ## Try it
 

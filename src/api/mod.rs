@@ -14,7 +14,7 @@ use axum::{
     Json, Router,
     extract::{FromRequestParts, State},
     http::{HeaderName, HeaderValue, StatusCode, request::Parts},
-    middleware::map_response,
+    middleware::from_fn,
     routing::get,
 };
 use axum_extra::extract::CookieJar;
@@ -124,7 +124,7 @@ pub fn router(state: AppState) -> Router {
         .0
         .fallback(not_found)
         .layer(RequestBodyLimitLayer::new(32 * 1024))
-        .layer(map_response(error::uniform))
+        .layer(from_fn(error::uniform))
         .layer(SetResponseHeaderLayer::overriding(
             HeaderName::from_static("cache-control"),
             HeaderValue::from_static("no-store"),
