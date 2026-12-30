@@ -157,7 +157,7 @@ pub async fn register(
     ClientIp(ip): ClientIp,
     Json(c): Json<Credentials>,
 ) -> AppResult<StatusCode> {
-    if !s.config.registration_open {
+    if !s.config.accepts_accounts() {
         return Err(AppError::User(StatusCode::FORBIDDEN, "El registro está cerrado.".into()));
     }
     let email = clean_email(&c.email)?;
@@ -237,7 +237,7 @@ fn cookie(s: &AppState, value: String) -> Cookie<'static> {
     Cookie::build((SESSION_COOKIE, value))
         .path("/")
         .http_only(true)
-        .secure(s.config.secure_cookies())
+        .secure(s.config.https())
         .same_site(SameSite::Lax)
         .build()
 }
