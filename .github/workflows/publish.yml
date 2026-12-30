@@ -1,5 +1,5 @@
 # When a vX.Y.Z tag is pushed: checks, builds the image for each architecture, publishes them together on ghcr.io and creates the GitHub release.
-#   X.Y.Z, stable, estable    both architectures: Docker picks the one for the machine
+#   X.Y.Z, stable, latest     both architectures: Docker picks the one for the machine
 #   X.Y.Z-amd64, X.Y.Z-arm64  a single one
 name: Publish
 on:
@@ -83,9 +83,9 @@ jobs:
         run: |
           version=${GITHUB_REF_NAME#v}
           tags=(-t "$IMAGE:$version")
-          # Re-running an old version must not move "stable". "estable" is its old name: existing installations follow it.
+          # Re-running an old version must not move "stable" and "latest", which are the same.
           if [[ $(git tag -l 'v*.*.*' | sort -V | tail -n 1) == "$GITHUB_REF_NAME" ]]; then
-            tags+=(-t "$IMAGE:stable" -t "$IMAGE:estable")
+            tags+=(-t "$IMAGE:stable" -t "$IMAGE:latest")
           fi
           docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$TOKEN"
           docker buildx imagetools create "${tags[@]}" "$IMAGE:$version-amd64" "$IMAGE:$version-arm64"

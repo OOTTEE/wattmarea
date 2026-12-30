@@ -112,10 +112,11 @@ database() {
   # Each test creates its temporary database from "postgres"; the application's is not touched.
   export DATABASE_URL=${TEST_DATABASE_URL:-postgres://wattmarea:wattmarea@localhost:5433/postgres}
   [[ -n ${TEST_DATABASE_URL:-} ]] && return 0
-  podman compose up -d db || return 1
-  local _
+  # Docker, or a compatible one if it is what this machine has.
+  local _ engine=${ENGINE:-$(command -v docker || command -v podman || echo docker)}
+  "$engine" compose up -d db || return 1
   for _ in {1..30}; do
-    podman compose exec -T db pg_isready -q -h 127.0.0.1 -U wattmarea && return 0
+    "$engine" compose exec -T db pg_isready -q -h 127.0.0.1 -U wattmarea && return 0
     sleep 1
   done
   return 1
