@@ -71,6 +71,25 @@ A gateway is a program at home that reads the meters, whatever their brand, and 
 - **New devices** don't become meters by themselves. The last reading of those it has sent is kept for 7 days, up to 50 channels, so that the user can choose.
 - **Several clamps that add to the total** must carry the same time when they are read at once, and come from the same source: the home's power is only added up between readings of the same moment.
 
+## Several servers
+
+One server does everything, and that is enough for a home. Several can share a database and split the work, with `--role` or the `ROLE` variable:
+
+| Role | Does |
+|---|---|
+| `all` (default) | Everything |
+| `api` | The web app and the API, without periodic jobs |
+| `ingestor` | Prices, readings, sending the price to Shelly, closing days and cleanup |
+| `nilm` | The appliance assistant |
+| `notify` | Notices, their delivery and the Telegram bot |
+
+- **One server per group:** `ingestor`, `nilm` and `notify` each have a lock in PostgreSQL (`pg_try_advisory_lock`). Only the server that holds it runs those jobs. The others try every 5 seconds, so any role can have a spare.
+- **Taking over:** the lock belongs to a connection. If the server closes, PostgreSQL frees it at once; if it vanishes from the network, after about 25 seconds.
+- **Losing the lock:** the server checks its connection every 5 seconds. If there is no answer in 5 more, it stops those jobs and waits for its turn again. If PostgreSQL closes the connection itself, two servers can overlap during those seconds. Notices and prices to Shelly are reserved in the database before they are sent, so they aren't repeated.
+- **Direct connection:** the lock doesn't work through a pooler in transaction mode, such as PgBouncer's.
+- **Limits:** versions before this one ignore the lock. And it only joins servers that share a database: two with different ones and the same configuration still clash on Telegram and on Shelly's limits. Attempts to log in and other requests are limited by each server on its own.
+- All of them need the same `APP_SECRET`, and at least one server must run each group.
+
 ## The advice in Hoy
 
 It looks for the next hours in the cheap band that cost at least 10% less than now. If there are none left today, it looks at tomorrow as soon as prices are out.

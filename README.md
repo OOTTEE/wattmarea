@@ -41,7 +41,7 @@ flowchart LR
     app --> mail[Email]
 ```
 
-- **A single service.** The API and the periodic jobs live in one Rust program, with PostgreSQL as its only dependency.
+- **A single service.** The API and the periodic jobs live in one Rust program, with PostgreSQL as its only dependency. If needed, several servers can [split the work](docs/how-it-works.md#several-servers).
 - **Exact money.** Costs are computed in decimal, not floating point, and the history keeps the taxes that applied at the time.
 - **Recognition without external AI.** The [algorithm](docs/appliance-detection.md) runs locally, can be explained and learns from your answers.
 - **Privacy.** Shelly keys are stored encrypted and tied to their account.

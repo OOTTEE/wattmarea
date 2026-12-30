@@ -69,7 +69,7 @@ Don't run two servers with the same configuration: they clash on Telegram and on
 | `src/main.rs`, `lib.rs`, `config.rs` | Startup, `AppState` and environment variables |
 | `src/account.rs`, `meters.rs` | The account with its zone and taxes; what a meter reads, whichever source it comes from |
 | `src/api/` | HTTP routes in `mod.rs`; one file per area. `openapi.rs` generates `docs/openapi.json` from them |
-| `src/jobs.rs` | Periodic jobs: prices, sending to Shelly, readings, notifications and cleanup |
+| `src/jobs/` | Periodic jobs, in the groups a server's role chooses: `ingestor` (prices, readings, sending to Shelly, cleanup), `nilm` (assistant) and `notify` (notices and bot). `mod.rs` has the roles and the lock that lets one server run each group |
 | `src/schema.rs` | Fixed lists of texts the API describes, such as the appliances |
 | `src/prices/` | Zones, day bounds, `PriceProvider` and PVPC |
 | `src/bill/` | Simulated bill; regulated prices are in the `regulated_prices` table |

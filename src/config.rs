@@ -3,9 +3,11 @@ use std::{env, net::SocketAddr, path::PathBuf};
 use anyhow::{Context, bail};
 use url::Url;
 
-use crate::shelly::local::LocalNetwork;
+use crate::{jobs::Role, shelly::local::LocalNetwork};
 
 pub struct Config {
+    /// What this server does: everything, unless several share the work.
+    pub role: Role,
     pub database_url: String,
     pub bind: SocketAddr,
     pub public_url: Url,
@@ -35,7 +37,8 @@ fn flag(name: &str, default: bool) -> anyhow::Result<bool> {
 }
 
 impl Config {
-    pub fn from_env() -> anyhow::Result<Self> {
+    /// `role`: the one in the command line, which comes before the variable.
+    pub fn from_env(role: Option<String>) -> anyhow::Result<Self> {
         let public_url: Url = var("PUBLIC_URL")
             .unwrap_or_else(|| "http://localhost:8090".into())
             .parse()
@@ -51,6 +54,7 @@ impl Config {
         .context("APP_SECRET must be 64 hexadecimal characters")?;
 
         Ok(Self {
+            role: role.or_else(|| var("ROLE")).map_or(Ok(Role::All), |v| v.parse())?,
             database_url: var("DATABASE_URL").context("DATABASE_URL is missing")?,
             bind: var("BIND")
                 .unwrap_or_else(|| "127.0.0.1:8090".into())
