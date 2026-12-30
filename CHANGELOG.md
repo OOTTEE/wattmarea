@@ -4,6 +4,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [se
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-30
+
 ### Added
 
 - «Gateways», in Ajustes. A [gateway](https://github.com/OOTTEE/wattmarea-gateway) is a program at home that reads the meters on your network and sends the readings, so the devices' passwords stay at home. Create one, add the meters it sends, or change a meter you already have to it without losing its history. Ajustes warns if it stops sending.
@@ -90,7 +92,8 @@ First numbered version. It gathers everything before it.
 - Simulated PVPC bill and full cost.
 - Appliance assistant, in testing.
 
-[Unreleased]: https://github.com/OOTTEE/wattmarea/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/OOTTEE/wattmarea/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/OOTTEE/wattmarea/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/OOTTEE/wattmarea/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/OOTTEE/wattmarea/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/OOTTEE/wattmarea/compare/v0.4.0...v0.4.1
