@@ -4,6 +4,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [se
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-31
+
 ### Added
 
 - The web app is also in English, with its dates and amounts. It follows the browser's language; it can be changed when signing in and in Settings → Your account (Ajustes → Tu cuenta), and is remembered in each browser.
@@ -121,7 +123,8 @@ First numbered version. It gathers everything before it.
 - Simulated PVPC bill and full cost.
 - Appliance assistant, in testing.
 
-[Unreleased]: https://github.com/OOTTEE/wattmarea/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/OOTTEE/wattmarea/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/OOTTEE/wattmarea/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/OOTTEE/wattmarea/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/OOTTEE/wattmarea/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/OOTTEE/wattmarea/compare/v0.5.0...v0.6.0
