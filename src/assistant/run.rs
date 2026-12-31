@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use super::{
     ASK_FROM, ASK_UNTIL, EDGE, EXPIRY, FIRST_WINDOW, MAX_QUESTIONS, Reply, VERSION, WINDOW, all_buttons,
-    buttons, called, classify, cycles, fridge, is_label, question, recognize, store,
+    buttons, called, classify, cycles, fridge, is_label, long, question, recognize, store,
 };
 use crate::{
     AppState,
@@ -211,6 +211,7 @@ pub async fn profile_menu(
     lang: Lang,
 ) -> anyhow::Result<Option<Vec<(String, String)>>> {
     let Some((owned, grouped)) = store::appliances_of(db, chat).await? else { return Ok(None) };
-    let has = |k: &str| owned.is_empty() || owned.iter().chain(&grouped).any(|o| o == k);
+    // A computer is on for hours: whatever is used meanwhile would be taken for it. It learns from the answers.
+    let has = |k: &str| k != long::KIND && (owned.is_empty() || owned.iter().chain(&grouped).any(|o| o == k));
     Ok(Some(classify::kinds().filter(|k| has(k)).map(|k| (called(k, lang), format!("p:{k}"))).collect()))
 }

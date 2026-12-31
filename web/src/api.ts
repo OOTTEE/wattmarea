@@ -93,6 +93,7 @@ export const APPLIANCES = {
   fridge: t("Nevera"),
   water_heater: t("Termo"),
   air: t("Aire o calefacción"),
+  computer: t("Ordenador"),
   other: t("Otro"),
 } as const satisfies Record<Appliance, string>;
 /** «Secadora, horno, microondas» */

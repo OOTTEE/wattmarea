@@ -15,7 +15,7 @@ export function Assistant({ hasMain }: { hasMain: boolean }) {
     <section className="panel">
       <h2>{t("Asistente de aparatos{0}", !data.ready && t(" (en pruebas)"))}</h2>
       <p className="muted">
-        {t("Reconoce aparatos que gastan más de 300 W por la forma de su consumo, y aprende cuando le dices qué eran. Lee la potencia cada 10 segundos. También estima la nevera por su ritmo de madrugada. Las lecturas se guardan 14 días y los usos encontrados, hasta que los borres: revelan cuándo hay actividad en casa. No salen de este servidor, salvo lo que pregunta por Telegram.")}
+        {t("Reconoce aparatos que gastan más de 300 W por la forma de su consumo y, si lo marcas, el ordenador de sobremesa cuando pasa horas encendido. Aprende cuando le dices qué eran. Lee la potencia cada 10 segundos. También estima la nevera por su ritmo de madrugada. Las lecturas se guardan 14 días y los usos encontrados, hasta que los borres: revelan cuándo hay actividad en casa. No salen de este servidor, salvo lo que pregunta por Telegram.")}
       </p>
       {!hasMain && <p className="muted">{t("Antes necesitas un medidor que sume al total de la casa.")}</p>}
       <span className="actions">
@@ -102,7 +102,7 @@ function Options(props: { data: AssistantStatus; reload: () => Promise<void> } &
         ))}
       </fieldset>
       <p className="muted small">
-        {t("Acierta más si solo marcas los que tienes. Sin marcar ninguno, los considera todos. Los que mide otra pinza se buscan solo en ella.")}
+        {t("Acierta más si solo marcas los que tienes. Sin marcar ninguno, los considera todos menos el ordenador. Los que mide otra pinza se buscan solo en ella.")}
       </p>
       <label className="field">
         <span>{t("Preguntar por Telegram a")}</span>

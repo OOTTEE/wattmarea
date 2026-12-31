@@ -5,6 +5,7 @@ pub mod detect;
 pub mod estimates;
 pub mod fridge;
 pub mod known;
+mod long;
 mod run;
 mod store;
 
@@ -28,7 +29,7 @@ pub use run::{ask, detect, estimate_fridge, press, profile_menu};
 pub use store::{estimates, hits, identified, progress, recent, recognized, set_label};
 
 /// Raise it when changing how it detects or classifies: all the stored readings are reviewed again.
-const VERSION: i32 = 1;
+const VERSION: i32 = 2;
 /// Readings reviewed on each pass.
 const WINDOW: TimeDelta = TimeDelta::hours(24);
 /// The first time, all the ones that are kept.
@@ -114,6 +115,7 @@ pub fn name(kind: &str) -> &'static str {
         "fridge" => "Nevera",
         "water_heater" => "Termo",
         "air" => "Aire o calefacción",
+        long::KIND => "Ordenador",
         _ => "Otro",
     }
 }
@@ -126,6 +128,12 @@ fn called(kind: &str, lang: Lang) -> String {
 /// What can be answered.
 pub fn is_label(kind: &str) -> bool {
     kind == "other" || classify::kinds().any(|k| k == kind)
+}
+
+/// Whether to look for an appliance given the ones marked in Ajustes. With none marked, all of them except
+/// the computer: other things have its shape, so it is only looked for where there is one.
+fn has(owned: &[String], kind: &str) -> bool {
+    if owned.is_empty() { kind != long::KIND } else { owned.iter().any(|o| o == kind) }
 }
 
 /// Power of a place with several appliances to recognize.
@@ -152,9 +160,7 @@ fn split(meters: &[Meter], owned: &[String], rows: &[(DateTime<Utc>, Uuid, f32)]
         |kind: &str| meters.iter().filter(now).any(|m| !m.main && m.appliances.iter().any(|a| a == kind));
     let mut house = Signal {
         device: None,
-        candidates: classify::kinds()
-            .filter(|k| !elsewhere(k) && (owned.is_empty() || owned.iter().any(|o| o == k)))
-            .collect(),
+        candidates: classify::kinds().filter(|k| !elsewhere(k) && has(owned, k)).collect(),
         samples: Vec::new(),
     };
     // With a single appliance there is nothing to guess: it is already seen separately.
@@ -320,7 +326,12 @@ fn cycles(sig: &Signal) -> Vec<Cycle> {
     let heats = detect::heats(&sig.samples);
     // On an appliance clamp, what uses little is also one of them.
     let quiet = if sig.device.is_some() { detect::quiet_runs(&sig.samples, &heats) } else { Vec::new() };
-    detect::cycles(heats, &sig.samples).into_iter().chain(quiet).filter(|c| c.wh() >= MIN_WH).collect()
+    let mut all: Vec<Cycle> = detect::cycles(heats, &sig.samples).into_iter().chain(quiet).collect();
+    if sig.device.is_none() && sig.candidates.contains(&long::KIND) {
+        all = long::add(all, long::runs(&sig.samples));
+    }
+    all.retain(|c| c.wh() >= MIN_WH);
+    all
 }
 
 /// Gives a name to the cycles of a place. What starts before `trusted` is left alone.
@@ -340,7 +351,9 @@ fn recognize(
             .filter(|e| !past || e.0 < c.start())
             .map(|(_, label, x)| (label.clone(), *x))
             .collect();
-        classify::classify(&x, &sig.candidates, &usable, c.cut(), c.cooled)
+        let mut candidates = sig.candidates.clone();
+        candidates.retain(|k| *k != long::KIND || long::fits(c, sig.device.is_some()));
+        classify::classify(&x, &candidates, &usable, c.cut(), c.cooled)
     };
     let mut found: Vec<Found> = cycles
         .into_iter()

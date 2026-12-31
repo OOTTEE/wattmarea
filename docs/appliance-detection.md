@@ -16,6 +16,7 @@ Each appliance leaves a shape in the power chart:
 | Oven | High power; if it lasts, regular pulses from the thermostat |
 | Hob | Many irregular changes, sometimes with several rings at once |
 | Microwave | A short pulse at just over 1,000 W |
+| Desktop computer | Hours at about 300 W more than before |
 
 The program looks for those shapes in five steps:
 
@@ -59,6 +60,15 @@ W
 - With more than 2 minutes without readings the use is marked as incomplete; with more than 15, it is closed.
 
 **Low-power appliances.** A heat pump dryer may not produce a 300 W step. On appliance clamps, any usage over 50 W for 10 minutes in a row is also looked for. This isn't done on the home's total: it would be confused with everything.
+
+**A desktop computer.** On the home's total it goes up little by little to a few hundred watts, so it has no 300 W step. What gives it away is how long it lasts. It is only looked for if it is marked in Ajustes, because other things have the same shape:
+
+- The power is looked at in blocks of 5 minutes, with a low value that skips the pulses of a hob or a kettle.
+- It starts when the level rises 150 to 600 W above the usual one of the previous 3 hours, and ends when it stays below half of that for 15 minutes.
+- It counts if it lasts between 90 minutes and 16 hours, with a typical rise of up to 500 W. A meal or a wash of up to an hour in the middle doesn't split it.
+- Its power is what it adds to the average of before and after, and has to be at least 180 W.
+
+A stretch can't use more than the whole home: if that lasts for 10 minutes, it was turned off without its drop being seen.
 
 ## 3. Form uses
 
@@ -152,7 +162,7 @@ When you answer what it was, the features of that use are stored as an example.
 - **«Otro» (other) teaches what not to confuse:** whatever looks more like that use than like your examples of other appliances tends towards "unknown".
 - Uses with missing readings don't serve as examples.
 
-**The best way to teach it** is `/perfilar` in Telegram: you choose the appliance, turn it on, and the next use is kept as an example. Avoid turning on anything else powerful at the same time.
+**The best way to teach it** is `/perfilar` in Telegram: you choose the appliance, turn it on, and the next use is kept as an example. Avoid turning on anything else powerful at the same time. The computer isn't there: it is on for hours, and whatever is used meanwhile would be taken for it. It learns from your answers.
 
 ## When it asks
 
@@ -195,7 +205,8 @@ What is confirmed, and what is recognized with 85% or more, appears in «En qué
 
 ## When it gets it wrong
 
-- **Low power.** On the home's total it doesn't see the TV, the lights or anything below 300 W, except the fridge.
+- **Low power.** On the home's total it doesn't see the TV, the lights or anything below 300 W, except the fridge and a computer in use for hours.
+- **A computer** used for less than an hour and a half, or idle at under 180 W, isn't seen. A small heater or a large TV with its lights can be taken for one.
 - **Similar heating elements.** A kettle, a ring and a water heater are almost identical; only the duration helps.
 - **A kettle while you cook** may end up inside the meal.
 - **Two appliances turned on at once**, within the same reading, may look like one.
@@ -212,6 +223,7 @@ The power factor, which tells motors from heating elements, is stored when Shell
 |---|---|
 | Separate places | `split`, in `src/assistant/mod.rs` |
 | Stretches | `heats` and `quiet_runs`, in `src/assistant/detect.rs` |
+| A computer | `runs`, in `src/assistant/long.rs` |
 | Uses | `cycles` and `join`, in `detect.rs`; `join_cooking` and `is_element`, in `mod.rs` |
 | Motor and ending | `motion`, `motor` and `cooled`, in `detect.rs` |
 | Features, profiles and confidence | `features`, `PRIORS` and `classify`, in `src/assistant/classify.rs` |
