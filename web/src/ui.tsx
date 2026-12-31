@@ -53,16 +53,19 @@ export function useAction() {
   return { busy, note, run };
 }
 
+export const LanguageOptions = () =>
+  LANGUAGES.map(([id, name]) => (
+    <option key={id} value={id} lang={id}>
+      {name}
+    </option>
+  ));
+
 export function LanguageSelect() {
   return (
     <label className="field">
       <span>{t("Idioma")}</span>
       <select value={language} onChange={(e) => setLanguage(e.target.value as Language)}>
-        {LANGUAGES.map(([id, name]) => (
-          <option key={id} value={id} lang={id}>
-            {name}
-          </option>
-        ))}
+        <LanguageOptions />
       </select>
     </label>
   );

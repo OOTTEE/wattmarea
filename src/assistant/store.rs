@@ -14,6 +14,7 @@ use super::{
 };
 use crate::{
     energy::{self, DeviceHour, HourCost},
+    lang::Lang,
     prices::Zone,
     usage,
 };
@@ -309,13 +310,14 @@ pub async fn set_label(db: &PgPool, user: Uuid, id: Uuid, label: Option<&str>) -
 pub(super) struct Asked {
     pub channel: Uuid,
     pub address: String,
+    pub language: Lang,
     pub zone: String,
     pub user_id: Uuid,
 }
 
 pub(super) async fn asked(db: &PgPool) -> sqlx::Result<Vec<Asked>> {
     sqlx::query_as(
-        "SELECT c.id AS channel, c.address, u.zone, u.id AS user_id
+        "SELECT c.id AS channel, c.address, c.language, u.zone, u.id AS user_id
          FROM users u JOIN notification_channels c ON c.id = u.assistant_channel AND c.user_id = u.id
          WHERE u.assistant_enabled AND c.kind = 'telegram' AND c.verified_at IS NOT NULL",
     )

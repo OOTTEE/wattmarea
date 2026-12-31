@@ -6,7 +6,10 @@ use anyhow::Context;
 use chrono::NaiveDate;
 use resvg::{tiny_skia, usvg};
 
-use crate::prices::Band;
+use crate::{
+    lang::{Lang, say},
+    prices::Band,
+};
 
 const W: f64 = 1000.0;
 const H: f64 = 560.0;
@@ -51,11 +54,11 @@ fn step(range: f64) -> f64 {
     [1.0, 2.0, 2.5, 5.0, 10.0].into_iter().find(|m| m * pow >= raw * 0.999).unwrap_or(10.0) * pow
 }
 
-fn number(v: f64, decimals: usize) -> String {
-    format!("{v:.decimals$}").replace('.', ",")
+fn number(v: f64, decimals: usize, lang: Lang) -> String {
+    lang.decimal(format!("{v:.decimals$}"))
 }
 
-fn svg(date: NaiveDate, bars: &[Bar]) -> String {
+fn svg(date: NaiveDate, bars: &[Bar], lang: Lang) -> String {
     let max = bars.iter().map(|b| b.value).fold(SCALE, f64::max);
     let min = bars.iter().map(|b| b.value).fold(0.0, f64::min);
     let st = if max > SCALE { step(max - min) } else { SCALE / 5.0 };
@@ -70,13 +73,24 @@ fn svg(date: NaiveDate, bars: &[Bar]) -> String {
     order.sort_by(|a, b| bars[*a].value.total_cmp(&bars[*b].value));
 
     let mut s = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" font-family="Liberation Sans"><rect width="{W}" height="{H}" fill="#ffffff"/><text x="24" y="44" font-size="28" font-weight="bold" fill="{INK}">Precio de la luz, {}</text><text x="24" y="76" font-size="18" fill="{MUTED}">€/kWh, con impuestos</text>"##,
-        date.format("%d/%m/%Y"),
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" font-family="Liberation Sans"><rect width="{W}" height="{H}" fill="#ffffff"/><text x="24" y="44" font-size="28" font-weight="bold" fill="{INK}">{}</text><text x="24" y="76" font-size="18" fill="{MUTED}">{}</text>"##,
+        say!(lang, "Precio de la luz, {}", "Electricity price, {}", date.format("%d/%m/%Y")),
+        say!(lang, "€/kWh, con impuestos", "€/kWh, with taxes"),
     );
-    for (i, (band, name)) in
-        [(Band::Low, "Barata"), (Band::Mid, "Media"), (Band::High, "Cara")].into_iter().enumerate()
+    // «Expensive» needs more room than «Cara».
+    let legend = match lang {
+        Lang::Es => 320.0,
+        Lang::En => 345.0,
+    };
+    for (i, (band, name)) in [
+        (Band::Low, say!(lang, "Barata", "Cheap")),
+        (Band::Mid, say!(lang, "Media", "Medium")),
+        (Band::High, say!(lang, "Cara", "Expensive")),
+    ]
+    .into_iter()
+    .enumerate()
     {
-        let lx = W - RIGHT - 320.0 + 112.0 * i as f64;
+        let lx = W - RIGHT - legend + 112.0 * i as f64;
         let _ = write!(
             s,
             r#"<rect x="{lx}" y="62" width="16" height="16" rx="3" fill="{}"/><text x="{}" y="76" font-size="18" fill="{MUTED}">{name}</text>"#,
@@ -100,7 +114,7 @@ fn svg(date: NaiveDate, bars: &[Bar]) -> String {
             y(v),
             LEFT - 10.0,
             y(v) + 5.0,
-            number(if v.abs() < 1e-9 { 0.0 } else { v }, decimals)
+            number(if v.abs() < 1e-9 { 0.0 } else { v }, decimals, lang)
         );
     }
     let every = (bars.len() / 8).max(1);
@@ -134,17 +148,18 @@ fn svg(date: NaiveDate, bars: &[Bar]) -> String {
             r##"<text x="{}" y="{}" font-size="18" font-weight="bold" text-anchor="middle" fill="{INK}" stroke="#ffffff" stroke-width="5" paint-order="stroke">{}</text>"##,
             (x(i) + bw / 2.0).clamp(LEFT + 30.0, W - RIGHT - 30.0),
             y(bars[i].value.max(0.0)) - 9.0,
-            number(bars[i].value, 4)
+            number(bars[i].value, 4, lang)
         );
     }
     s.push_str("</svg>");
     s
 }
 
-pub fn render(date: NaiveDate, bars: &[Bar]) -> anyhow::Result<Vec<u8>> {
+pub fn render(date: NaiveDate, bars: &[Bar], lang: Lang) -> anyhow::Result<Vec<u8>> {
     anyhow::ensure!(!bars.is_empty(), "there are no prices to draw");
     let resolvers = usvg::Resolvers { font: &*FONTS, ..Default::default() };
-    let tree = usvg::Tree::from_data(svg(date, bars).as_bytes(), &usvg::Options::default(), &resolvers)?;
+    let tree =
+        usvg::Tree::from_data(svg(date, bars, lang).as_bytes(), &usvg::Options::default(), &resolvers)?;
     let mut pixmap = tiny_skia::Pixmap::new(W as u32, H as u32).context("image size")?;
     resvg::render(&tree, tiny_skia::Transform::identity(), &mut pixmap.as_mut());
     Ok(pixmap.encode_png()?)
@@ -168,11 +183,11 @@ mod tests {
             bars(24, |_| -0.05),
             bars(96, |i| 0.2 + (i % 7) as f64 / 50.0),
         ] {
-            let text = svg(date, &b);
+            let text = svg(date, &b, Lang::Es);
             assert!(!text.contains("NaN") && !text.contains("inf"), "{text}");
-            assert!(render(date, &b).unwrap().starts_with(b"\x89PNG"));
+            assert!(render(date, &b, Lang::Es).unwrap().starts_with(b"\x89PNG"));
         }
-        assert!(render(date, &[]).is_err());
+        assert!(render(date, &[], Lang::Es).is_err());
     }
 
     #[test]
@@ -180,7 +195,7 @@ mod tests {
         let date = NaiveDate::from_ymd_opt(2026, 12, 25).unwrap();
         // The axis reaches 0.5 even if the day is cheap, and grows if needed.
         let top = |v: f64| {
-            let text = svg(date, &bars(24, |_| v));
+            let text = svg(date, &bars(24, |_| v), Lang::Es);
             ["0,5", "0,6", "0,8"].map(|t| text.contains(&format!(">{t}</text>")))
         };
         assert_eq!(top(0.05), [true, false, false]);
@@ -189,9 +204,23 @@ mod tests {
     }
 
     #[test]
+    fn each_language_has_its_texts_and_numbers() {
+        let date = NaiveDate::from_ymd_opt(2026, 12, 25).unwrap();
+        let has = |lang, texts: &[&str]| {
+            let svg = svg(date, &bars(24, |_| 0.1), lang);
+            texts.iter().all(|t| svg.contains(&format!(">{t}</text>")))
+        };
+        let es =
+            ["Precio de la luz, 25/12/2026", "€/kWh, con impuestos", "Barata", "Media", "Cara", "0,1000"];
+        let en =
+            ["Electricity price, 25/12/2026", "€/kWh, with taxes", "Cheap", "Medium", "Expensive", "0.1000"];
+        assert!(has(Lang::Es, &es) && has(Lang::En, &en));
+    }
+
+    #[test]
     fn text_is_drawn_with_the_bundled_font() {
         let date = NaiveDate::from_ymd_opt(2026, 12, 25).unwrap();
-        let png = render(date, &bars(24, |_| 0.1)).unwrap();
+        let png = render(date, &bars(24, |_| 0.1), Lang::Es).unwrap();
         let img = tiny_skia::Pixmap::decode_png(&png).unwrap();
         // Title area: without a font it would be blank.
         let dark = (20..400).any(|x| (20..50).any(|y| img.pixel(x, y).unwrap().red() < 60));

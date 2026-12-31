@@ -11,6 +11,8 @@ use rust_decimal::Decimal;
 use serde::Serialize;
 use utoipa::ToSchema;
 
+use crate::lang::{Lang, say};
+
 pub use store::PriceService;
 
 pub const ZONES: &[Zone] = &[
@@ -97,11 +99,11 @@ pub enum Band {
 }
 
 impl Band {
-    pub fn name(self) -> &'static str {
+    pub fn name(self, lang: Lang) -> String {
         match self {
-            Self::Low => "barata",
-            Self::Mid => "media",
-            Self::High => "cara",
+            Self::Low => say!(lang, "barata", "cheap"),
+            Self::Mid => say!(lang, "media", "medium"),
+            Self::High => say!(lang, "cara", "expensive"),
         }
     }
 }

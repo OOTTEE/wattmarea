@@ -310,6 +310,9 @@ nav .link {
   display: grid;
   overflow-wrap: anywhere;
 }
+.people select {
+  width: auto;
+}
 .people li.editing {
   display: block;
 }

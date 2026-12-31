@@ -17,7 +17,9 @@ export const en = {
   "Volver": "Back",
   "Nombre": "Name",
   "Idioma": "Language",
-  "Los correos y Telegram siguen en español.": "Emails and Telegram are still in Spanish.",
+  "El idioma de los avisos se elige para cada persona, en «Avisos».":
+    "The language of the notifications is chosen for each person, in “Notifications”.",
+  "Idioma de {0}": "Language of {0}",
   "día": "day",
   "días": "days",
   "hora": "hour",

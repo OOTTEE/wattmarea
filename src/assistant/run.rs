@@ -6,11 +6,12 @@ use uuid::Uuid;
 
 use super::{
     ASK_FROM, ASK_UNTIL, EDGE, EXPIRY, FIRST_WINDOW, MAX_QUESTIONS, Reply, VERSION, WINDOW, all_buttons,
-    buttons, classify, cycles, fridge, is_label, name, question, recognize, store,
+    buttons, called, classify, cycles, fridge, is_label, question, recognize, store,
 };
 use crate::{
     AppState,
     account::zone_of,
+    lang::{Lang, say},
     prices::{Zone, day_bounds},
 };
 
@@ -108,7 +109,9 @@ pub async fn ask(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<()> {
         if !store::save_question(&s.db, a.id, p.channel, now).await? {
             continue;
         }
-        if let Err(e) = tg.ask(&p.address, &question(&a, zone, now), &buttons(&a)).await {
+        if let Err(e) =
+            tg.ask(&p.address, &question(&a, zone, now, p.language), &buttons(&a, p.language)).await
+        {
             tracing::warn!(error = format!("{e:#}"), "could not ask about an appliance");
         }
     }
@@ -120,6 +123,7 @@ pub async fn press(
     s: &AppState,
     chat: &str,
     data: &str,
+    lang: Lang,
     now: DateTime<Utc>,
 ) -> anyhow::Result<Option<Reply>> {
     let mut parts = data.split(':');
@@ -132,30 +136,52 @@ pub async fn press(
             let row = store::question(&mut tx, id, chat).await?;
             let Some((asked, answered)) = row else { return Ok(None) };
             if answered {
-                return Ok(Some(String::from("Ya estaba respondida. Puedes corregirla en la web.").into()));
+                return Ok(Some(
+                    say!(
+                        lang,
+                        "Ya estaba respondida. Puedes corregirla en la web.",
+                        "It was already answered. You can correct it in the web app."
+                    )
+                    .into(),
+                ));
             }
             if now - asked > EXPIRY {
                 return Ok(Some(
-                    String::from("Esta pregunta ha caducado. Puedes responderla en la web.").into(),
+                    say!(
+                        lang,
+                        "Esta pregunta ha caducado. Puedes responderla en la web.",
+                        "This question has expired. You can answer it in the web app."
+                    )
+                    .into(),
                 ));
             }
             let (started, zone) = store::started(&mut tx, id).await?;
             let hour = started.with_timezone(&zone_of(&zone).tz).format("%H:%M");
             if kind == "more" {
                 return Ok(Some(Reply {
-                    text: format!("¿Qué era lo de las {hour}?"),
-                    buttons: all_buttons(id),
+                    text: say!(lang, "¿Qué era lo de las {hour}?", "What was it at {hour}?"),
+                    buttons: all_buttons(id, lang),
                 }));
             }
             store::save_answer(&mut tx, id, (kind != "skip").then_some(kind), now).await?;
             tx.commit().await?;
             Ok(Some(
                 match kind {
-                    "skip" => format!("Lo de las {hour} queda sin identificar."),
-                    "other" => format!("Anotado: lo de las {hour} era otro aparato."),
-                    k => format!(
+                    "skip" => say!(
+                        lang,
+                        "Lo de las {hour} queda sin identificar.",
+                        "What turned on at {hour} stays unidentified."
+                    ),
+                    "other" => say!(
+                        lang,
+                        "Anotado: lo de las {hour} era otro aparato.",
+                        "Noted: at {hour} it was another appliance."
+                    ),
+                    k => say!(
+                        lang,
                         "Anotado: lo de las {hour} era {}. Lo usaré como ejemplo.",
-                        name(k).to_lowercase()
+                        "Noted: at {hour} it was: {}. I'll use it as an example.",
+                        called(k, lang).to_lowercase()
                     ),
                 }
                 .into(),
@@ -163,10 +189,13 @@ pub async fn press(
         }
         (Some("p"), Some(kind), None) if is_label(kind) && kind != "other" => {
             Ok(store::announce(&s.db, chat, kind, now).await?.then(|| {
-                format!(
+                say!(
+                lang,
                 "Enciende ahora: {}. Usaré el siguiente ciclo como ejemplo. Evita encender otra cosa potente \
                      mientras tanto. Si no lo veo en 6 horas, lo olvido.",
-                name(kind).to_lowercase()
+                "Turn on now: {}. I'll use the next cycle as an example. Avoid turning on anything else \
+                     powerful meanwhile. If I don't see it in 6 hours, I'll forget it.",
+                called(kind, lang).to_lowercase()
             )
             .into()
             }))
@@ -176,8 +205,12 @@ pub async fn press(
 }
 
 /// Appliances that can be announced with /perfilar. `None` if the chat isn't the one chosen in Ajustes.
-pub async fn profile_menu(db: &PgPool, chat: &str) -> anyhow::Result<Option<Vec<(String, String)>>> {
+pub async fn profile_menu(
+    db: &PgPool,
+    chat: &str,
+    lang: Lang,
+) -> anyhow::Result<Option<Vec<(String, String)>>> {
     let Some((owned, grouped)) = store::appliances_of(db, chat).await? else { return Ok(None) };
     let has = |k: &str| owned.is_empty() || owned.iter().chain(&grouped).any(|o| o == k);
-    Ok(Some(classify::kinds().filter(|k| has(k)).map(|k| (name(k).into(), format!("p:{k}"))).collect()))
+    Ok(Some(classify::kinds().filter(|k| has(k)).map(|k| (called(k, lang), format!("p:{k}"))).collect()))
 }
