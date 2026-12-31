@@ -11,6 +11,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [se
 - The bot has its commands in English too: `/now`, `/today`, `/tomorrow`, `/spending`, `/teach`, `/help` and `/leave`. All of them work in both languages.
 - The API answers its messages in English when `Accept-Language` asks for it. Without that header, in Spanish as before.
 - The password can be changed in Ajustes → Tu cuenta (Settings → Your account), with the current one. It closes the other sessions and sends an email. The other sessions can also be closed without changing it.
+- Each account can test, add or move 20 meters, search the home network 5 times and compare 30 offers every ten minutes. Normal use doesn't reach it.
 
 ## [0.8.0] - 2026-12-30
 
