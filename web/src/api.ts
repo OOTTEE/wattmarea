@@ -28,6 +28,8 @@ export type {
   Meter,
   NewChannel,
   NewGateway,
+  PowerDay,
+  PowerUse,
   Price,
   PriceHistory,
   PriceView,

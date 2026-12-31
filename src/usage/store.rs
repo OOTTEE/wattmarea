@@ -7,7 +7,11 @@ use rust_decimal::Decimal;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::{DeviceUsage, HourPrices, Key, MIN_WATTS, Range, Step, Stored, timeline};
+use super::{
+    DeviceUsage, HourPrices, Key, MIN_WATTS, PowerUse, Range, Step, Stored,
+    power::{self, Meter, Readings},
+    timeline,
+};
 use crate::{
     assistant, energy,
     prices::{PricePoint, Zone},
@@ -85,4 +89,53 @@ pub async fn of(
         recognized: assistant::recognized(db, user, from, to).await?,
     };
     Ok(timeline(stored, prices, zone, range, (from, to)))
+}
+
+/// The home's average power in each minute of a day and the uses it is made of.
+pub async fn power(
+    db: &PgPool,
+    user: Uuid,
+    price_of: &HourPrices,
+    (from, to): (DateTime<Utc>, DateTime<Utc>),
+) -> anyhow::Result<(Vec<Option<f64>>, Vec<PowerUse>)> {
+    // The oldest meters were added at minus infinity, which doesn't fit in DateTime.
+    let meters: Vec<Meter> = sqlx::query_as(
+        "SELECT id, role = 'main' AS main, name, greatest(created_at, $2) AS since, retired_at AS until
+         FROM devices WHERE user_id = $1 AND created_at < $3 AND (retired_at IS NULL OR retired_at > $2)
+         ORDER BY name, id",
+    )
+    .bind(user)
+    .bind(from)
+    .bind(to)
+    .fetch_all(db)
+    .await?;
+    let ids: Vec<Uuid> = meters.iter().map(|m| m.id).collect();
+    // A gap of more than 15 minutes doesn't say when it was used.
+    let counted = sqlx::query_as(
+        "SELECT * FROM (
+             SELECT device_id AS device, taken_at AS t1, lag(taken_at) OVER w AS t0,
+                    total_wh - lag(total_wh) OVER w AS wh
+             FROM energy_samples
+             WHERE device_id = ANY($1) AND taken_at > $2 - interval '15 minutes'
+               AND taken_at < $3 + interval '15 minutes'
+             WINDOW w AS (PARTITION BY device_id ORDER BY taken_at)) s
+         WHERE t1 - t0 <= interval '15 minutes'",
+    )
+    .bind(&ids)
+    .bind(from)
+    .bind(to)
+    .fetch_all(db)
+    .await?;
+    let fast = sqlx::query_as(
+        "SELECT device_id, date_trunc('minute', taken_at) AS at, avg(power_w)::float8 FROM power_fine
+         WHERE device_id = ANY($1) AND taken_at >= $2 AND taken_at < $3 GROUP BY 1, 2",
+    )
+    .bind(&ids)
+    .bind(from)
+    .bind(to)
+    .fetch_all(db)
+    .await?;
+    let activations = assistant::during(db, user, from, to).await?;
+    let readings = Readings { meters, counted, fast, activations, price_of: price_of.clone() };
+    Ok(power::day(&readings, (from, to)))
 }

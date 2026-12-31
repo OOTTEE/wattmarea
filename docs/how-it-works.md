@@ -132,6 +132,17 @@ The timeline in «Aparatos» has one row per excluded clamp and covers from 24 h
 - Gaps of more than 15 minutes without readings are left blank.
 - Devices averaging less than 60 W in use, or 0.1 kWh each time, such as lights, share a row that can be expanded.
 
+## What was on in the power chart
+
+«Potencia y aparatos», in the day view of «Consumo», shares out the home's power minute by minute.
+
+- Each minute is the average of the fast readings, one every 10 seconds. On days when they are no longer kept, or without the assistant, it is the average between two readings of the counter, every 5 minutes: short peaks look lower.
+- A clamp's power belongs to the use the assistant sees in it. If there are two at once, it is shared by the power expected of each one; if there is none, it takes the clamp's name.
+- In the rest of the home each use takes the power the assistant gave it, never more than what is left after the clamps. What nobody explains, the fridge included, is «Resto de la casa»: together they always add up to the total.
+- Doubtful uses are drawn too: the likely ones lighter and between question marks, and the unknown ones hatched. They can be answered there. «En qué se va» still counts only the confirmed or sure ones, and only their moments of high power, so its figures can be somewhat lower.
+- Uses that don't reach 200 W, such as lights, stay in grey so as not to fill the chart with names. They appear when touching it and in its table.
+- The price of each hour is the one the account paid, with or without taxes as chosen above.
+
 ## Standby power
 
 - Each day's value is the 5th percentile of the home's power. Only finished days with more than 20 hours of readings count.

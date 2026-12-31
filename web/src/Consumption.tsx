@@ -131,9 +131,7 @@ function HistoryPanel({ taxes, full, period }: { taxes: boolean; full: boolean; 
             : t("No hay consumo guardado en este periodo.")}
         </p>
       )}
-      {"samples" in data && data.samples.length > 0 && (
-        <PowerChart samples={data.samples} from={data.from} to={data.to} timezone={data.timezone} />
-      )}
+      {"samples" in data && data.samples.length > 0 && <PowerChart date={data.date} taxes={taxes} />}
     </section>
   );
 }

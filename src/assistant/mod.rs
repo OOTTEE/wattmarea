@@ -26,7 +26,7 @@ use crate::{
 use classify::{Features, LIKELY, UNKNOWN};
 use detect::{Cycle, Heat, Sample};
 pub use run::{ask, detect, estimate_fridge, press, profile_menu};
-pub use store::{estimates, hits, identified, progress, recent, recognized, set_label};
+pub use store::{during, estimates, hits, identified, progress, recent, recognized, set_label};
 
 /// Raise it when changing how it detects or classifies: all the stored readings are reviewed again.
 const VERSION: i32 = 2;
@@ -93,6 +93,14 @@ pub struct Activation {
     /// What a person said.
     #[schema(value_type = Option<Appliance>)]
     pub label: Option<String>,
+}
+
+/// A use and the clamp it was seen in. Without it, in the rest of the home.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct Placed {
+    pub device_id: Option<Uuid>,
+    #[sqlx(flatten)]
+    pub activation: Activation,
 }
 
 impl Activation {

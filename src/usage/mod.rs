@@ -1,5 +1,6 @@
 //! When each excluded clamp is used: stretches of use for the timeline.
 
+mod power;
 mod store;
 
 use std::collections::{BTreeMap, HashMap};
@@ -19,7 +20,8 @@ use crate::{
     prices::{Band, PricePoint, Zone, day_bounds},
     tariff,
 };
-pub use store::{hour_prices, of};
+pub use power::{PowerUse, UseState};
+pub use store::{hour_prices, of, power};
 
 /// Average power from which it counts as in use. Below it is idle: clocks, indicator lights.
 pub const MIN_WATTS: f64 = 10.0;
@@ -212,7 +214,7 @@ pub struct DeviceUsage {
 }
 
 /// Band of each hour, compared with the others in its day.
-fn hour_bands(prices: &[PricePoint], zone: &Zone) -> HashMap<DateTime<Utc>, Option<Band>> {
+pub fn hour_bands(prices: &[PricePoint], zone: &Zone) -> HashMap<DateTime<Utc>, Option<Band>> {
     prices
         .chunk_by(|a, b| zone.today(a.starts_at) == zone.today(b.starts_at))
         .flat_map(|day| day.iter().map(|p| p.starts_at).zip(tariff::bands(day)))

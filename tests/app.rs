@@ -2759,6 +2759,88 @@ async fn detected_appliances_come_out_of_the_rest_of_the_house(db: PgPool) {
     assert!((kwh(&dish["total"]) - (0.1 + 0.2275)).abs() < 0.005, "{dish}");
 }
 
+#[sqlx::test]
+async fn the_power_of_a_day_says_what_was_on_and_its_price(db: PgPool) {
+    let (_tg, s, app, u, main, cookie) = assistant_home(&db).await;
+    let plug: Uuid = sqlx::query_scalar(
+        "INSERT INTO devices (user_id, source_id, external_id, channel, name, role, appliances, created_at)
+         VALUES ($1, (SELECT id FROM sources WHERE user_id = $1), 'x', 1, 'Termo', 'sub', '{water_heater}', '-infinity')
+         RETURNING id",
+    )
+    .bind(u)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    seed_prices(&s, day(20)).await;
+    let start = at(20, 1, 0, 0);
+    fine(&db, main, start, DISHWASHER, 14_400).await;
+    fine(&db, plug, start, &[(0, 0.0), (600, 50.0), (1200, 0.0)], 14_400).await;
+    assistant::detect(&s, at(20, 5, 0, 0)).await.unwrap();
+    // Later there are only the counter's readings: 25 Wh in five minutes, 300 W.
+    for (m, wh) in [(0, 1000.0), (5, 1025.0)] {
+        sqlx::query(
+            "INSERT INTO energy_samples (device_id, taken_at, total_wh, power_w) VALUES ($1, $2, $3, 9)",
+        )
+        .bind(main)
+        .bind(at(20, 12, m, 0))
+        .bind(wh)
+        .execute(&db)
+        .await
+        .unwrap();
+    }
+    let get = async |c: &str, uri: &str| call(&app, Method::GET, uri, c, Value::Null).await;
+    let uri = "/api/energy/power?date=2026-12-20";
+    let r = get(&cookie, uri).await.body;
+    let watts = r["watts"].as_array().unwrap();
+    // The day starts at 23:00 UTC of the 19th.
+    let minute = |t: DateTime<Utc>| (t - at(19, 23, 0, 0)).num_minutes() as usize;
+    assert_eq!(watts.len(), 1440);
+    assert_eq!(
+        (&watts[minute(at(20, 12, 2, 0))], &watts[minute(at(20, 12, 5, 0))]),
+        (&json!(300.0), &Value::Null)
+    );
+
+    let uses = r["uses"].as_array().unwrap();
+    let find = |state: &str| uses.iter().find(|x| x["state"] == state);
+    let heater = find("measured").unwrap();
+    assert_eq!((&heater["meter"], &heater["activation"]), (&json!("Termo"), &Value::Null));
+    assert!((heater["kwh"].as_f64().unwrap() - 50.0 / 6000.0).abs() < 1e-6, "{heater}");
+    let found = uses.iter().find(|x| !x["activation"].is_null()).unwrap();
+    // Everything that is on fits in the home's power.
+    for (i, total) in watts.iter().enumerate().filter(|(_, w)| !w.is_null()) {
+        let sum: f64 = uses
+            .iter()
+            .map(|x| {
+                i.checked_sub(x["first"].as_u64().unwrap() as usize)
+                    .and_then(|k| x["watts"][k].as_f64())
+                    .unwrap_or_default()
+            })
+            .sum();
+        assert!(sum <= total.as_f64().unwrap() + 0.2, "minute {i}: {sum} of {total}");
+    }
+    let prices = r["prices"].as_array().unwrap();
+    assert_eq!(
+        (prices.len(), &prices[2]["at"], &prices[2]["price_base"]),
+        (24, &json!("2026-12-20T01:00:00Z"), &json!(0.102))
+    );
+    assert!(prices[2]["price"].as_f64() > prices[2]["price_base"].as_f64() && !prices[2]["band"].is_null());
+
+    // What a person answers gives it its name.
+    let id = found["activation"].as_str().unwrap();
+    let put = format!("/api/assistant/activations/{id}");
+    assert_eq!(call(&app, Method::PUT, &put, &cookie, json!({"kind": "dishwasher"})).await.status, 204);
+    let r = get(&cookie, uri).await.body;
+    let named = r["uses"].as_array().unwrap().iter().find(|x| x["activation"] == id).unwrap().clone();
+    assert_eq!((&named["kind"], &named["state"]), (&json!("dishwasher"), &json!("confirmed")));
+
+    user(&db, "b@example.com").await;
+    let other = login(&app, "b@example.com").await;
+    let r = get(&other, uri).await.body;
+    assert_eq!(r["uses"], json!([]));
+    assert!(r["watts"].as_array().unwrap().iter().all(Value::is_null));
+    assert_eq!(get(&cookie, "/api/energy/power?date=1999-01-01").await.status, 400);
+}
+
 /// It has every day except the 10th, and counts the requests.
 struct Archive(std::sync::Arc<std::sync::Mutex<Vec<NaiveDate>>>);
 #[async_trait::async_trait]

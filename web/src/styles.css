@@ -7,6 +7,8 @@
   --line: #e4e6ea;
   /* Usage. It isn't any of the three price colors. */
   --series: #6b3fa0;
+  /* The rest of the home, next to the appliances. */
+  --rest: #c3c7cd;
   --low: #257de0;
   --mid: #f2a600;
   /* Yellow barely stands out on white: it has a border. */
@@ -25,6 +27,7 @@
     --muted: #a3a3a3;
     --line: #333333;
     --series: #b79cf0;
+    --rest: #555a61;
     --low: #338ced;
     --mid: #d28e05;
     --mid-edge: #d28e05;
@@ -967,4 +970,114 @@ dt.capital {
 }
 .small-lane .lane-name .muted {
   margin-left: 1.3em;
+}
+
+/* A day's power, with what was on. */
+.readout {
+  min-height: 80px;
+  font-variant-numeric: tabular-nums;
+}
+.readout strong {
+  font-size: 1.35rem;
+}
+.swatch.use-sure,
+.swatch.use-likely {
+  background: var(--series);
+}
+.swatch.use-likely {
+  opacity: 0.45;
+}
+.swatch.use-unknown {
+  background: repeating-linear-gradient(45deg, var(--muted) 0 2px, transparent 2px 5px);
+  border: 1px solid var(--muted);
+}
+.swatch.use-rest {
+  background: var(--rest);
+}
+path.use-sure,
+path.use-likely {
+  fill: var(--series);
+}
+path.use-likely {
+  opacity: 0.45;
+}
+path.use-rest {
+  fill: var(--rest);
+}
+.hatch {
+  fill: var(--muted);
+}
+.plot .cross.now {
+  stroke: var(--ink);
+}
+.plot .use-name text {
+  font-size: 13px;
+  font-weight: 600;
+  fill: var(--ink);
+  /* It stays readable over the lines of the other names. */
+  paint-order: stroke;
+  stroke: var(--surface);
+  stroke-width: 5px;
+}
+.use-name circle {
+  fill: var(--surface);
+  stroke: var(--ink);
+}
+.ask-use {
+  cursor: pointer;
+  text-decoration: underline;
+}
+.power .legend {
+  margin: 8px 0;
+}
+.power-uses {
+  padding: 0;
+  margin: 0;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+  list-style: none;
+}
+.power-uses li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 80px 72px;
+  gap: 4px 8px;
+  align-items: center;
+  min-height: 40px;
+  padding: 4px 0;
+  border-top: 1px solid var(--line);
+}
+.power-uses li > span:nth-of-type(2),
+.power-uses li > span:nth-of-type(3) {
+  text-align: right;
+}
+.power-uses .link {
+  font-weight: 600;
+  color: var(--ink);
+}
+.power-uses .number {
+  display: none;
+}
+.answer-use {
+  grid-column: 1 / -1;
+  max-width: 320px;
+  padding-bottom: 8px;
+}
+@media (max-width: 620px) {
+  .power-uses li {
+    grid-template-columns: 22px minmax(0, 1fr) 72px 56px;
+    min-height: 44px;
+  }
+  .power-uses .number {
+    display: block;
+    width: 21px;
+    height: 21px;
+    font-size: 12px;
+    line-height: 19px;
+    text-align: center;
+    border: 1px solid var(--ink);
+    border-radius: 50%;
+  }
+  .power-uses .when {
+    display: inline-block;
+  }
 }
