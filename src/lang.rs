@@ -30,6 +30,7 @@ const ENGLISH: &[(&str, &str)] = &[
     ("El enlace no es válido o ha caducado.", "The link isn't valid or has expired."),
     ("El enlace no es válido.", "The link isn't valid."),
     ("Mail o contraseña incorrectos.", "Wrong email or password."),
+    ("La contraseña actual no es correcta.", "The current password isn't right."),
     ("La zona no existe.", "The zone doesn't exist."),
     ("Los impuestos deben estar entre 0 y 100 %.", "Taxes must be between 0 and 100%."),
     ("España: Península y Baleares", "Spain: mainland and Balearic Islands"),
