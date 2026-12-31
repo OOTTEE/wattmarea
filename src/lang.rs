@@ -1,16 +1,32 @@
-//! Language of what the API answers for someone to read. The code writes it in Spanish and this
-//! translates it on the way out, so that what is stored doesn't depend on who caused it.
-//! Emails and Telegram don't go through here.
+//! Languages of what someone reads. The API writes its messages in Spanish and this translates them on
+//! the way out, so that what is stored doesn't depend on who caused it. Emails and Telegram are written
+//! with `say!`, with both languages together.
 
 use std::{borrow::Cow, convert::Infallible};
 
 use axum::http::{HeaderMap, header, request::Parts};
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize, sqlx::Type, ToSchema)]
+#[serde(rename_all = "lowercase")]
+#[sqlx(type_name = "text", rename_all = "lowercase")]
+#[schema(as = Language)]
 pub enum Lang {
     Es,
     En,
 }
+
+/// `format!` with a text for each language: without one of them it doesn't compile.
+macro_rules! say {
+    ($lang:expr, $es:literal, $en:literal $(, $($value:tt)*)?) => {
+        match $lang {
+            $crate::lang::Lang::Es => format!($es $(, $($value)*)?),
+            $crate::lang::Lang::En => format!($en $(, $($value)*)?),
+        }
+    };
+}
+pub(crate) use say;
 
 /// Spanish and English. `{}` is a piece that changes: a number, an address...
 const ENGLISH: &[(&str, &str)] = &[
@@ -183,9 +199,22 @@ impl Lang {
     /// The first one the client asks for. Without the header, Spanish: it is what the API always answered.
     pub fn of(headers: &HeaderMap) -> Self {
         let first = headers.get(header::ACCEPT_LANGUAGE).and_then(|v| v.to_str().ok()).unwrap_or_default();
-        match first.trim_start().get(..2) {
+        Self::of_tag(first.trim_start())
+    }
+
+    /// From a tag such as «en-GB».
+    pub fn of_tag(tag: &str) -> Self {
+        match tag.get(..2) {
             Some(l) if l.eq_ignore_ascii_case("en") => Self::En,
             _ => Self::Es,
+        }
+    }
+
+    /// A number written with a point, with the decimal mark of this language.
+    pub fn decimal(self, number: String) -> String {
+        match self {
+            Self::Es => number.replace('.', ","),
+            Self::En => number,
         }
     }
 

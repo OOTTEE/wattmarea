@@ -18,6 +18,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::{
+    lang::{Lang, say},
     prices::Zone,
     schema::{Appliance, Guess},
 };
@@ -115,6 +116,11 @@ pub fn name(kind: &str) -> &'static str {
         "air" => "Aire o calefacción",
         _ => "Otro",
     }
+}
+
+/// How an appliance is called in the messages.
+fn called(kind: &str, lang: Lang) -> String {
+    lang.text(name(kind)).into_owned()
 }
 
 /// What can be answered.
@@ -411,13 +417,13 @@ impl Progress {
 }
 
 /// «2 veces, 15 min en total, a unos 2.050 W»
-pub fn describe(a: &Activation) -> String {
+fn describe(a: &Activation, lang: Lang) -> String {
     let secs = |h: &Span| (h.to - h.from).num_seconds();
     let heats: Vec<&Span> = a.heats.iter().filter(|h| !h.motor).collect();
     let total: i64 = heats.iter().map(|h| secs(h)).sum();
     let watts = heats.iter().map(|h| h.watts * secs(h) as f64).sum::<f64>() / total.max(1) as f64;
     let minutes = |secs: i64| match (secs + 30) / 60 {
-        0 => "menos de 1 min".to_owned(),
+        0 => say!(lang, "menos de 1 min", "less than 1 min"),
         m if m < 60 => format!("{m} min"),
         m => format!("{} h {} min", m / 60, m % 60),
     };
@@ -425,49 +431,67 @@ pub fn describe(a: &Activation) -> String {
     // Rounded to 50 W: more detail doesn't help to remember what it was.
     let watts = (watts / 50.0).round() * 50.0;
     let text = match heats.len() {
-        1 => format!("{long} a unos {watts:.0} W"),
-        n => format!("{n} veces, {long} en total, a unos {watts:.0} W"),
+        1 => say!(lang, "{long} a unos {watts:.0} W", "{long} at about {watts:.0} W"),
+        n => say!(
+            lang,
+            "{n} veces, {long} en total, a unos {watts:.0} W",
+            "{n} times, {long} in total, at about {watts:.0} W"
+        ),
     };
     match a.heats.iter().find(|h| h.motor) {
-        Some(m) => format!("{text}, y {} más de motor", minutes(secs(m))),
+        Some(m) => say!(lang, "{text}, y {} más de motor", "{text}, and {} more of motor", minutes(secs(m))),
         None => text,
     }
 }
 
-fn question(a: &Activation, zone: &Zone, now: DateTime<Utc>) -> String {
+fn question(a: &Activation, zone: &Zone, now: DateTime<Utc>, lang: Lang) -> String {
     let start = a.started_at.with_timezone(&zone.tz);
-    let when = if start.date_naive() == zone.today(now) { "Hoy" } else { "Ayer" };
-    let place = a.meter.as_ref().map(|m| format!(" en «{m}»")).unwrap_or_default();
-    let guess = a.best().map(|(k, p)| format!("\n\nCreo que era: {} ({:.0} %).", name(k), p * 100.0));
-    format!(
+    let when = if start.date_naive() == zone.today(now) {
+        say!(lang, "Hoy", "Today")
+    } else {
+        say!(lang, "Ayer", "Yesterday")
+    };
+    let place = a.meter.as_ref().map(|m| say!(lang, " en «{m}»", " on “{m}”")).unwrap_or_default();
+    let guess = a.best().map(|(k, p)| {
+        say!(
+            lang,
+            "\n\nCreo que era: {} ({:.0} %).",
+            "\n\nI think it was: {} ({:.0}%).",
+            called(k, lang),
+            p * 100.0
+        )
+    });
+    say!(
+        lang,
         "{when} a las {} se encendió algo{place}: {}.{}\n\n¿Qué era?",
+        "{when} at {} something turned on{place}: {}.{}\n\nWhat was it?",
         start.format("%H:%M"),
-        describe(a),
+        describe(a, lang),
         guess.unwrap_or_default()
     )
 }
 
 /// The three most likely and the rest of the list behind «Otro».
-fn buttons(a: &Activation) -> Vec<(String, String)> {
+fn buttons(a: &Activation, lang: Lang) -> Vec<(String, String)> {
     let data = |k: &str| format!("a:{}:{k}", a.id);
     let mut out: Vec<_> = a
         .guesses
         .iter()
         .filter(|g| g.0 != UNKNOWN)
         .take(3)
-        .map(|g| (name(&g.0).to_owned(), data(&g.0)))
+        .map(|g| (called(&g.0, lang), data(&g.0)))
         .collect();
-    out.push(("Otro…".into(), data("more")));
-    out.push(("No lo sé".into(), data("skip")));
+    out.push((say!(lang, "Otro…", "Other…"), data("more")));
+    out.push((say!(lang, "No lo sé", "I don't know"), data("skip")));
     out
 }
 
 /// Every appliance: it may be one that isn't marked in Ajustes.
-fn all_buttons(id: Uuid) -> Vec<(String, String)> {
+fn all_buttons(id: Uuid, lang: Lang) -> Vec<(String, String)> {
     let data = |k: &str| format!("a:{id}:{k}");
-    let mut out: Vec<_> = classify::kinds().map(|k| (name(k).to_owned(), data(k))).collect();
-    out.push(("Ninguno de estos".into(), data("other")));
-    out.push(("No lo sé".into(), data("skip")));
+    let mut out: Vec<_> = classify::kinds().map(|k| (called(k, lang), data(k))).collect();
+    out.push((say!(lang, "Ninguno de estos", "None of these"), data("other")));
+    out.push((say!(lang, "No lo sé", "I don't know"), data("skip")));
     out
 }
 

@@ -49,9 +49,9 @@ Texts are written in Spanish where they are used, and that text is the key of it
 
 - **Web app:** `t("Faltan {0} días", n)`. The English is in `web/src/en.ts`; without it, the web app doesn't compile. Use whole sentences: the order of the words changes between languages.
 - **API messages:** the code writes them in Spanish and `src/lang.rs` translates them on the way out, following `Accept-Language`. A test fails if one is missing.
-- **Emails and Telegram:** only in Spanish for now.
+- **Emails and Telegram:** `say!(lang, "Hoy", "Today")`, with both texts together; without one of them the server doesn't compile. Notifications and the bot use the language chosen for each person (`notification_channels.language`); account emails, the one of the request.
 
-To add a language: another file like `en.ts` and its entry in `web/src/i18n.ts`, and another column in `src/lang.rs`.
+To add a language: another file like `en.ts` and its entry in `web/src/i18n.ts`, another column in `src/lang.rs`, another text in each `say!` and its code in the check of `notification_channels.language`.
 
 ## Propose a change
 

@@ -10,7 +10,10 @@ use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 
 use super::{Message, Notifier};
-use crate::assistant::Reply;
+use crate::{
+    assistant::Reply,
+    lang::{Lang, say},
+};
 
 pub struct Telegram {
     http: reqwest::Client,
@@ -58,10 +61,16 @@ impl Telegram {
             .map(String::as_str)
     }
 
-    /// Publishes the command menu that Telegram shows.
-    pub async fn set_commands(&self, commands: &[(&str, &str)]) -> anyhow::Result<()> {
+    /// Publishes the command menu that Telegram shows. Without a language, to whoever has no menu of theirs.
+    pub async fn set_commands(
+        &self,
+        commands: &[(&str, &str)],
+        language: Option<&str>,
+    ) -> anyhow::Result<()> {
         let list: Vec<_> = commands.iter().map(|(c, d)| json!({ "command": c, "description": d })).collect();
-        self.call("setMyCommands", json!({ "commands": list })).await.map(drop)
+        self.call("setMyCommands", json!({ "commands": list, "language_code": language.unwrap_or_default() }))
+            .await
+            .map(drop)
     }
 
     /// Waits for new messages.
@@ -79,8 +88,10 @@ impl Telegram {
                 let msg = &u["message"];
                 let private = msg["chat"]["type"] == "private";
                 let press = &u["callback_query"];
+                let from = if press.is_null() { &msg["from"] } else { &press["from"] };
                 Ok(Update {
                     id: u["update_id"].as_i64().context("update_id")?,
+                    lang: Lang::of_tag(from["language_code"].as_str().unwrap_or_default()),
                     private_text: msg["chat"]["id"]
                         .as_i64()
                         .zip(msg["text"].as_str())
@@ -107,8 +118,11 @@ impl Telegram {
     }
 
     /// Closes the pressed button and replaces the question.
-    pub async fn answer_press(&self, p: &Press, reply: Option<&Reply>) -> anyhow::Result<()> {
-        let note = if reply.is_some() { "" } else { "Este botón ya no sirve." };
+    pub async fn answer_press(&self, p: &Press, reply: Option<&Reply>, lang: Lang) -> anyhow::Result<()> {
+        let note = match reply {
+            Some(_) => String::new(),
+            None => say!(lang, "Este botón ya no sirve.", "This button no longer works."),
+        };
         self.call("answerCallbackQuery", json!({ "callback_query_id": p.id, "text": note })).await?;
         if let Some(r) = reply {
             let mut payload = json!({ "chat_id": p.chat, "message_id": p.message, "text": r.text });
@@ -138,6 +152,8 @@ pub struct Press {
 
 pub struct Update {
     pub id: i64,
+    /// The one in the person's Telegram app.
+    pub lang: Lang,
     /// Chat and text, only in private conversations.
     pub private_text: Option<(String, String)>,
     pub press: Option<Press>,
@@ -151,7 +167,7 @@ impl Notifier for Telegram {
         if let Some(png) = &msg.image {
             let mut form = Form::new()
                 .text("chat_id", address.to_owned())
-                .part("photo", Part::bytes(png.clone()).file_name("precios.png").mime_str("image/png")?);
+                .part("photo", Part::bytes(png.clone()).file_name("wattmarea.png").mime_str("image/png")?);
             if fits {
                 form = form.text("caption", msg.body.clone());
             }

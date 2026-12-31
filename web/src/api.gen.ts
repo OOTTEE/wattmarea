@@ -220,7 +220,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Changes the name of a recipient and what they receive. */
+        /** Changes the name of a recipient, what they receive and in which language. */
         put: operations["update_channel"];
         post?: never;
         /** Removes a recipient. */
@@ -1152,6 +1152,8 @@ export interface components {
             kind?: components["schemas"]["Appliance"] | null;
         };
         /** @enum {string} */
+        Language: "es" | "en";
+        /** @enum {string} */
         LineKind: "peak" | "flat" | "valley" | "margin" | "market" | "fixed" | "peak_price" | "flat_price" | "valley_price";
         LocalAccess: {
             address: string;
@@ -1234,6 +1236,7 @@ export interface components {
         NewRecipient: {
             email?: string | null;
             kind: components["schemas"]["RecipientKind"];
+            language?: components["schemas"]["Language"] | null;
             name: string;
             receives_prices: boolean;
             receives_spending: boolean;
@@ -1445,6 +1448,7 @@ export interface components {
             /** Format: uuid */
             id: string;
             kind: components["schemas"]["RecipientKind"];
+            language: components["schemas"]["Language"];
             name: string;
             receives_prices: boolean;
             receives_spending: boolean;
@@ -1453,6 +1457,7 @@ export interface components {
         /** @enum {string} */
         RecipientKind: "email" | "telegram";
         RecipientPreferences: {
+            language?: components["schemas"]["Language"] | null;
             name: string;
             receives_prices: boolean;
             receives_spending: boolean;
@@ -1667,6 +1672,7 @@ export type Identified = components['schemas']['Identified'];
 export type Ingested = components['schemas']['Ingested'];
 export type Invitation = components['schemas']['Invitation'];
 export type Label = components['schemas']['Label'];
+export type Language = components['schemas']['Language'];
 export type LineKind = components['schemas']['LineKind'];
 export type LocalAccess = components['schemas']['LocalAccess'];
 export type Me = components['schemas']['Me'];

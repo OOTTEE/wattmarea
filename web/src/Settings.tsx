@@ -203,7 +203,7 @@ export function Settings({ me, reloadMe, logout }: { me: Me; reloadMe: () => voi
         <h2>{t("Tu cuenta")}</h2>
         <p className="muted">{me.email}</p>
         <LanguageSelect />
-        <p className="muted small">{t("Los correos y Telegram siguen en español.")}</p>
+        <p className="muted small">{t("El idioma de los avisos se elige para cada persona, en «Avisos».")}</p>
         <Security email={me.email} />
         <button className="quiet" disabled={busy} onClick={() => run(logout)}>
           {t("Salir")}

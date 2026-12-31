@@ -6,7 +6,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [se
 
 ### Added
 
-- The web app is also in English, with its dates and amounts. It follows the browser's language; it can be changed when signing in and in Settings → Your account (Ajustes → Tu cuenta), and is remembered in each browser. Emails and Telegram are still in Spanish.
+- The web app is also in English, with its dates and amounts. It follows the browser's language; it can be changed when signing in and in Settings → Your account (Ajustes → Tu cuenta), and is remembered in each browser.
+- Notifications by email and Telegram, and the bot, are also in English. The language is chosen for each person in Ajustes → Avisos (Settings → Notifications); whoever already received them still gets them in Spanish. Account emails follow the language of the web app.
+- The bot has its commands in English too: `/now`, `/today`, `/tomorrow`, `/spending`, `/teach`, `/help` and `/leave`. All of them work in both languages.
 - The API answers its messages in English when `Accept-Language` asks for it. Without that header, in Spanish as before.
 - The password can be changed in Ajustes → Tu cuenta (Settings → Your account), with the current one. It closes the other sessions and sends an email. The other sessions can also be closed without changing it.
 

@@ -18,6 +18,7 @@ use crate::{
     account::User,
     crypto,
     error::{AppError, AppResult},
+    lang::{Lang, say},
     notify::{Message, Notifier, add_leave_link},
     schema::RecipientKind,
 };
@@ -35,6 +36,7 @@ struct Recipient {
     email: Option<String>,
     receives_prices: bool,
     receives_spending: bool,
+    language: Lang,
     verified: bool,
 }
 
@@ -57,7 +59,7 @@ pub struct Channels {
 pub async fn list(user: User, State(s): State<AppState>) -> AppResult<Json<Channels>> {
     let recipients: Vec<Recipient> = sqlx::query_as(
         "SELECT id, kind, name, CASE WHEN kind = 'email' THEN address END AS email,
-                receives_prices, receives_spending, verified_at IS NOT NULL AS verified
+                receives_prices, receives_spending, language, verified_at IS NOT NULL AS verified
          FROM notification_channels WHERE user_id = $1 ORDER BY name, id",
     )
     .bind(user.id)
@@ -86,6 +88,8 @@ pub struct NewRecipient {
     email: Option<String>,
     receives_prices: bool,
     receives_spending: bool,
+    /// If missing, the one in `Accept-Language`.
+    language: Option<Lang>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -109,8 +113,10 @@ pub struct NewChannel {
 pub async fn create(
     user: User,
     State(s): State<AppState>,
+    lang: Lang,
     Json(r): Json<NewRecipient>,
 ) -> AppResult<Json<NewChannel>> {
+    let lang = r.language.unwrap_or(lang);
     let name = clean_name(&r.name)?;
     let address = match r.kind.as_str() {
         "email" => Some(auth::clean_email(r.email.as_deref().unwrap_or_default())?),
@@ -132,8 +138,8 @@ pub async fn create(
     }
     let id: Option<Uuid> = sqlx::query_scalar(
         "INSERT INTO notification_channels
-           (user_id, kind, name, address, receives_prices, receives_spending, verified_at)
-         VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $7 THEN now() END)
+           (user_id, kind, name, address, receives_prices, receives_spending, language, verified_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, CASE WHEN $8 THEN now() END)
          ON CONFLICT DO NOTHING RETURNING id",
     )
     .bind(user.id)
@@ -142,6 +148,7 @@ pub async fn create(
     .bind(&address)
     .bind(r.receives_prices)
     .bind(r.receives_spending)
+    .bind(lang)
     .bind(verified)
     .fetch_optional(&mut *tx)
     .await?;
@@ -150,12 +157,18 @@ pub async fn create(
     if verified {
         return Ok(Json(NewChannel { id, url: None }));
     }
-    let url = invite_to(&s, &user, id, address.as_deref()).await?;
+    let url = invite_to(&s, &user, id, address.as_deref(), lang).await?;
     Ok(Json(NewChannel { id, url: Some(url) }))
 }
 
 /// Creates an invitation. For Telegram it returns the link; for email, it sends it.
-async fn invite_to(s: &AppState, user: &User, id: Uuid, email: Option<&str>) -> AppResult<Option<String>> {
+async fn invite_to(
+    s: &AppState,
+    user: &User,
+    id: Uuid,
+    email: Option<&str>,
+    lang: Lang,
+) -> AppResult<Option<String>> {
     let allowed = s.limiter.hit(&format!("invite:{}", user.id), 20, HOUR).await
         && match email {
             Some(e) => s.limiter.hit(&format!("invite-to:{e}"), 3, HOUR).await,
@@ -182,12 +195,16 @@ async fn invite_to(s: &AppState, user: &User, id: Uuid, email: Option<&str>) -> 
         return Ok(Some(format!("https://t.me/{}?start={token}", tg.username().await?)));
     };
     // Without the name typed by the user: it could be used to send text to strangers.
-    let body = format!(
+    let body = say!(
+        lang,
         "{} quiere que recibas avisos de Wattmarea sobre el precio de la luz.\n\nPara aceptar, abre este enlace (caduca en 3 días):\n\n{}\n\nSi no te interesa, ignora este mensaje y no recibirás nada más.",
+        "{} wants you to get Wattmarea notifications about the electricity price.\n\nTo accept, open this link (it expires in 3 days):\n\n{}\n\nIf you aren't interested, ignore this message and you won't get anything else.",
         user.email,
         auth::link(s, "confirmar", &token)
     );
-    let msg = Message::text("Invitación a los avisos de Wattmarea", body);
+    let subject =
+        say!(lang, "Invitación a los avisos de Wattmarea", "Invitation to the Wattmarea notifications");
+    let msg = Message::text(&subject, body);
     s.notifiers.email.send(email, &msg).await.map_err(|e| {
         tracing::warn!(error = format!("{e:#}"), "invitation not sent");
         AppError::User(StatusCode::BAD_GATEWAY, "No se pudo enviar la invitación. Reinténtalo.".into())
@@ -195,10 +212,18 @@ async fn invite_to(s: &AppState, user: &User, id: Uuid, email: Option<&str>) -> 
     Ok(None)
 }
 
-/// Type, address and whether it is confirmed, only if it belongs to this account.
-async fn find(s: &AppState, user: &User, id: Uuid) -> AppResult<(String, Option<String>, bool)> {
+#[derive(sqlx::FromRow)]
+struct Found {
+    kind: String,
+    address: Option<String>,
+    language: Lang,
+    verified: bool,
+}
+
+/// Only if it belongs to this account.
+async fn find(s: &AppState, user: &User, id: Uuid) -> AppResult<Found> {
     sqlx::query_as(
-        "SELECT kind, address, verified_at IS NOT NULL FROM notification_channels
+        "SELECT kind, address, language, verified_at IS NOT NULL AS verified FROM notification_channels
          WHERE id = $1 AND user_id = $2",
     )
     .bind(id)
@@ -228,11 +253,12 @@ pub async fn invite(
     State(s): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<Invitation>> {
-    let (_, address, verified) = find(&s, &user, id).await?;
-    if verified {
+    let found = find(&s, &user, id).await?;
+    if found.verified {
         return Err(AppError::bad("Ya está confirmado."));
     }
-    Ok(Json(Invitation { url: invite_to(&s, &user, id, address.as_deref()).await? }))
+    let url = invite_to(&s, &user, id, found.address.as_deref(), found.language).await?;
+    Ok(Json(Invitation { url }))
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -241,9 +267,11 @@ pub struct Preferences {
     name: String,
     receives_prices: bool,
     receives_spending: bool,
+    /// If missing, it doesn't change.
+    language: Option<Lang>,
 }
 
-/// Changes the name of a recipient and what they receive.
+/// Changes the name of a recipient, what they receive and in which language.
 #[utoipa::path(
     put,
     path = "/channels/{id}",
@@ -259,7 +287,8 @@ pub async fn update(
     Json(r): Json<Preferences>,
 ) -> AppResult<StatusCode> {
     let done = sqlx::query(
-        "UPDATE notification_channels SET name = $3, receives_prices = $4, receives_spending = $5
+        "UPDATE notification_channels SET name = $3, receives_prices = $4, receives_spending = $5,
+                language = COALESCE($6, language)
          WHERE id = $1 AND user_id = $2",
     )
     .bind(id)
@@ -267,6 +296,7 @@ pub async fn update(
     .bind(clean_name(&r.name)?)
     .bind(r.receives_prices)
     .bind(r.receives_spending)
+    .bind(r.language)
     .execute(&s.db)
     .await?;
     if done.rows_affected() == 0 { Err(missing()) } else { Ok(StatusCode::NO_CONTENT) }
@@ -300,7 +330,7 @@ pub async fn remove(user: User, State(s): State<AppState>, Path(id): Path<Uuid>)
     responses((status = 204), (status = 404), (status = 429), (status = 502)),
 )]
 pub async fn test(user: User, State(s): State<AppState>, Path(id): Path<Uuid>) -> AppResult<StatusCode> {
-    let (kind, address, verified) = find(&s, &user, id).await?;
+    let Found { kind, address, language: lang, verified } = find(&s, &user, id).await?;
     let address = address.filter(|_| verified).ok_or_else(|| AppError::bad("Todavía no ha confirmado."))?;
     if !s.limiter.hit(&format!("test:{}", user.id), 5, Duration::from_secs(600)).await {
         return Err(AppError::User(
@@ -309,8 +339,11 @@ pub async fn test(user: User, State(s): State<AppState>, Path(id): Path<Uuid>) -
         ));
     }
     let notifier = s.notifiers.get(&kind).ok_or_else(missing)?;
-    let mut message = Message::text("Prueba de Wattmarea", "Los avisos de Wattmarea funcionan.");
-    add_leave_link(&s, &kind, id, &mut message);
+    let mut message = Message::text(
+        &say!(lang, "Prueba de Wattmarea", "Wattmarea test"),
+        say!(lang, "Los avisos de Wattmarea funcionan.", "Wattmarea notifications work."),
+    );
+    add_leave_link(&s, &kind, id, lang, &mut message);
     notifier.send(&address, &message).await.map_err(|e| {
         tracing::warn!(kind, error = format!("{e:#}"), "test notification failed");
         AppError::User(StatusCode::BAD_GATEWAY, "No se pudo enviar. Revisa la configuración.".into())

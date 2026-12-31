@@ -11,24 +11,36 @@ use crate::{
     assistant,
     crypto::hash_token,
     energy::{self, Total},
-    notify::{Message, Notifier, messages},
+    lang::{Lang, say},
+    notify::{Message, Notifier, messages, telegram::Telegram},
     tariff,
 };
 
-pub const COMMANDS: &[(&str, &str)] = &[
-    ("ahora", "Precio de este momento"),
-    ("hoy", "Precios de hoy, con gráfica"),
-    ("manana", "Precios de mañana, con gráfica"),
-    ("gasto", "Potencia y gasto de hoy, ayer y este mes"),
-    ("perfilar", "Enseñar al asistente cómo gasta un aparato"),
-    ("ayuda", "Lista de consultas"),
+/// Name and description of each query, in Spanish and in English. All the names work in both languages.
+const COMMANDS: &[[(&str, &str); 2]] = &[
+    [("ahora", "Precio de este momento"), ("now", "Price right now")],
+    [("hoy", "Precios de hoy, con gráfica"), ("today", "Today's prices, with a chart")],
+    [("manana", "Precios de mañana, con gráfica"), ("tomorrow", "Tomorrow's prices, with a chart")],
+    [
+        ("gasto", "Potencia y gasto de hoy, ayer y este mes"),
+        ("spending", "Power, and spending today, yesterday and this month"),
+    ],
+    [
+        ("perfilar", "Enseñar al asistente cómo gasta un aparato"),
+        ("teach", "Teach the assistant how an appliance uses power"),
+    ],
+    [("ayuda", "Lista de consultas"), ("help", "List of queries")],
 ];
 
-const NOT_LINKED: &str =
-    "Este chat no está vinculado. Pide una invitación: en Wattmarea, Ajustes, Avisos, Añadir persona.";
+fn commands(lang: Lang) -> Vec<(&'static str, &'static str)> {
+    COMMANDS.iter().map(|[es, en]| if lang == Lang::En { *en } else { *es }).collect()
+}
 
-const NOT_ASKED: &str =
-    "El asistente solo habla con la persona elegida en Wattmarea, en Ajustes, Asistente de aparatos.";
+/// The menu that Telegram shows follows the language of each person's app.
+pub async fn publish_menu(tg: &Telegram) -> anyhow::Result<()> {
+    tg.set_commands(&commands(Lang::Es), None).await?;
+    tg.set_commands(&commands(Lang::En), Some("en")).await
+}
 
 /// Waits for messages and handles them. A database failure is returned so that they are retried.
 pub async fn poll(s: &AppState, offset: &mut i64) -> anyhow::Result<()> {
@@ -37,13 +49,21 @@ pub async fn poll(s: &AppState, offset: &mut i64) -> anyhow::Result<()> {
         if let Some((chat, text)) = &u.private_text
             && s.limiter.hit(&format!("bot:{chat}"), 20, Duration::from_secs(60)).await
         {
-            let sent = if is_command(text, "perfilar") {
-                match assistant::profile_menu(&s.db, chat).await? {
-                    Some(menu) => tg.ask(chat, "¿Qué aparato vas a encender?", &menu).await,
-                    None => tg.send(chat, &Message::text("", NOT_ASKED)).await,
+            let lang = language(s, chat, u.lang).await?;
+            let sent = if is_command(text, &["perfilar", "teach"]) {
+                match assistant::profile_menu(&s.db, chat, lang).await? {
+                    Some(menu) => {
+                        let ask = say!(
+                            lang,
+                            "¿Qué aparato vas a encender?",
+                            "Which appliance are you going to turn on?"
+                        );
+                        tg.ask(chat, &ask, &menu).await
+                    }
+                    None => tg.send(chat, &Message::text("", not_asked(lang))).await,
                 }
             } else {
-                tg.send(chat, &answer(s, chat, text, Utc::now()).await?).await
+                tg.send(chat, &answer(s, chat, text, lang, Utc::now()).await?).await
             };
             if let Err(e) = sent {
                 tracing::warn!(error = format!("{e:#}"), "could not reply on Telegram");
@@ -52,8 +72,9 @@ pub async fn poll(s: &AppState, offset: &mut i64) -> anyhow::Result<()> {
         if let Some(p) = &u.press
             && s.limiter.hit(&format!("bot:{}", p.chat), 20, Duration::from_secs(60)).await
         {
-            let reply = assistant::press(s, &p.chat, &p.data, Utc::now()).await?;
-            if let Err(e) = tg.answer_press(p, reply.as_ref()).await {
+            let lang = language(s, &p.chat, u.lang).await?;
+            let reply = assistant::press(s, &p.chat, &p.data, lang, Utc::now()).await?;
+            if let Err(e) = tg.answer_press(p, reply.as_ref(), lang).await {
                 tracing::warn!(error = format!("{e:#}"), "could not answer a Telegram button");
             }
         }
@@ -62,68 +83,126 @@ pub async fn poll(s: &AppState, offset: &mut i64) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The one chosen for that person. An unlinked chat, the one in its Telegram app.
+async fn language(s: &AppState, chat: &str, app: Lang) -> sqlx::Result<Lang> {
+    let chosen = sqlx::query_scalar(
+        "SELECT language FROM notification_channels
+         WHERE kind = 'telegram' AND address = $1 AND verified_at IS NOT NULL",
+    )
+    .bind(chat)
+    .fetch_optional(&s.db)
+    .await?;
+    Ok(chosen.unwrap_or(app))
+}
+
+fn not_asked(lang: Lang) -> String {
+    say!(
+        lang,
+        "El asistente solo habla con la persona elegida en Wattmarea, en Ajustes, Asistente de aparatos.",
+        "The assistant only talks to the person chosen in Wattmarea, in Settings, Appliance assistant."
+    )
+}
+
 /// Some clients send it as /ahora@bot_name.
 fn command(word: &str) -> String {
     word.to_lowercase().trim_start_matches('/').split('@').next().unwrap_or_default().to_owned()
 }
 
-fn is_command(text: &str, name: &str) -> bool {
-    text.split_whitespace().next().is_some_and(|w| command(w) == name)
+fn is_command(text: &str, names: &[&str]) -> bool {
+    text.split_whitespace().next().is_some_and(|w| names.contains(&command(w).as_str()))
 }
 
-pub async fn answer(s: &AppState, chat: &str, text: &str, now: DateTime<Utc>) -> anyhow::Result<Message> {
+/// `lang` is the language of the chat.
+pub async fn answer(
+    s: &AppState,
+    chat: &str,
+    text: &str,
+    lang: Lang,
+    now: DateTime<Utc>,
+) -> anyhow::Result<Message> {
+    let plain = |text: String| Message::text("", text);
     let mut words = text.split_whitespace();
     let command = command(words.next().unwrap_or_default());
     if command == "start"
         && let Some(code) = words.next()
     {
-        return Ok(Message::text(
-            "",
-            match link(s, code, chat).await? {
-                Link::Done => format!("Listo. Recibirás aquí los avisos de Wattmarea.\n\n{}", help()),
-                Link::Already => {
-                    "Este chat ya está en esa cuenta. El enlace sigue sirviendo para otra persona.".into()
-                }
-                Link::Invalid => "El enlace no es válido o ha caducado. Pide otro a quien te invitó.".into(),
-            },
-        ));
+        return Ok(plain(match link(s, code, chat).await? {
+            Link::Done => {
+                // From now on, the one chosen by whoever invited them.
+                let lang = language(s, chat, lang).await?;
+                say!(
+                    lang,
+                    "Listo. Recibirás aquí los avisos de Wattmarea.\n\n{}",
+                    "Done. You will get the Wattmarea notifications here.\n\n{}",
+                    help(lang)
+                )
+            }
+            Link::Already => say!(
+                lang,
+                "Este chat ya está en esa cuenta. El enlace sigue sirviendo para otra persona.",
+                "This chat is already in that account. The link still works for another person."
+            ),
+            Link::Invalid => say!(
+                lang,
+                "El enlace no es válido o ha caducado. Pide otro a quien te invitó.",
+                "The link isn't valid or has expired. Ask whoever invited you for another one."
+            ),
+        }));
     }
     let Some((user, channel, spending)) = user_of(s, chat).await? else {
-        return Ok(Message::text("", NOT_LINKED));
+        return Ok(plain(say!(
+            lang,
+            "Este chat no está vinculado. Pide una invitación: en Wattmarea, Ajustes, Avisos, Añadir persona.",
+            "This chat isn't linked. Ask for an invitation: in Wattmarea, Settings, Notifications, Add person."
+        )));
     };
     let zone = user.zone();
     let today = zone.today(now);
     Ok(match command.as_str() {
-        "ahora" => {
+        "ahora" | "now" => {
             let prices = tariff::day(&s.db, &s.prices, &user, today, now).await?;
             match prices.iter().rfind(|p| p.starts_at <= now && now < p.ends_at()) {
-                Some(p) => messages::now(zone, p, &prices, user.factor()),
-                None => Message::text("", "Todavía no tengo el precio de esta hora."),
+                Some(p) => messages::now(zone, p, &prices, user.factor(), lang),
+                None => plain(say!(
+                    lang,
+                    "Todavía no tengo el precio de esta hora.",
+                    "I don't have the price of this hour yet."
+                )),
             }
         }
-        "hoy" | "manana" | "mañana" => {
-            let date = if command == "hoy" { today } else { today + Days::new(1) };
+        "hoy" | "today" | "manana" | "mañana" | "tomorrow" => {
+            let is_today = matches!(command.as_str(), "hoy" | "today");
+            let date = if is_today { today } else { today + Days::new(1) };
             let prices = tariff::day(&s.db, &s.prices, &user, date, now).await?;
             if !prices.is_empty() {
-                messages::day_prices(zone, date, &prices, user.factor()).await
-            } else if command == "hoy" {
-                Message::text("", "Todavía no tengo los precios de hoy.")
+                messages::day_prices(zone, date, &prices, user.factor(), lang).await
+            } else if is_today {
+                plain(say!(lang, "Todavía no tengo los precios de hoy.", "I don't have today's prices yet."))
             } else {
-                Message::text("", "Los precios de mañana se publican sobre las 20:15, hora de Madrid.")
+                plain(say!(
+                    lang,
+                    "Los precios de mañana se publican sobre las 20:15, hora de Madrid.",
+                    "Tomorrow's prices are published at about 20:15, Madrid time."
+                ))
             }
         }
-        "baja" => {
+        "baja" | "leave" => {
             sqlx::query("DELETE FROM notification_channels WHERE id = $1")
                 .bind(channel)
                 .execute(&s.db)
                 .await?;
-            Message::text("", "Hecho. No recibirás más avisos. Para volver, pide otra invitación.")
+            plain(say!(
+                lang,
+                "Hecho. No recibirás más avisos. Para volver, pide otra invitación.",
+                "Done. You won't get any more notifications. To come back, ask for another invitation."
+            ))
         }
-        "gasto" if !spending => Message::text(
-            "",
+        "gasto" | "spending" if !spending => plain(say!(
+            lang,
             "No tienes activado el gasto de la casa. Se activa en Wattmarea, en Ajustes, Avisos.",
-        ),
-        "gasto" => {
+            "The home's spending isn't turned on for you. Turn it on in Wattmarea, in Settings, Notifications."
+        )),
+        "gasto" | "spending" => {
             let meter: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM devices WHERE user_id = $1 AND role = 'main' AND retired_at IS NULL)",
             )
@@ -131,10 +210,11 @@ pub async fn answer(s: &AppState, chat: &str, text: &str, now: DateTime<Utc>) ->
             .fetch_one(&s.db)
             .await?;
             if !meter {
-                return Ok(Message::text(
-                    "",
+                return Ok(plain(say!(
+                    lang,
                     "Conecta en Ajustes un medidor de toda la casa para ver tu gasto.",
-                ));
+                    "Connect a meter for the whole home in Settings to see your spending."
+                )));
             }
             let month = today.with_day(1).expect("day 1 exists");
             let yesterday = today - Days::new(1);
@@ -146,15 +226,21 @@ pub async fn answer(s: &AppState, chat: &str, text: &str, now: DateTime<Utc>) ->
                 &of(today),
                 &of(yesterday),
                 &Total::sum(days.range(month..).map(|(_, t)| t)),
+                lang,
             )
         }
-        _ => Message::text("", help()),
+        _ => plain(help(lang)),
     })
 }
 
-fn help() -> String {
-    let list: Vec<_> = COMMANDS.iter().map(|(c, d)| format!("/{c}: {d}")).collect();
-    format!("Puedes preguntarme:\n{}\n\nPara dejar de recibir avisos: /baja", list.join("\n"))
+fn help(lang: Lang) -> String {
+    let list: Vec<_> = commands(lang).iter().map(|(c, d)| format!("/{c}: {d}")).collect();
+    say!(
+        lang,
+        "Puedes preguntarme:\n{}\n\nPara dejar de recibir avisos: /baja",
+        "You can ask me:\n{}\n\nTo stop the notifications: /leave",
+        list.join("\n")
+    )
 }
 
 /// Account, recipient and whether they may query the spending.

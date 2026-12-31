@@ -29,7 +29,7 @@ impl Notifier for Email {
             None => mail.header(ContentType::TEXT_PLAIN).body(msg.body.clone())?,
             Some(png) => mail.multipart(
                 MultiPart::mixed().singlepart(SinglePart::plain(msg.body.clone())).singlepart(
-                    Attachment::new("precios.png".into()).body(png.clone(), "image/png".parse()?),
+                    Attachment::new("wattmarea.png".into()).body(png.clone(), "image/png".parse()?),
                 ),
             )?,
         };
