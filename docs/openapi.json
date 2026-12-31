@@ -764,6 +764,19 @@
         ],
         "type": "object"
       },
+      "ClosedSessions": {
+        "properties": {
+          "closed": {
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "closed"
+        ],
+        "type": "object"
+      },
       "Comparison": {
         "properties": {
           "current": {
@@ -1520,6 +1533,13 @@
         },
         "type": "object"
       },
+      "Language": {
+        "enum": [
+          "es",
+          "en"
+        ],
+        "type": "string"
+      },
       "LineKind": {
         "enum": [
           "peak",
@@ -1791,6 +1811,17 @@
           "kind": {
             "$ref": "#/components/schemas/RecipientKind"
           },
+          "language": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Language",
+                "description": "If missing, the one in `Accept-Language`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "name": {
             "type": "string"
           },
@@ -1927,6 +1958,21 @@
             "type": "object"
           }
         ]
+      },
+      "PasswordChange": {
+        "properties": {
+          "current": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "current",
+          "password"
+        ],
+        "type": "object"
       },
       "PasswordReset": {
         "properties": {
@@ -2377,6 +2423,9 @@
           "kind": {
             "$ref": "#/components/schemas/RecipientKind"
           },
+          "language": {
+            "$ref": "#/components/schemas/Language"
+          },
           "name": {
             "type": "string"
           },
@@ -2394,6 +2443,7 @@
           "email",
           "id",
           "kind",
+          "language",
           "name",
           "receives_prices",
           "receives_spending",
@@ -2410,6 +2460,17 @@
       },
       "RecipientPreferences": {
         "properties": {
+          "language": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Language",
+                "description": "If missing, it doesn't change."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "name": {
             "type": "string"
           },
@@ -4246,7 +4307,7 @@
             "description": "Internal Server Error"
           }
         },
-        "summary": "Changes the name of a recipient and what they receive.",
+        "summary": "Changes the name of a recipient, what they receive and in which language.",
         "tags": [
           "Notifications"
         ]
@@ -5156,6 +5217,141 @@
           }
         },
         "summary": "Changes the zone and the taxes. The old taxes apply until yesterday.",
+        "tags": [
+          "Account"
+        ]
+      }
+    },
+    "/api/me/password": {
+      "put": {
+        "operationId": "change_password",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasswordChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Payload Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Changes the password and closes the other sessions.",
+        "tags": [
+          "Account"
+        ]
+      }
+    },
+    "/api/me/sessions": {
+      "delete": {
+        "operationId": "close_other_sessions",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClosedSessions"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Closes every session of the account except the one that asks for it.",
         "tags": [
           "Account"
         ]

@@ -15,6 +15,7 @@ use crate::{
     AppState,
     account::User,
     bot, energy,
+    lang::Lang,
     notify::{self, messages},
     prices::{ZONES, day_bounds},
     standby, tariff,
@@ -35,7 +36,7 @@ pub(super) fn start(s: &AppState, jobs: &mut JoinSet<()>) {
 
 async fn run_bot(s: AppState) {
     let Some(tg) = &s.notifiers.telegram else { return };
-    if let Err(e) = tg.set_commands(bot::COMMANDS).await {
+    if let Err(e) = bot::publish_menu(tg).await {
         tracing::warn!(error = format!("{e:#}"), "could not publish the bot menu");
     }
     let mut offset = 0;
@@ -47,11 +48,12 @@ async fn run_bot(s: AppState) {
     }
 }
 
-/// An account with the channels still waiting for tomorrow's prices.
+/// An account with the channels of a language still waiting for tomorrow's prices.
 #[derive(sqlx::FromRow)]
 struct PriceAccount {
     #[sqlx(flatten)]
     user: User,
+    language: Lang,
     channels: Vec<Uuid>,
 }
 
@@ -63,20 +65,21 @@ pub async fn enqueue_daily(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<(
             continue;
         }
         let accounts: Vec<PriceAccount> = sqlx::query_as(
-            "SELECT u.id, u.email, u.zone, u.electricity_tax_pct, u.vat_pct, array_agg(c.id) AS channels
+            "SELECT u.id, u.email, u.zone, u.electricity_tax_pct, u.vat_pct,
+                    c.language, array_agg(c.id) AS channels
              FROM notification_channels c JOIN users u ON u.id = c.user_id
              WHERE c.verified_at IS NOT NULL AND c.receives_prices AND u.zone = $1 AND NOT EXISTS (
                  SELECT 1 FROM notification_outbox o
                  WHERE o.channel_id = c.id AND o.kind = 'daily' AND o.ref_date = $2)
-             GROUP BY u.id",
+             GROUP BY u.id, c.language",
         )
         .bind(zone.id)
         .bind(date)
         .fetch_all(&s.db)
         .await?;
         let (from, to) = day_bounds(date, zone.tz);
-        // Same prices and taxes, same message: the chart is drawn only once.
-        let mut ready: HashMap<(Decimal, Vec<Decimal>), notify::Message> = HashMap::new();
+        // Same prices, taxes and language, same message: the chart is drawn only once.
+        let mut ready: HashMap<(Decimal, Lang, Vec<Decimal>), notify::Message> = HashMap::new();
         for a in accounts {
             let prices = tariff::day(&s.db, &s.prices, &a.user, date, now).await?;
             let covered: i64 = prices.iter().map(|p| p.duration_secs as i64).sum();
@@ -85,9 +88,12 @@ pub async fn enqueue_daily(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<(
                 continue;
             }
             let factor = a.user.factor();
-            let msg = match ready.entry((factor, prices.iter().map(|p| p.price_mwh).collect())) {
+            let same = (factor, a.language, prices.iter().map(|p| p.price_mwh).collect());
+            let msg = match ready.entry(same) {
                 Entry::Occupied(e) => e.into_mut(),
-                Entry::Vacant(e) => e.insert(messages::day_prices(zone, date, &prices, factor).await),
+                Entry::Vacant(e) => {
+                    e.insert(messages::day_prices(zone, date, &prices, factor, a.language).await)
+                }
             };
             for channel in a.channels {
                 notify::enqueue(&s.db, channel, "daily", date, msg).await?;
@@ -112,8 +118,8 @@ pub async fn enqueue_summaries(s: &AppState, now: DateTime<Utc>) -> anyhow::Resu
         }
         let (from, to) = day_bounds(yesterday, zone.tz);
         // Without a reading from today, yesterday's usage may be incomplete.
-        let channels: Vec<(Uuid, Uuid)> = sqlx::query_as(
-            "SELECT c.id, u.id FROM notification_channels c JOIN users u ON u.id = c.user_id
+        let channels: Vec<(Uuid, Uuid, Lang)> = sqlx::query_as(
+            "SELECT c.id, u.id, c.language FROM notification_channels c JOIN users u ON u.id = c.user_id
              WHERE c.verified_at IS NOT NULL AND c.receives_spending AND u.zone = $1
                AND EXISTS (SELECT 1 FROM devices d JOIN energy_samples e ON e.device_id = d.id
                            WHERE d.user_id = u.id AND d.role = 'main' AND d.retired_at IS NULL
@@ -126,9 +132,9 @@ pub async fn enqueue_summaries(s: &AppState, now: DateTime<Utc>) -> anyhow::Resu
         .bind(to)
         .fetch_all(&s.db)
         .await?;
-        for (channel, user) in channels {
+        for (channel, user, lang) in channels {
             let hours = energy::hours(&s.db, user, from, to).await?;
-            if let Some(msg) = messages::summary(zone, yesterday, &hours) {
+            if let Some(msg) = messages::summary(zone, yesterday, &hours, lang) {
                 notify::enqueue(&s.db, channel, "summary", today, &msg).await?;
             }
         }
@@ -143,22 +149,22 @@ pub async fn enqueue_standby(s: &AppState, now: DateTime<Utc>) -> anyhow::Result
             continue;
         }
         let today = zone.today(now);
-        let accounts: Vec<(Uuid, Vec<Uuid>)> = sqlx::query_as(
-            "SELECT u.id, array_agg(c.id) FROM notification_channels c JOIN users u ON u.id = c.user_id
+        let accounts: Vec<(Uuid, Lang, Vec<Uuid>)> = sqlx::query_as(
+            "SELECT u.id, c.language, array_agg(c.id) FROM notification_channels c JOIN users u ON u.id = c.user_id
              WHERE c.verified_at IS NOT NULL AND c.receives_spending AND u.zone = $1
                AND EXISTS (SELECT 1 FROM devices d
                            WHERE d.user_id = u.id AND d.role = 'main' AND d.retired_at IS NULL)
                AND NOT EXISTS (SELECT 1 FROM notification_outbox o
                    WHERE o.channel_id = c.id AND o.kind = 'standby' AND o.ref_date > $2 - 14)
-             GROUP BY u.id",
+             GROUP BY u.id, c.language",
         )
         .bind(zone.id)
         .bind(today)
         .fetch_all(&s.db)
         .await?;
-        for (user, channels) in accounts {
+        for (user, lang, channels) in accounts {
             let Some(rise) = standby::of(&s.db, user, zone, now).await?.rise else { continue };
-            let msg = messages::standby_rise(&rise);
+            let msg = messages::standby_rise(&rise, lang);
             for channel in channels {
                 notify::enqueue(&s.db, channel, "standby", today, &msg).await?;
             }

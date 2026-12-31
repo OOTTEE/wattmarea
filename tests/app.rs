@@ -21,6 +21,7 @@ use wattmarea::{
     bot,
     config::Config,
     crypto, energy, jobs,
+    lang::Lang,
     meters::Reading,
     notify,
     prices::{
@@ -286,6 +287,76 @@ async fn account_lifecycle(db: PgPool) {
     .await;
     assert_eq!(r.status, 204);
     assert_eq!(call(&app, Method::GET, "/api/me", &cookie, Value::Null).await.status, 401);
+}
+
+#[sqlx::test]
+async fn changing_the_password_closes_the_other_sessions(db: PgPool) {
+    let app = api::router(state(db.clone(), None, None));
+    user(&db, "ana@example.com").await;
+    user(&db, "eva@example.com").await;
+    let (here, there) = (login(&app, "ana@example.com").await, login(&app, "ana@example.com").await);
+    let other = login(&app, "eva@example.com").await;
+    sqlx::query("INSERT INTO email_tokens (token_hash, kind, email, expires_at) VALUES ('a', 'reset', 'ana@example.com', now() + interval '1 hour'), ('b', 'reset', 'eva@example.com', now() + interval '1 hour')")
+        .execute(&db)
+        .await
+        .unwrap();
+    let change = async |cookie: &str, current: &str, new: &str| {
+        let body = json!({"current": current, "password": new});
+        call(&app, Method::PUT, "/api/me/password", cookie, body).await
+    };
+    let enter = async |email: &str, password: &str| {
+        let body = json!({"email": email, "password": password});
+        call(&app, Method::POST, "/api/auth/login", "", body).await.status
+    };
+    let open =
+        async |cookie: &str| call(&app, Method::GET, "/api/me", cookie, Value::Null).await.status == 200;
+
+    assert_eq!(change("", "contraseña-larga", "otra-contraseña").await.status, 401);
+    let r = change(&here, "no-es-esta", "otra-contraseña").await;
+    assert_eq!((r.status.as_u16(), &r.body["error"]), (400, &json!("La contraseña actual no es correcta.")));
+    assert_eq!(change(&here, "contraseña-larga", "corta").await.status, 400);
+    assert!(open(&there).await, "nothing changed");
+
+    assert_eq!(change(&here, "contraseña-larga", "otra-contraseña").await.status, 204);
+    assert!(open(&here).await && !open(&there).await && open(&other).await);
+    assert_eq!(enter("ana@example.com", "contraseña-larga").await, 400);
+    assert_eq!(enter("ana@example.com", "otra-contraseña").await, 204);
+    assert_eq!(enter("eva@example.com", "contraseña-larga").await, 204);
+    let links: Vec<String> =
+        sqlx::query_scalar("SELECT email FROM email_tokens").fetch_all(&db).await.unwrap();
+    assert_eq!(links, ["eva@example.com"], "old recovery links are void");
+
+    // Six attempts, and then not even the right one.
+    for _ in 0..6 {
+        assert_eq!(change(&here, "no-es-esta", "tercera-contraseña").await.status, 400);
+    }
+    assert_eq!(change(&here, "otra-contraseña", "tercera-contraseña").await.status, 429);
+    assert_eq!(
+        change(&other, "contraseña-larga", "tercera-contraseña").await.status,
+        204,
+        "each account has its own"
+    );
+}
+
+#[sqlx::test]
+async fn the_other_sessions_can_be_closed(db: PgPool) {
+    let app = api::router(state(db.clone(), None, None));
+    user(&db, "ana@example.com").await;
+    user(&db, "eva@example.com").await;
+    let (here, there) = (login(&app, "ana@example.com").await, login(&app, "ana@example.com").await);
+    let other = login(&app, "eva@example.com").await;
+    sqlx::query("INSERT INTO sessions (token_hash, user_id, expires_at) SELECT 'old', id, now() - interval '1 day' FROM users WHERE email = 'ana@example.com'")
+        .execute(&db)
+        .await
+        .unwrap();
+    let close =
+        async |cookie: &str| call(&app, Method::DELETE, "/api/me/sessions", cookie, Value::Null).await;
+    assert_eq!(close("").await.status, 401);
+    assert_eq!(close(&here).await.body["closed"], 1, "the expired one doesn't count");
+    assert_eq!(close(&here).await.body["closed"], 0);
+    for (cookie, status) in [(&here, 200), (&there, 401), (&other, 200)] {
+        assert_eq!(call(&app, Method::GET, "/api/me", cookie, Value::Null).await.status, status);
+    }
 }
 
 #[sqlx::test]
@@ -1372,7 +1443,7 @@ async fn bot_answers_only_linked_chats(db: PgPool) {
         .unwrap();
     seed_prices(&s, day(24)).await;
     let now = at(24, 10, 30, 0);
-    let ask = async |chat, text| bot::answer(&s, chat, text, now).await.unwrap();
+    let ask = async |chat, text| bot::answer(&s, chat, text, Lang::Es, now).await.unwrap();
 
     assert!(ask("666", "/gasto").await.body.contains("no está vinculado"));
     let r = ask("42", "/ahora").await;
@@ -2125,13 +2196,14 @@ async fn assistant_asks_once_by_day_and_learns_from_the_answer(db: PgPool) {
 
     // Another chat can't answer, or make up an appliance.
     let press = async |chat: &str, data: &str, at| {
-        assistant::press(&s, chat, data, at).await.unwrap().map(|r| r.text)
+        assistant::press(&s, chat, data, Lang::Es, at).await.unwrap().map(|r| r.text)
     };
     assert_eq!(press("43", data, morning).await, None);
     assert_eq!(press("42", &format!("a:{}:cohete", a.id), morning).await, None);
     assert!(press("42", data, morning + TimeDelta::hours(25)).await.unwrap().contains("caducado"));
     // «Otro…» shows the whole list and the question stays open.
-    let more = assistant::press(&s, "42", &format!("a:{}:more", a.id), morning).await.unwrap().unwrap();
+    let more =
+        assistant::press(&s, "42", &format!("a:{}:more", a.id), Lang::Es, morning).await.unwrap().unwrap();
     assert!(more.text.contains("02:10"), "{}", more.text);
     let names: Vec<_> = more.buttons.iter().map(|b| b.0.as_str()).collect();
     assert!(names.contains(&"Secador de pelo") && names.contains(&"Ninguno de estos"), "{names:?}");
@@ -2149,12 +2221,279 @@ async fn assistant_asks_once_by_day_and_learns_from_the_answer(db: PgPool) {
     assert_eq!(rows[1].label.as_deref(), Some("dishwasher"), "la respuesta no se pierde");
 }
 
+/// Runs the bot with these updates, each with its chat, the language of its app and its text.
+async fn chat(s: &AppState, tg: &MockServer, messages: &[(i64, &str, &str)]) -> Vec<Value> {
+    tg.reset().await;
+    let updates: Vec<_> = (1..)
+        .zip(messages)
+        .map(|(id, (chat, app, text))| {
+            json!({"update_id": id, "message": {"text": text, "from": {"language_code": app},
+                                                "chat": {"id": chat, "type": "private"}}})
+        })
+        .collect();
+    let result = |r: Value| ResponseTemplate::new(200).set_body_json(json!({"ok": true, "result": r}));
+    Mock::given(path("/botTOKEN/getUpdates")).respond_with(result(json!(updates))).mount(tg).await;
+    Mock::given(path("/botTOKEN/sendMessage")).respond_with(result(json!({}))).mount(tg).await;
+    bot::poll(s, &mut 0).await.unwrap();
+    sent(tg).await.split_off(1)
+}
+
+#[sqlx::test]
+async fn each_person_gets_the_notices_in_their_language(db: PgPool) {
+    let s = state(db.clone(), None, None);
+    let app = api::router(s.clone());
+    let u = user(&db, "a@example.com").await;
+    let c = login(&app, "a@example.com").await;
+    sqlx::query(
+        "INSERT INTO notification_channels (user_id, kind, name, address, verified_at, language)
+         VALUES ($1, 'telegram', 'Bo', '42', now(), 'en')",
+    )
+    .bind(u)
+    .execute(&db)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE notification_channels SET receives_spending = true").execute(&db).await.unwrap();
+    seed_prices(&s, day(23)).await;
+    seed_prices(&s, day(24)).await;
+    add_meter(&db, u, at(24, 0, 5, 0)).await;
+    add_hours(&db, u, at(22, 23, 0, 0), 24).await;
+    jobs::enqueue_daily(&s, at(23, 19, 30, 0)).await.unwrap();
+    jobs::enqueue_summaries(&s, at(24, 8, 0, 0)).await.unwrap();
+    let texts = async |lang: &str| -> Vec<(String, String, bool)> {
+        sqlx::query_as(
+            "SELECT o.subject, o.body, o.image IS NOT NULL FROM notification_outbox o
+             JOIN notification_channels c ON c.id = o.channel_id WHERE c.language = $1 ORDER BY o.kind",
+        )
+        .bind(lang)
+        .fetch_all(&db)
+        .await
+        .unwrap()
+    };
+    let (es, en) = (texts("es").await, texts("en").await);
+    assert_eq!((es.len(), en.len()), (2, 2));
+    assert!(es[0].0.starts_with("Luz del 24/12/2026: media 0,") && es[0].2, "{es:?}");
+    assert!(en[0].0.starts_with("Electricity on 24/12/2026: average 0.") && en[0].2, "{en:?}");
+    assert!(en[0].1.contains("\n\nCheapest:\n") && en[0].1.contains("\n\nEvery hour:\n  00:00  0."));
+    assert!(es[1].0.starts_with("Tu gasto del 23/12/2026: ") && es[1].0.ends_with(" €"), "{es:?}");
+    assert!(en[1].0.starts_with("Your spending on 23/12/2026: €"), "{en:?}");
+    assert!(en[1].1.contains("\n\n24.00 kWh\n") && en[1].1.contains("meter rental"), "{en:?}");
+    // Nothing is left halfway.
+    for text in en.iter().flat_map(|m| [&m.0, &m.1]) {
+        assert!(
+            !text.contains(['á', 'é', 'í', 'ó', 'ú', 'ñ', '¿', ',']) || text.contains(", with"),
+            "{text}"
+        );
+    }
+
+    // The language is chosen for each person, and leaving it out doesn't change it.
+    let list = call(&app, Method::GET, "/api/channels", &c, Value::Null).await.body;
+    let bo = &list["recipients"][0];
+    assert_eq!((&bo["name"], &bo["language"]), (&json!("Bo"), &json!("en")));
+    let uri = format!("/api/channels/{}", bo["id"].as_str().unwrap());
+    let set = async |language: Value| {
+        let mut body = json!({"name": "Bo", "receives_prices": true, "receives_spending": true});
+        if !language.is_null() {
+            body["language"] = language;
+        }
+        let status = call(&app, Method::PUT, &uri, &c, body).await.status;
+        let list = call(&app, Method::GET, "/api/channels", &c, Value::Null).await.body;
+        (status.as_u16(), list["recipients"][0]["language"].as_str().unwrap().to_owned())
+    };
+    assert_eq!(set(Value::Null).await, (204, "en".into()));
+    assert_eq!(set(json!("es")).await, (204, "es".into()));
+    let (status, kept) = set(json!("fr")).await;
+    assert!((400..500).contains(&status) && kept == "es", "{status}");
+}
+
+#[sqlx::test]
+async fn the_bot_talks_in_the_language_of_each_chat(db: PgPool) {
+    let (tg, s, _app, u, main, _) = assistant_home(&db).await;
+    let ana = [(42, "en", "/tomorrow"), (42, "en", "/ayuda")];
+    let r = chat(&s, &tg, &ana).await;
+    assert!(r[0]["text"].as_str().unwrap().contains("20:15, hora de Madrid"), "{r:?}");
+    assert!(r[1]["text"].as_str().unwrap().contains("/ahora: "), "the chosen one, not the app's: {r:?}");
+
+    sqlx::query("UPDATE notification_channels SET language = 'en'").execute(&db).await.unwrap();
+    invite_code(&db, u, "Bo", "code").await;
+    sqlx::query("UPDATE notification_channels SET language = 'en' WHERE name = 'Bo'")
+        .execute(&db)
+        .await
+        .unwrap();
+    let messages = [
+        (42, "es", "/mañana"),
+        (42, "es", "/help"),
+        (42, "es", "/teach"),
+        (42, "es", "/spending"),
+        (43, "es", "/start code"),
+        (7, "en-GB", "/now"),
+        (7, "es", "/now"),
+        (7, "en", "/start code"),
+    ];
+    let r = chat(&s, &tg, &messages).await;
+    let expected = [
+        "Tomorrow's prices are published at about 20:15, Madrid time.",
+        "/now: Price right now\n/today: ",
+        "Which appliance are you going to turn on?",
+        "The home's spending isn't turned on for you.",
+        "Done. You will get the Wattmarea notifications here.\n\nYou can ask me:",
+        "This chat isn't linked.",
+        "Este chat no está vinculado.",
+        "The link isn't valid or has expired.",
+    ];
+    assert_eq!(r.len(), expected.len());
+    for (r, text) in r.iter().zip(expected) {
+        assert!(r["text"].as_str().unwrap().contains(text), "{text}: {r}");
+    }
+    assert_eq!(r[2]["reply_markup"]["inline_keyboard"][0][0]["text"], "Washing machine");
+
+    // The assistant's question and its answer.
+    fine(&db, main, at(20, 1, 0, 0), DISHWASHER, 14_400).await;
+    assistant::detect(&s, at(20, 5, 0, 0)).await.unwrap();
+    tg.reset().await;
+    let ok = ResponseTemplate::new(200).set_body_json(json!({"ok": true, "result": {}}));
+    Mock::given(method("POST")).respond_with(ok).mount(&tg).await;
+    let now = at(20, 8, 5, 0);
+    assistant::ask(&s, now).await.unwrap();
+    let q = &sent(&tg).await[0];
+    let text = q["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("Today at 02:10 something turned on: 2 times, 16 min in total, at about "),
+        "{text}"
+    );
+    assert!(text.contains("I think it was: Dishwasher (") && text.ends_with("What was it?"), "{text}");
+    let button = &q["reply_markup"]["inline_keyboard"][0][0];
+    assert_eq!(button["text"], "Dishwasher");
+    let data = button["callback_data"].as_str().unwrap();
+    let reply = assistant::press(&s, "42", data, Lang::En, now).await.unwrap().unwrap();
+    assert_eq!(reply.text, "Noted: at 02:10 it was: dishwasher. I'll use it as an example.");
+}
+
+/// Accepts emails and keeps them as they arrive.
+async fn mail_server() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("smtp://{}", listener.local_addr().unwrap());
+    let inbox = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mails = inbox.clone();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let mails = mails.clone();
+            tokio::spawn(async move {
+                let (read, mut write) = stream.into_split();
+                let mut lines = BufReader::new(read).lines();
+                write.write_all(b"220 test\r\n").await.unwrap();
+                let mut mail: Option<String> = None;
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let answer: &[u8] = match &mut mail {
+                        Some(text) if line == "." => {
+                            mails.lock().unwrap().push(std::mem::take(text));
+                            mail = None;
+                            b"250 ok\r\n"
+                        }
+                        Some(text) => {
+                            *text += &format!("{line}\n");
+                            continue;
+                        }
+                        None if line == "DATA" => {
+                            mail = Some(String::new());
+                            b"354 go\r\n"
+                        }
+                        None => b"250 ok\r\n",
+                    };
+                    if write.write_all(answer).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    (url, inbox)
+}
+
+#[sqlx::test]
+async fn account_emails_follow_the_language_of_the_web(db: PgPool) {
+    let (smtp_url, inbox) = mail_server().await;
+    let s = AppState::new(db.clone(), Config { smtp_url, ..config(None, None) }).unwrap();
+    let app = api::router(s);
+    let post = async |uri: &str, lang: &str, cookie: &str, body: Value| {
+        let req = Request::post(uri)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ACCEPT_LANGUAGE, lang)
+            .header(header::COOKIE, cookie)
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        app.clone().oneshot(req).await.unwrap().status().as_u16()
+    };
+    let mail = async || {
+        for _ in 0..500 {
+            if let Some(m) = inbox.lock().unwrap().pop() {
+                return m.replace("=\n", "").replace("=3D", "=");
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("no email arrived");
+    };
+    let token = |mail: &str| {
+        let rest = mail.split("token=").nth(1).expect("the email has a link");
+        rest.split_whitespace().next().unwrap().to_owned()
+    };
+    let new = json!({"email": "bo@example.com", "password": "contraseña-larga"});
+    assert_eq!(post("/api/auth/register", "en", "", new.clone()).await, 202);
+    let m = mail().await;
+    assert!(
+        m.contains("Subject: Confirm your Wattmarea account") && m.contains("expires in 24 hours"),
+        "{m}"
+    );
+    assert_eq!(post("/api/auth/verify", "en", "", json!({"token": token(&m)})).await, 204);
+    let mine: (String, String) =
+        sqlx::query_as("SELECT name, language FROM notification_channels").fetch_one(&db).await.unwrap();
+    assert_eq!(mine, ("My email".into(), "en".into()));
+
+    assert_eq!(post("/api/auth/register", "en", "", new).await, 202);
+    assert!(mail().await.contains("Subject: You already have a Wattmarea account"));
+    let me = json!({"email": "bo@example.com"});
+    assert_eq!(post("/api/auth/forgot", "en", "", me.clone()).await, 202);
+    assert!(mail().await.contains("Subject: Change your Wattmarea password"));
+    assert_eq!(post("/api/auth/forgot", "es", "", me).await, 202);
+    assert!(mail().await.contains("Abre este enlace para elegir otra"));
+
+    // An invitation goes in the language of the invited person, whatever the web's.
+    let cookie = login(&app, "bo@example.com").await;
+    let invite = |email: &str, language: Value| {
+        json!({"kind": "email", "name": "X", "email": email, "receives_prices": true,
+               "receives_spending": false, "language": language})
+    };
+    assert_eq!(post("/api/channels", "es", &cookie, invite("x@example.com", json!("en"))).await, 200);
+    assert!(mail().await.contains("Subject: Invitation to the Wattmarea notifications"));
+    assert_eq!(post("/api/channels", "en", &cookie, invite("y@example.com", json!("es"))).await, 200);
+    assert!(mail().await.contains("quiere que recibas avisos"));
+    assert_eq!(post("/api/channels", "en", &cookie, invite("z@example.com", Value::Null)).await, 200);
+    assert!(mail().await.contains("wants you to get Wattmarea notifications"));
+
+    // The test message and the link to leave.
+    let id: Uuid =
+        sqlx::query_scalar("SELECT id FROM notification_channels WHERE address = 'bo@example.com'")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(post(&format!("/api/channels/{id}/test"), "es", &cookie, Value::Null).await, 204);
+    let m = mail().await;
+    assert!(m.contains("Wattmarea notifications work.") && m.contains("Stop these notifications: "), "{m}");
+}
+
 #[sqlx::test]
 async fn announced_cycle_becomes_an_example(db: PgPool) {
     let (_tg, s, _app, u, main, _) = assistant_home(&db).await;
     let start = at(20, 1, 0, 0);
-    assert_eq!(assistant::press(&s, "43", "p:washer", start).await.unwrap(), None);
-    assert!(assistant::press(&s, "42", "p:washer", start).await.unwrap().unwrap().text.contains("lavadora"));
+    assert_eq!(assistant::press(&s, "43", "p:washer", Lang::Es, start).await.unwrap(), None);
+    assert!(
+        assistant::press(&s, "42", "p:washer", Lang::Es, start)
+            .await
+            .unwrap()
+            .unwrap()
+            .text
+            .contains("lavadora")
+    );
     // A two-minute kettle before the washing machine doesn't count.
     let levels = [(0, 100.0), (300, 2100.0), (420, 100.0), (1200, 2100.0), (2100, 400.0), (3000, 100.0)];
     fine(&db, main, start, &levels, 7200).await;
@@ -2510,7 +2849,7 @@ async fn a_computer_is_looked_for_when_it_is_marked(db: PgPool) {
     assert_eq!(count().await, 0);
     assistant::ask(&s, at(20, 19, 30, 0)).await.unwrap();
     assert_eq!(sent(&tg).await[0]["reply_markup"]["inline_keyboard"][0][0]["text"], "Ordenador");
-    let menu = assistant::profile_menu(&db, "42").await.unwrap().unwrap();
+    let menu = assistant::profile_menu(&db, "42", Lang::Es).await.unwrap().unwrap();
     assert!(menu.iter().all(|m| m.0 != "Ordenador"), "{menu:?}");
     assert!(assistant::set_label(&db, u, a.id, Some("computer")).await.unwrap());
     assert_eq!(count().await, 1);
@@ -3120,7 +3459,7 @@ async fn price_notices_and_the_bot_follow_the_tariff(db: PgPool) {
     };
     let (eve, saturday) = (at(23, 19, 30, 0), day_bounds(sunday, ZONES[0].tz).0 - TimeDelta::hours(2));
     let now = at(24, 10, 30, 0);
-    let ask = async |text| bot::answer(&s, "42", text, now).await.unwrap();
+    let ask = async |text| bot::answer(&s, "42", text, Lang::Es, now).await.unwrap();
 
     let periods = json!({"kind": "periods", "valid_from": "2026-01-01",
                          "peak_kwh": 0.2, "flat_kwh": 0.15, "valley_kwh": 0.1});

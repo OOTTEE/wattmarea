@@ -109,8 +109,8 @@ Don't run two servers with the same configuration: they clash on Telegram and on
 
 ## Style
 
-- English everywhere in the repository and the Wiki: code, comments, logs, documents, commits and pull requests. What the user sees is written in Spanish; quote those texts as they appear. Emails and Telegram are only in Spanish for now.
-- Every text of the web app goes through `t("…")`, with its English in `web/src/en.ts`; every message of the API has its English in `src/lang.rs`. `check.sh` fails if one is missing.
+- English everywhere in the repository and the Wiki: code, comments, logs, documents, commits and pull requests. What the user sees is written in Spanish; quote those texts as they appear.
+- Every text of the web app goes through `t("…")`, with its English in `web/src/en.ts`; every message of the API has its English in `src/lang.rs`; emails and Telegram use `say!`, with both languages together. `check.sh` fails if one is missing.
 - Short sentences, no jargon.
 - Comments explain why, not what the code already says.
 - Use what is there before adding a dependency or an abstraction.

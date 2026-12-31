@@ -1,4 +1,5 @@
-import { type Gateway, type Me, type Shelly, api, fmt } from "./api";
+import { useState } from "react";
+import { type ClosedSessions, type Gateway, type Me, type Shelly, api, fmt } from "./api";
 import { EnergyTariff } from "./EnergyTariff";
 import { Assistant } from "./Assistant";
 import { Gateways } from "./Gateways";
@@ -109,6 +110,68 @@ function ShellyTariff({ s, reload }: { s: Shelly; reload: () => Promise<void> })
   );
 }
 
+/** The password and the sessions of the account. */
+function Security({ email }: { email: string }) {
+  const { busy, note, run } = useAction();
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      {open ? (
+        <Form
+          onSubmit={(d) =>
+            run(async () => {
+              await api("PUT", "/me/password", { current: d.get("current"), password: d.get("password") });
+              setOpen(false);
+              return t("Contraseña cambiada. Se han cerrado las demás sesiones.");
+            })
+          }
+        >
+          {/* For the password manager to know which account it is. */}
+          <input type="email" name="username" autoComplete="username" value={email} readOnly hidden />
+          <Field label={t("Contraseña actual")} name="current" type="password" autoComplete="current-password" required maxLength={200} />
+          <Field
+            label={t("Nueva contraseña")}
+            name="password"
+            type="password"
+            autoComplete="new-password"
+            required
+            minLength={10}
+            maxLength={200}
+            hint={t("Al menos 10 caracteres.")}
+          />
+          <span className="actions">
+            <button disabled={busy}>{t("Cambiar contraseña")}</button>
+            <button type="button" className="quiet" disabled={busy} onClick={() => setOpen(false)}>
+              {t("Cancelar")}
+            </button>
+          </span>
+        </Form>
+      ) : (
+        <span className="actions">
+          <button className="quiet" disabled={busy} onClick={() => setOpen(true)}>
+            {t("Cambiar contraseña")}
+          </button>
+          <button
+            className="quiet"
+            disabled={busy}
+            onClick={() => {
+              if (!confirm(t("¿Cerrar las sesiones abiertas en otros navegadores y dispositivos? Esta sigue abierta."))) return;
+              void run(async () => {
+                const { closed } = await api<ClosedSessions>("DELETE", "/me/sessions");
+                if (!closed) return t("No había otras sesiones abiertas.");
+                return closed === 1 ? t("Se ha cerrado 1 sesión.") : t("Se han cerrado {0} sesiones.", closed);
+              });
+            }}
+          >
+            {t("Cerrar las demás sesiones")}
+          </button>
+        </span>
+      )}
+      <Note note={note} />
+    </>
+  );
+}
+
 export function Settings({ me, reloadMe, logout }: { me: Me; reloadMe: () => void; logout: () => Promise<void> }) {
   const { busy, note, run } = useAction();
   const { data, error, reload } = useLoad<Shelly>("/shelly", 10_000);
@@ -140,7 +203,8 @@ export function Settings({ me, reloadMe, logout }: { me: Me; reloadMe: () => voi
         <h2>{t("Tu cuenta")}</h2>
         <p className="muted">{me.email}</p>
         <LanguageSelect />
-        <p className="muted small">{t("Los correos y Telegram siguen en español.")}</p>
+        <p className="muted small">{t("El idioma de los avisos se elige para cada persona, en «Avisos».")}</p>
+        <Security email={me.email} />
         <button className="quiet" disabled={busy} onClick={() => run(logout)}>
           {t("Salir")}
         </button>

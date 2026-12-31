@@ -86,6 +86,8 @@ fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(auth::logout))
         .routes(routes!(auth::forgot))
         .routes(routes!(auth::reset))
+        .routes(routes!(auth::change_password))
+        .routes(routes!(auth::close_others))
         .routes(routes!(settings::me, settings::update))
         .routes(routes!(prices::get))
         .routes(routes!(prices::history))

@@ -11,14 +11,17 @@ use axum_extra::extract::{
 };
 use chrono::{TimeDelta, Utc};
 use lettre::Address;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
 use super::SESSION_COOKIE;
 use crate::{
-    AppState, crypto,
+    AppState,
+    account::User,
+    crypto,
     error::{AppError, AppResult},
+    lang::{Lang, say},
     notify::{Message, Notifier},
 };
 
@@ -68,6 +71,17 @@ pub struct Reset {
     password: String,
 }
 
+#[derive(Deserialize, ToSchema)]
+pub struct PasswordChange {
+    current: String,
+    password: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ClosedSessions {
+    closed: u64,
+}
+
 pub fn clean_email(raw: &str) -> AppResult<String> {
     let email = raw.trim().to_lowercase();
     if email.len() > 254 || email.parse::<Address>().is_err() {
@@ -101,10 +115,10 @@ async fn limit_mail(s: &AppState, ip: &str, email: &str) -> AppResult<()> {
 }
 
 /// In the background: the response time doesn't reveal whether the account exists.
-fn send_mail(s: &AppState, to: String, subject: &'static str, body: String) {
+fn send_mail(s: &AppState, to: String, subject: String, body: String) {
     let s = s.clone();
     tokio::spawn(async move {
-        if let Err(e) = s.notifiers.email.send(&to, &Message::text(subject, body)).await {
+        if let Err(e) = s.notifiers.email.send(&to, &Message::text(&subject, body)).await {
             tracing::error!(error = format!("{e:#}"), "could not send the account email");
         }
     });
@@ -155,6 +169,7 @@ async fn exists(s: &AppState, email: &str) -> AppResult<bool> {
 pub async fn register(
     State(s): State<AppState>,
     ClientIp(ip): ClientIp,
+    lang: Lang,
     Json(c): Json<Credentials>,
 ) -> AppResult<StatusCode> {
     if !s.config.accepts_accounts() {
@@ -169,9 +184,11 @@ pub async fn register(
         send_mail(
             &s,
             email,
-            "Ya tienes una cuenta en Wattmarea",
-            format!(
-                "Alguien ha intentado registrarse con este mail, pero ya tienes una cuenta.\n\nEntra o recupera la contraseña en {url}\n\nSi no has sido tú, ignora este mensaje."
+            say!(lang, "Ya tienes una cuenta en Wattmarea", "You already have a Wattmarea account"),
+            say!(
+                lang,
+                "Alguien ha intentado registrarse con este mail, pero ya tienes una cuenta.\n\nEntra o recupera la contraseña en {url}\n\nSi no has sido tú, ignora este mensaje.",
+                "Someone has tried to sign up with this email, but you already have an account.\n\nSign in or recover your password at {url}\n\nIf it wasn't you, ignore this message."
             ),
         );
     } else {
@@ -180,9 +197,11 @@ pub async fn register(
         send_mail(
             &s,
             email,
-            "Confirma tu cuenta de Wattmarea",
-            format!(
-                "Abre este enlace para crear tu cuenta (caduca en 24 horas):\n\n{url}\n\nSi no te has registrado, no lo abras."
+            say!(lang, "Confirma tu cuenta de Wattmarea", "Confirm your Wattmarea account"),
+            say!(
+                lang,
+                "Abre este enlace para crear tu cuenta (caduca en 24 horas):\n\n{url}\n\nSi no te has registrado, no lo abras.",
+                "Open this link to create your account (it expires in 24 hours):\n\n{url}\n\nIf you haven't signed up, don't open it."
             ),
         );
     }
@@ -198,7 +217,11 @@ pub async fn register(
     responses((status = 204)),
     security(()),
 )]
-pub async fn verify(State(s): State<AppState>, Json(t): Json<TokenOnly>) -> AppResult<StatusCode> {
+pub async fn verify(
+    State(s): State<AppState>,
+    lang: Lang,
+    Json(t): Json<TokenOnly>,
+) -> AppResult<StatusCode> {
     let mut tx = s.db.begin().await?;
     let row: Option<(String, String)> = sqlx::query_as(
         "DELETE FROM email_tokens WHERE token_hash = $1 AND kind = 'verify' AND expires_at > now()
@@ -218,11 +241,13 @@ pub async fn verify(State(s): State<AppState>, Json(t): Json<TokenOnly>) -> AppR
     .await?;
     let id = id.ok_or_else(invalid)?;
     sqlx::query(
-        "INSERT INTO notification_channels (user_id, kind, name, address, verified_at)
-         VALUES ($1, 'email', 'Mi mail', $2, now())",
+        "INSERT INTO notification_channels (user_id, kind, name, address, language, verified_at)
+         VALUES ($1, 'email', $2, $3, $4, now())",
     )
     .bind(id)
+    .bind(say!(lang, "Mi mail", "My email"))
     .bind(&email)
+    .bind(lang)
     .execute(&mut *tx)
     .await?;
     sqlx::query("DELETE FROM email_tokens WHERE email = $1 AND kind = 'verify'")
@@ -320,6 +345,7 @@ pub async fn logout(State(s): State<AppState>, jar: CookieJar) -> AppResult<(Coo
 pub async fn forgot(
     State(s): State<AppState>,
     ClientIp(ip): ClientIp,
+    lang: Lang,
     Json(r): Json<EmailOnly>,
 ) -> AppResult<StatusCode> {
     let email = clean_email(&r.email)?;
@@ -330,9 +356,11 @@ pub async fn forgot(
         send_mail(
             &s,
             email,
-            "Cambia tu contraseña de Wattmarea",
-            format!(
-                "Abre este enlace para elegir otra contraseña (caduca en 1 hora):\n\n{url}\n\nSi no lo has pedido, ignora este mensaje."
+            say!(lang, "Cambia tu contraseña de Wattmarea", "Change your Wattmarea password"),
+            say!(
+                lang,
+                "Abre este enlace para elegir otra contraseña (caduca en 1 hora):\n\n{url}\n\nSi no lo has pedido, ignora este mensaje.",
+                "Open this link to choose another password (it expires in 1 hour):\n\n{url}\n\nIf you haven't asked for it, ignore this message."
             ),
         );
     }
@@ -384,4 +412,102 @@ pub async fn reset(State(s): State<AppState>, Json(r): Json<Reset>) -> AppResult
     sqlx::query("DELETE FROM sessions WHERE user_id = $1").bind(id).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Hash of the session that makes the request. `User` has already checked that it is open.
+fn this_session(jar: &CookieJar) -> Vec<u8> {
+    crypto::hash_token(jar.get(SESSION_COOKIE).map(Cookie::value).unwrap_or_default())
+}
+
+/// Changes the password and closes the other sessions.
+#[utoipa::path(
+    put,
+    path = "/me/password",
+    operation_id = "change_password",
+    tag = "Account",
+    responses((status = 204), (status = 429)),
+)]
+pub async fn change_password(
+    user: User,
+    State(s): State<AppState>,
+    jar: CookieJar,
+    lang: Lang,
+    Json(r): Json<PasswordChange>,
+) -> AppResult<StatusCode> {
+    let wrong = || AppError::bad("La contraseña actual no es correcta.");
+    check_password(&r.password)?;
+    if r.current.len() > 200 {
+        return Err(wrong());
+    }
+    // A session left open must not serve to guess the password.
+    let key = format!("password:{}", user.id);
+    if !s.limiter.hit(&key, 6, Duration::from_secs(900)).await {
+        return Err(too_many());
+    }
+    let old: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1")
+        .bind(user.id)
+        .fetch_one(&s.db)
+        .await?;
+    if !crypto::verify_password(r.current, Some(old.clone())).await? {
+        return Err(wrong());
+    }
+    let hash = crypto::hash_password(r.password).await?;
+    let mut tx = s.db.begin().await?;
+    // If it was changed meanwhile, the current one is no longer the one that was checked.
+    let changed = sqlx::query("UPDATE users SET password_hash = $3 WHERE id = $1 AND password_hash = $2")
+        .bind(user.id)
+        .bind(old)
+        .bind(hash)
+        .execute(&mut *tx)
+        .await?;
+    if changed.rows_affected() == 0 {
+        return Err(wrong());
+    }
+    sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2")
+        .bind(user.id)
+        .bind(this_session(&jar))
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM email_tokens WHERE email = $1 AND kind = 'reset'")
+        .bind(&user.email)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    s.limiter.clear(&key).await;
+    let url = s.config.public_url.to_string();
+    send_mail(
+        &s,
+        user.email,
+        say!(lang, "Se ha cambiado tu contraseña de Wattmarea", "Your Wattmarea password has been changed"),
+        say!(
+            lang,
+            "La contraseña de tu cuenta se ha cambiado desde Ajustes y se han cerrado las demás sesiones.\n\nSi no has sido tú, abre {url} y elige «Recuperar contraseña» para poner otra: también cerrará todas las sesiones.",
+            "The password of your account has been changed from Settings and the other sessions have been closed.\n\nIf it wasn't you, open {url} and choose “Recover password” to set another one: it will also close every session."
+        ),
+    );
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Closes every session of the account except the one that asks for it.
+#[utoipa::path(
+    delete,
+    path = "/me/sessions",
+    operation_id = "close_other_sessions",
+    tag = "Account",
+    responses((status = 200, body = ClosedSessions)),
+)]
+pub async fn close_others(
+    user: User,
+    State(s): State<AppState>,
+    jar: CookieJar,
+) -> AppResult<Json<ClosedSessions>> {
+    let open: Vec<bool> = sqlx::query_scalar(
+        "DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2 RETURNING expires_at > now()",
+    )
+    .bind(user.id)
+    .bind(this_session(&jar))
+    .fetch_all(&s.db)
+    .await?;
+    // The expired ones that haven't been cleaned up yet weren't open.
+    Ok(Json(ClosedSessions { closed: open.into_iter().filter(|o| *o).count() as u64 }))
 }

@@ -8,7 +8,13 @@ use chrono::{DateTime, NaiveDate, Utc};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::{AppState, api::auth, config::Config, crypto};
+use crate::{
+    AppState,
+    api::auth,
+    config::Config,
+    crypto,
+    lang::{Lang, say},
+};
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct Message {
@@ -87,16 +93,22 @@ struct Due {
     channel_id: Uuid,
     kind: String,
     address: String,
+    language: Lang,
     #[sqlx(flatten)]
     message: Message,
     attempts: i32,
 }
 
 /// Emails carry an unsubscribe link that needs no account. Telegram has /baja.
-pub fn add_leave_link(s: &AppState, kind: &str, channel: Uuid, message: &mut Message) {
+pub fn add_leave_link(s: &AppState, kind: &str, channel: Uuid, lang: Lang, message: &mut Message) {
     if kind == "email" {
         let token = crypto::leave_token(&s.config.app_secret, channel);
-        message.body += &format!("\n\nDejar de recibir estos avisos: {}", auth::link(s, "baja", &token));
+        message.body += &say!(
+            lang,
+            "\n\nDejar de recibir estos avisos: {}",
+            "\n\nStop these notifications: {}",
+            auth::link(s, "baja", &token)
+        );
     }
 }
 
@@ -122,14 +134,14 @@ pub async fn deliver_due(s: &AppState, now: DateTime<Utc>) -> anyhow::Result<usi
                AND CASE WHEN o2.kind IN ('summary', 'standby') THEN c2.receives_spending ELSE c2.receives_prices END
              WHERE o2.status = 'pending' AND o2.next_attempt_at <= $1
              ORDER BY o2.next_attempt_at LIMIT 50 FOR UPDATE OF o2 SKIP LOCKED)
-         RETURNING o.id, o.channel_id, c.kind, c.address, o.subject, o.body, o.image, o.attempts",
+         RETURNING o.id, o.channel_id, c.kind, c.address, c.language, o.subject, o.body, o.image, o.attempts",
     )
     .bind(now)
     .fetch_all(db)
     .await?;
     let mut sent = 0;
     for d in &mut due {
-        add_leave_link(s, &d.kind, d.channel_id, &mut d.message);
+        add_leave_link(s, &d.kind, d.channel_id, d.language, &mut d.message);
         let result = match s.notifiers.get(&d.kind) {
             Some(n) => n.send(&d.address, &d.message).await,
             None => Err(anyhow::anyhow!("canal {} no configurado", d.kind)),

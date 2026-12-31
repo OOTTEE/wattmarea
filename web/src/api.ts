@@ -21,6 +21,7 @@ export type {
   EnergyHistory,
   EnergyView,
   FoundShelly,
+  ClosedSessions,
   Gateway,
   Invitation,
   Me,

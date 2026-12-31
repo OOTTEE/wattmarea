@@ -220,7 +220,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Changes the name of a recipient and what they receive. */
+        /** Changes the name of a recipient, what they receive and in which language. */
         put: operations["update_channel"];
         post?: never;
         /** Removes a recipient. */
@@ -414,6 +414,40 @@ export interface paths {
         put: operations["update_me"];
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/me/password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Changes the password and closes the other sessions. */
+        put: operations["change_password"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/me/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Closes every session of the account except the one that asks for it. */
+        delete: operations["close_other_sessions"];
         options?: never;
         head?: never;
         patch?: never;
@@ -876,6 +910,10 @@ export interface components {
             recipients: components["schemas"]["Recipient"][];
             telegram_available: boolean;
         };
+        ClosedSessions: {
+            /** Format: int64 */
+            closed: number;
+        };
         Comparison: {
             /** @description What the account pays, with its changes. The same as in the simulated bill. */
             current: components["schemas"]["BillTotals"];
@@ -1114,6 +1152,8 @@ export interface components {
             kind?: components["schemas"]["Appliance"] | null;
         };
         /** @enum {string} */
+        Language: "es" | "en";
+        /** @enum {string} */
         LineKind: "peak" | "flat" | "valley" | "margin" | "market" | "fixed" | "peak_price" | "flat_price" | "valley_price";
         LocalAccess: {
             address: string;
@@ -1196,6 +1236,7 @@ export interface components {
         NewRecipient: {
             email?: string | null;
             kind: components["schemas"]["RecipientKind"];
+            language?: components["schemas"]["Language"] | null;
             name: string;
             receives_prices: boolean;
             receives_spending: boolean;
@@ -1240,6 +1281,10 @@ export interface components {
             peak_kw_year?: number | null;
             /** Format: double */
             valley_kw_year?: number | null;
+        };
+        PasswordChange: {
+            current: string;
+            password: string;
         };
         PasswordReset: {
             password: string;
@@ -1403,6 +1448,7 @@ export interface components {
             /** Format: uuid */
             id: string;
             kind: components["schemas"]["RecipientKind"];
+            language: components["schemas"]["Language"];
             name: string;
             receives_prices: boolean;
             receives_spending: boolean;
@@ -1411,6 +1457,7 @@ export interface components {
         /** @enum {string} */
         RecipientKind: "email" | "telegram";
         RecipientPreferences: {
+            language?: components["schemas"]["Language"] | null;
             name: string;
             receives_prices: boolean;
             receives_spending: boolean;
@@ -1598,6 +1645,7 @@ export type BillTax = components['schemas']['BillTax'];
 export type BillTerms = components['schemas']['BillTerms'];
 export type BillTotals = components['schemas']['BillTotals'];
 export type Channels = components['schemas']['Channels'];
+export type ClosedSessions = components['schemas']['ClosedSessions'];
 export type Comparison = components['schemas']['Comparison'];
 export type Created = components['schemas']['Created'];
 export type Credentials = components['schemas']['Credentials'];
@@ -1624,6 +1672,7 @@ export type Identified = components['schemas']['Identified'];
 export type Ingested = components['schemas']['Ingested'];
 export type Invitation = components['schemas']['Invitation'];
 export type Label = components['schemas']['Label'];
+export type Language = components['schemas']['Language'];
 export type LineKind = components['schemas']['LineKind'];
 export type LocalAccess = components['schemas']['LocalAccess'];
 export type Me = components['schemas']['Me'];
@@ -1637,6 +1686,7 @@ export type NewRecipient = components['schemas']['NewRecipient'];
 export type NewTariff = components['schemas']['NewTariff'];
 export type NewTerms = components['schemas']['NewTerms'];
 export type Offer = components['schemas']['Offer'];
+export type PasswordChange = components['schemas']['PasswordChange'];
 export type PasswordReset = components['schemas']['PasswordReset'];
 export type PeriodInfo = components['schemas']['PeriodInfo'];
 export type Person = components['schemas']['Person'];
@@ -3565,6 +3615,129 @@ export interface operations {
             };
             /** @description Unprocessable Entity */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    change_password: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasswordChange"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Payload Too Large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unsupported Media Type */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    close_other_sessions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClosedSessions"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { type Channels, type Invitation, type NewChannel, type Recipient, api } from "./api";
-import { Field, Form, Note, useAction, useLoad } from "./ui";
-import { t } from "./i18n";
+import { Field, Form, LanguageOptions, Note, useAction, useLoad } from "./ui";
+import { language, t } from "./i18n";
 
 const KIND = { email: t("Mail"), telegram: "Telegram" } as const;
 
@@ -35,8 +35,8 @@ export function Recipients() {
             link={links[r.id]}
             save={(change) =>
               run(async () => {
-                const { name, receives_prices, receives_spending } = { ...r, ...change };
-                await api("PUT", `/channels/${r.id}`, { name, receives_prices, receives_spending });
+                const { name, receives_prices, receives_spending, language } = { ...r, ...change };
+                await api("PUT", `/channels/${r.id}`, { name, receives_prices, receives_spending, language });
                 await reload();
               })
             }
@@ -71,6 +71,7 @@ export function Recipients() {
                   email: d.get("email"),
                   receives_prices: d.has("prices"),
                   receives_spending: d.has("spending"),
+                  language: d.get("language"),
                 });
                 setAdding(false);
                 return res.url === undefined ? t("Añadido.") : invited(res.id, res.url);
@@ -89,6 +90,12 @@ export function Recipients() {
               <select value={chosen} onChange={(e) => setKind(e.target.value as Recipient["kind"])}>
                 {data.telegram_available && <option value="telegram">Telegram</option>}
                 <option value="email">{t("Mail")}</option>
+              </select>
+            </label>
+            <label className="field">
+              <span>{t("Idioma")}</span>
+              <select name="language" defaultValue={language}>
+                <LanguageOptions />
               </select>
             </label>
           </div>
@@ -154,6 +161,14 @@ function Person(props: {
             onChange={(e) => props.save({ receives_spending: e.target.checked })}
           />{" "}{t("Gasto")}
         </label>
+        <select
+          aria-label={t("Idioma de {0}", r.name)}
+          value={r.language}
+          disabled={busy}
+          onChange={(e) => props.save({ language: e.target.value as Recipient["language"] })}
+        >
+          <LanguageOptions />
+        </select>
       </span>
       <span className="actions">
         {r.verified ? (
