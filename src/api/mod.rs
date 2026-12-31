@@ -10,6 +10,8 @@ mod settings;
 mod shelly;
 mod tariff;
 
+use std::time::Duration;
+
 use axum::{
     Json, Router,
     extract::{FromRequestParts, State},
@@ -54,6 +56,15 @@ impl FromRequestParts<AppState> for User {
         .fetch_optional(&s.db)
         .await?
         .ok_or_else(denied)
+    }
+}
+
+/// Counts an expensive action of an account. Over `max` in ten minutes, it is refused.
+async fn limit(s: &AppState, user: Uuid, action: &str, max: usize) -> AppResult<()> {
+    if s.limiter.hit(&format!("{action}:{user}"), max, Duration::from_secs(600)).await {
+        Ok(())
+    } else {
+        Err(auth::too_many())
     }
 }
 

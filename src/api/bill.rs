@@ -10,7 +10,7 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
-use super::{prices::not_insisting, tariff::EnergyPrices};
+use super::{limit, prices::not_insisting, tariff::EnergyPrices};
 use crate::{
     AppState,
     account::User,
@@ -21,6 +21,8 @@ use crate::{
     tariff::{Kind, Tariff},
 };
 
+/// Offers an account can compare every ten minutes.
+const MAX_COMPARISONS: usize = 30;
 const TEN_MINUTES: Duration = Duration::from_secs(600);
 /// How long to wait for the price download before responding with what there is.
 const PATIENCE: Duration = Duration::from_secs(25);
@@ -145,7 +147,7 @@ pub struct Comparison {
     path = "/bill/compare",
     operation_id = "compare_tariffs",
     tag = "Bill",
-    responses((status = 200, body = Comparison))
+    responses((status = 200, body = Comparison), (status = 429))
 )]
 pub async fn compare(
     user: User,
@@ -169,6 +171,8 @@ pub async fn compare(
     if !contract.configured() {
         return Err(missing());
     }
+    // Up to three whole periods are simulated.
+    limit(&s, user.id, "compare", MAX_COMPARISONS).await?;
     load_prices(&s, &user, &contract, day, today).await?;
     let simulate = async |c: &Contract| -> AppResult<Simulation> {
         bill::simulate(&s.db, user.id, zone, c, day, now).await?.ok_or_else(missing)

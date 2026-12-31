@@ -868,6 +868,50 @@ async fn another_shelly_at_the_same_address_is_not_counted(db: PgPool) {
 }
 
 #[sqlx::test]
+async fn expensive_actions_have_a_limit_per_account(db: PgPool) {
+    let shelly = MockServer::start().await;
+    same_meter_twice(&shelly, 1000.0, 1300.0).await;
+    let app = api::router(at_home(db.clone(), &shelly.uri()));
+    user(&db, "ana@example.com").await;
+    user(&db, "luis@example.com").await;
+    let (ca, cl) = (login(&app, "ana@example.com").await, login(&app, "luis@example.com").await);
+    let post = async |c: &str, uri: &str, body: &Value| {
+        call(&app, Method::POST, &format!("/api/{uri}"), c, body.clone()).await.status.as_u16()
+    };
+    let requests = async || shelly.received_requests().await.unwrap().len();
+
+    let access = json!({"local": {"address": "192.168.1.5", "user": "admin", "password": "secreta"}});
+    let mut new = access.clone();
+    new["name"] = json!("Casa");
+    new["channel"] = json!(0);
+    for _ in 0..19 {
+        assert_eq!(post(&ca, "shelly/meters/test", &access).await, 200);
+    }
+    assert_eq!(post(&ca, "shelly/meters", &new).await, 200, "adding counts too");
+    let before = requests().await;
+    assert_eq!(post(&ca, "shelly/meters/test", &access).await, 429);
+    assert_eq!(post(&ca, "shelly/meters", &new).await, 429);
+    assert_eq!(requests().await, before, "the device isn't asked");
+    assert_eq!(post(&cl, "shelly/meters/test", &access).await, 200, "each account has its own");
+
+    for _ in 0..5 {
+        assert_eq!(post(&ca, "shelly/local/discover", &json!({})).await, 200);
+    }
+    assert_eq!(post(&ca, "shelly/local/discover", &json!({})).await, 429);
+
+    let terms = json!({"valid_from": "2026-01-01", "power_peak_kw": 4, "power_valley_kw": 4});
+    let offer = json!({"kind": "fixed", "price_kwh": 0.2});
+    for c in [&ca, &cl] {
+        assert_eq!(call(&app, Method::PUT, "/api/bill", c, terms.clone()).await.status, 204);
+    }
+    for _ in 0..30 {
+        assert_eq!(post(&ca, "bill/compare", &offer).await, 200);
+    }
+    assert_eq!(post(&ca, "bill/compare", &offer).await, 429);
+    assert_eq!(post(&cl, "bill/compare", &offer).await, 200);
+}
+
+#[sqlx::test]
 async fn the_home_network_is_closed_unless_the_server_allows_it(db: PgPool) {
     let shelly = MockServer::start().await;
     user(&db, "ana@example.com").await;
