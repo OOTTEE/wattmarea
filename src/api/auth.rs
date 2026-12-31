@@ -99,7 +99,7 @@ fn check_password(p: &str) -> AppResult<()> {
     Ok(())
 }
 
-fn too_many() -> AppError {
+pub(super) fn too_many() -> AppError {
     AppError::User(StatusCode::TOO_MANY_REQUESTS, "Demasiados intentos. Espera un poco.".into())
 }
 

@@ -10,7 +10,7 @@ use sqlx::PgConnection;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use super::Created;
+use super::{Created, limit};
 use crate::{
     AppState,
     account::User,
@@ -27,6 +27,10 @@ use crate::{
     },
     sources::GATEWAY,
 };
+
+/// Per account every ten minutes: meters tested, added or moved, and searches of the home network.
+const MAX_READS: usize = 20;
+const MAX_SEARCHES: usize = 5;
 
 /// Connection state. It never includes the key or the tariff URL.
 #[derive(Default, Serialize, sqlx::FromRow, ToSchema)]
@@ -255,6 +259,7 @@ async fn forget_seen(tx: &mut PgConnection, a: &Access, channel: i16) -> sqlx::R
 
 impl MeterAccess {
     async fn read(&self, s: &AppState, user: Uuid) -> AppResult<Access> {
+        limit(s, user, "meters", MAX_READS).await?;
         if let Some(local) = &self.local {
             return local.read(s).await;
         }
@@ -348,10 +353,12 @@ async fn forget_unused(tx: &mut PgConnection, user: Uuid) -> sqlx::Result<()> {
     path = "/shelly/local/discover",
     operation_id = "discover_shelly",
     tag = "Shelly",
-    responses((status = 200, body = Vec<FoundShelly>)),
+    responses((status = 200, body = Vec<FoundShelly>), (status = 429)),
 )]
-pub async fn discover(_: User, State(s): State<AppState>) -> AppResult<Json<Vec<FoundShelly>>> {
-    Ok(Json(s.shelly.discover(searchable(&s)?).await?))
+pub async fn discover(user: User, State(s): State<AppState>) -> AppResult<Json<Vec<FoundShelly>>> {
+    let network = searchable(&s)?;
+    limit(&s, user.id, "discover", MAX_SEARCHES).await?;
+    Ok(Json(s.shelly.discover(network).await?))
 }
 
 /// Reads every channel of a device without storing anything.
@@ -360,7 +367,7 @@ pub async fn discover(_: User, State(s): State<AppState>) -> AppResult<Json<Vec<
     path = "/shelly/meters/test",
     operation_id = "test_meter",
     tag = "Shelly",
-    responses((status = 200, body = Vec<Reading>)),
+    responses((status = 200, body = Vec<Reading>), (status = 429)),
 )]
 pub async fn test_meter(
     user: User,
@@ -424,7 +431,7 @@ pub(super) fn meter_name(raw: &str) -> AppResult<&str> {
     path = "/shelly/meters",
     operation_id = "add_meter",
     tag = "Shelly",
-    responses((status = 200, body = Created)),
+    responses((status = 200, body = Created), (status = 429)),
 )]
 pub async fn add_meter(
     user: User,
@@ -492,7 +499,7 @@ pub async fn add_meter(
     operation_id = "change_meter_source",
     tag = "Shelly",
     params(("id" = Uuid, Path, description = "Meter")),
-    responses((status = 204), (status = 404)),
+    responses((status = 204), (status = 404), (status = 429)),
 )]
 pub async fn change_source(
     user: User,
