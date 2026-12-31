@@ -5,7 +5,7 @@ use sqlx::{PgConnection, PgPool, types::Json};
 use uuid::Uuid;
 
 use super::{
-    ASK_WH, Activation, EXPIRY, Example, Labels, Meter, PROFILE, Progress, Signal, Use,
+    ASK_WH, Activation, EXPIRY, Example, Labels, Meter, PROFILE, Placed, Progress, Signal, Use,
     classify::{self, SURE, UNKNOWN},
     estimates::{self, Identified},
     fridge,
@@ -264,6 +264,25 @@ pub async fn recent(db: &PgPool, user: Uuid, from: DateTime<Utc>) -> sqlx::Resul
     )
     .bind(user)
     .bind(from)
+    .fetch_all(db)
+    .await
+}
+
+/// Every use in a period, also the doubtful ones.
+pub async fn during(
+    db: &PgPool,
+    user: Uuid,
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+) -> sqlx::Result<Vec<Placed>> {
+    sqlx::query_as(
+        "SELECT a.device_id, a.id, d.name AS meter, started_at, ended_at, running, cut, wh, heats, guesses, label
+         FROM activations a LEFT JOIN devices d ON d.id = a.device_id
+         WHERE a.user_id = $1 AND started_at < $3 AND ended_at > $2 ORDER BY started_at",
+    )
+    .bind(user)
+    .bind(from)
+    .bind(to)
     .fetch_all(db)
     .await
 }

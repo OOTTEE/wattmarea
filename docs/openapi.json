@@ -2061,6 +2061,189 @@
         ],
         "type": "object"
       },
+      "PowerDay": {
+        "properties": {
+          "from": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "known": {
+            "description": "What can be answered about a use.",
+            "items": {
+              "$ref": "#/components/schemas/Appliance"
+            },
+            "type": "array"
+          },
+          "prices": {
+            "items": {
+              "$ref": "#/components/schemas/PowerPrice"
+            },
+            "type": "array"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "to": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "uses": {
+            "description": "What was on. Added up they never exceed `watts`: what is left is the rest of the home.",
+            "items": {
+              "$ref": "#/components/schemas/PowerUse"
+            },
+            "type": "array"
+          },
+          "watts": {
+            "description": "The home's average power in each minute from `from`. Missing where there are no readings.",
+            "items": {
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "from",
+          "known",
+          "prices",
+          "timezone",
+          "to",
+          "uses",
+          "watts"
+        ],
+        "type": "object"
+      },
+      "PowerPrice": {
+        "description": "Price of an hour, in €/kWh.",
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "band": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Band",
+                "description": "Missing with a fixed price."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "price": {
+            "description": "With taxes.",
+            "format": "double",
+            "type": "number"
+          },
+          "price_base": {
+            "format": "double",
+            "type": "number"
+          }
+        },
+        "required": [
+          "at",
+          "band",
+          "price",
+          "price_base"
+        ],
+        "type": "object"
+      },
+      "PowerUse": {
+        "properties": {
+          "activation": {
+            "description": "Appliance use it comes from, to answer what it was. Missing if a clamp measures it.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cost": {
+            "description": "Missing if there is no price for some of its hours.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "cost_base": {
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "first": {
+            "description": "Minute of the day `watts` starts at. A little before `from` if only the counter was read.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "from": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "kind": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Appliance",
+                "description": "Missing if it isn't known, or if the clamp's name says it."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "kwh": {
+            "format": "double",
+            "type": "number"
+          },
+          "meter": {
+            "description": "Name of its clamp.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "state": {
+            "$ref": "#/components/schemas/UseState"
+          },
+          "to": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "watts": {
+            "description": "Average power in each minute.",
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "activation",
+          "cost",
+          "cost_base",
+          "first",
+          "from",
+          "kind",
+          "kwh",
+          "meter",
+          "running",
+          "state",
+          "to",
+          "watts"
+        ],
+        "type": "object"
+      },
       "Price": {
         "allOf": [
           {
@@ -2920,6 +3103,17 @@
           "to"
         ],
         "type": "object"
+      },
+      "UseState": {
+        "description": "How it is known which appliance it was.",
+        "enum": [
+          "measured",
+          "confirmed",
+          "sure",
+          "likely",
+          "unknown"
+        ],
+        "type": "string"
       },
       "UsedPrice": {
         "allOf": [
@@ -4684,6 +4878,72 @@
           }
         },
         "summary": "Usage and cost for a day, a month or a year.",
+        "tags": [
+          "Energy"
+        ]
+      }
+    },
+    "/api/energy/power": {
+      "get": {
+        "operationId": "get_power",
+        "parameters": [
+          {
+            "description": "Without it, today.",
+            "in": "query",
+            "name": "date",
+            "required": false,
+            "schema": {
+              "format": "date",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PowerDay"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "A day's power, with what was on at each moment and the price it had.",
         "tags": [
           "Energy"
         ]

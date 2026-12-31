@@ -109,6 +109,7 @@ fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(energy::history))
         .routes(routes!(energy::devices))
         .routes(routes!(energy::standby))
+        .routes(routes!(energy::power))
         .routes(routes!(energy::usage))
         .routes(routes!(shelly::get))
         .routes(routes!(shelly::put_tariff, shelly::delete_tariff))

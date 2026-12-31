@@ -315,6 +315,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/energy/power": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A day's power, with what was on at each moment and the price it had. */
+        get: operations["get_power"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/energy/standby": {
         parameters: {
             query?: never;
@@ -1316,6 +1333,62 @@ export interface components {
             /** Format: double */
             watts: number;
         };
+        PowerDay: {
+            /** Format: date-time */
+            from: string;
+            /** @description What can be answered about a use. */
+            known: components["schemas"]["Appliance"][];
+            prices: components["schemas"]["PowerPrice"][];
+            timezone: string;
+            /** Format: date-time */
+            to: string;
+            /** @description What was on. Added up they never exceed `watts`: what is left is the rest of the home. */
+            uses: components["schemas"]["PowerUse"][];
+            /** @description The home's average power in each minute from `from`. Missing where there are no readings. */
+            watts: (number | null)[];
+        };
+        /** @description Price of an hour, in €/kWh. */
+        PowerPrice: {
+            /** Format: date-time */
+            at: string;
+            band: components["schemas"]["Band"] | null;
+            /**
+             * Format: double
+             * @description With taxes.
+             */
+            price: number;
+            /** Format: double */
+            price_base: number;
+        };
+        PowerUse: {
+            /**
+             * Format: uuid
+             * @description Appliance use it comes from, to answer what it was. Missing if a clamp measures it.
+             */
+            activation: string | null;
+            /**
+             * Format: double
+             * @description Missing if there is no price for some of its hours.
+             */
+            cost: number | null;
+            /** Format: double */
+            cost_base: number | null;
+            /** @description Minute of the day `watts` starts at. A little before `from` if only the counter was read. */
+            first: number;
+            /** Format: date-time */
+            from: string;
+            kind: components["schemas"]["Appliance"] | null;
+            /** Format: double */
+            kwh: number;
+            /** @description Name of its clamp. */
+            meter: string | null;
+            running: boolean;
+            state: components["schemas"]["UseState"];
+            /** Format: date-time */
+            to: string;
+            /** @description Average power in each minute. */
+            watts: number[];
+        };
         Price: components["schemas"]["Amounts"] & {
             /** Format: int32 */
             duration_secs: number;
@@ -1601,6 +1674,11 @@ export interface components {
             /** Format: date-time */
             to: string;
         };
+        /**
+         * @description How it is known which appliance it was.
+         * @enum {string}
+         */
+        UseState: "measured" | "confirmed" | "sure" | "likely" | "unknown";
         UsedPrice: components["schemas"]["BandedPrice"] & {
             /**
              * Format: double
@@ -1691,6 +1769,9 @@ export type PasswordReset = components['schemas']['PasswordReset'];
 export type PeriodInfo = components['schemas']['PeriodInfo'];
 export type Person = components['schemas']['Person'];
 export type Power = components['schemas']['Power'];
+export type PowerDay = components['schemas']['PowerDay'];
+export type PowerPrice = components['schemas']['PowerPrice'];
+export type PowerUse = components['schemas']['PowerUse'];
 export type Price = components['schemas']['Price'];
 export type PriceDay = components['schemas']['PriceDay'];
 export type PriceHistory = components['schemas']['PriceHistory'];
@@ -1718,6 +1799,7 @@ export type TokenOnly = components['schemas']['TokenOnly'];
 export type Total = components['schemas']['Total'];
 export type UsageSegment = components['schemas']['UsageSegment'];
 export type UsageTimeline = components['schemas']['UsageTimeline'];
+export type UseState = components['schemas']['UseState'];
 export type UsedPrice = components['schemas']['UsedPrice'];
 export type YearCost = components['schemas']['YearCost'];
 export type ZoneName = components['schemas']['ZoneName'];
@@ -3148,6 +3230,56 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EnergyHistory"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    get_power: {
+        parameters: {
+            query?: {
+                /** @description Without it, today. */
+                date?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PowerDay"];
                 };
             };
             /** @description Bad Request */

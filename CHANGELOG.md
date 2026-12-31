@@ -4,6 +4,14 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [se
 
 ## [Unreleased]
 
+### Added
+
+- The power chart of a day, in «Consumo», says which appliance caused each rise and the price of each hour. Touching it shows what was on at that moment; below, each use has its time, kWh and cost, and the ones without a name can be answered there. The API has it in `GET /api/energy/power`.
+
+### Changed
+
+- The power chart shows averages instead of loose readings, so a use of a few minutes is no longer missed or taken for a longer one.
+
 ## [0.9.0] - 2026-12-31
 
 ### Added

@@ -5,6 +5,7 @@ use axum::{
     extract::{Query, State},
 };
 use chrono::{DateTime, Datelike, Days, Months, NaiveDate, Utc};
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
@@ -16,10 +17,10 @@ use crate::{
     energy::{self, Total},
     error::{AppError, AppResult},
     lang::Lang,
-    prices::{Zone, day_bounds},
+    prices::{Band, Zone, day_bounds},
     schema::Appliance,
     standby, tariff,
-    usage::{self, Range},
+    usage::{self, PowerUse, Range},
 };
 
 #[derive(Serialize, ToSchema)]
@@ -404,6 +405,72 @@ pub async fn standby(user: User, State(s): State<AppState>) -> AppResult<Json<St
         days_needed: standby::TYPICAL_DAYS,
         power: data,
     }))
+}
+
+#[derive(Deserialize, IntoParams)]
+pub struct PowerQuery {
+    /// Without it, today.
+    date: Option<NaiveDate>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct PowerDay {
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+    timezone: &'static str,
+    /// The home's average power in each minute from `from`. Missing where there are no readings.
+    watts: Vec<Option<f64>>,
+    /// What was on. Added up they never exceed `watts`: what is left is the rest of the home.
+    uses: Vec<PowerUse>,
+    prices: Vec<PowerPrice>,
+    /// What can be answered about a use.
+    #[schema(value_type = Vec<Appliance>)]
+    known: Vec<&'static str>,
+}
+
+/// Price of an hour, in €/kWh.
+#[derive(Serialize, ToSchema)]
+pub struct PowerPrice {
+    at: DateTime<Utc>,
+    /// With taxes.
+    price: Decimal,
+    price_base: Decimal,
+    /// Missing with a fixed price.
+    band: Option<Band>,
+}
+
+/// A day's power, with what was on at each moment and the price it had.
+#[utoipa::path(
+    get,
+    path = "/energy/power",
+    operation_id = "get_power",
+    tag = "Energy",
+    params(PowerQuery),
+    responses((status = 200, body = PowerDay)),
+)]
+pub async fn power(
+    user: User,
+    State(s): State<AppState>,
+    Query(q): Query<PowerQuery>,
+) -> AppResult<Json<PowerDay>> {
+    let zone = user.zone();
+    let (from, to) = Period::new(&HistoryQuery { view: View::Day, date: q.date }, zone)?.bounds(zone);
+    let price_of = usage::hour_prices(&s.db, user.id, from, to).await?;
+    let (watts, uses) = usage::power(&s.db, user.id, &price_of, (from, to)).await?;
+    let day = tariff::prices(&s.db, &s.prices, &user, from, to, Utc::now()).await?;
+    let bands = usage::hour_bands(&day, zone);
+    let mut prices: Vec<_> = price_of
+        .into_iter()
+        .map(|(at, (price, base))| PowerPrice {
+            at,
+            price: price / Decimal::ONE_THOUSAND,
+            price_base: base / Decimal::ONE_THOUSAND,
+            band: bands.get(&at).copied().flatten(),
+        })
+        .collect();
+    prices.sort_by_key(|p| p.at);
+    let known = assistant::classify::kinds().chain(["other"]).collect();
+    Ok(Json(PowerDay { from, to, timezone: zone.tz.name(), watts, uses, prices, known }))
 }
 
 #[derive(Deserialize, IntoParams)]
