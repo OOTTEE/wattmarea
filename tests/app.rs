@@ -289,6 +289,76 @@ async fn account_lifecycle(db: PgPool) {
 }
 
 #[sqlx::test]
+async fn changing_the_password_closes_the_other_sessions(db: PgPool) {
+    let app = api::router(state(db.clone(), None, None));
+    user(&db, "ana@example.com").await;
+    user(&db, "eva@example.com").await;
+    let (here, there) = (login(&app, "ana@example.com").await, login(&app, "ana@example.com").await);
+    let other = login(&app, "eva@example.com").await;
+    sqlx::query("INSERT INTO email_tokens (token_hash, kind, email, expires_at) VALUES ('a', 'reset', 'ana@example.com', now() + interval '1 hour'), ('b', 'reset', 'eva@example.com', now() + interval '1 hour')")
+        .execute(&db)
+        .await
+        .unwrap();
+    let change = async |cookie: &str, current: &str, new: &str| {
+        let body = json!({"current": current, "password": new});
+        call(&app, Method::PUT, "/api/me/password", cookie, body).await
+    };
+    let enter = async |email: &str, password: &str| {
+        let body = json!({"email": email, "password": password});
+        call(&app, Method::POST, "/api/auth/login", "", body).await.status
+    };
+    let open =
+        async |cookie: &str| call(&app, Method::GET, "/api/me", cookie, Value::Null).await.status == 200;
+
+    assert_eq!(change("", "contraseña-larga", "otra-contraseña").await.status, 401);
+    let r = change(&here, "no-es-esta", "otra-contraseña").await;
+    assert_eq!((r.status.as_u16(), &r.body["error"]), (400, &json!("La contraseña actual no es correcta.")));
+    assert_eq!(change(&here, "contraseña-larga", "corta").await.status, 400);
+    assert!(open(&there).await, "nothing changed");
+
+    assert_eq!(change(&here, "contraseña-larga", "otra-contraseña").await.status, 204);
+    assert!(open(&here).await && !open(&there).await && open(&other).await);
+    assert_eq!(enter("ana@example.com", "contraseña-larga").await, 400);
+    assert_eq!(enter("ana@example.com", "otra-contraseña").await, 204);
+    assert_eq!(enter("eva@example.com", "contraseña-larga").await, 204);
+    let links: Vec<String> =
+        sqlx::query_scalar("SELECT email FROM email_tokens").fetch_all(&db).await.unwrap();
+    assert_eq!(links, ["eva@example.com"], "old recovery links are void");
+
+    // Six attempts, and then not even the right one.
+    for _ in 0..6 {
+        assert_eq!(change(&here, "no-es-esta", "tercera-contraseña").await.status, 400);
+    }
+    assert_eq!(change(&here, "otra-contraseña", "tercera-contraseña").await.status, 429);
+    assert_eq!(
+        change(&other, "contraseña-larga", "tercera-contraseña").await.status,
+        204,
+        "each account has its own"
+    );
+}
+
+#[sqlx::test]
+async fn the_other_sessions_can_be_closed(db: PgPool) {
+    let app = api::router(state(db.clone(), None, None));
+    user(&db, "ana@example.com").await;
+    user(&db, "eva@example.com").await;
+    let (here, there) = (login(&app, "ana@example.com").await, login(&app, "ana@example.com").await);
+    let other = login(&app, "eva@example.com").await;
+    sqlx::query("INSERT INTO sessions (token_hash, user_id, expires_at) SELECT 'old', id, now() - interval '1 day' FROM users WHERE email = 'ana@example.com'")
+        .execute(&db)
+        .await
+        .unwrap();
+    let close =
+        async |cookie: &str| call(&app, Method::DELETE, "/api/me/sessions", cookie, Value::Null).await;
+    assert_eq!(close("").await.status, 401);
+    assert_eq!(close(&here).await.body["closed"], 1, "the expired one doesn't count");
+    assert_eq!(close(&here).await.body["closed"], 0);
+    for (cookie, status) in [(&here, 200), (&there, 401), (&other, 200)] {
+        assert_eq!(call(&app, Method::GET, "/api/me", cookie, Value::Null).await.status, status);
+    }
+}
+
+#[sqlx::test]
 async fn accounts_need_https_except_at_home(db: PgPool) {
     let body = json!({"email": "ana@example.com", "password": "una contraseña larga"});
     for (address, open, status) in [
