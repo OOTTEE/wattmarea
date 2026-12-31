@@ -1,6 +1,5 @@
-//! Shelly cloud API: sending the live tariff and reading the meter. Reading on the home network is in `local`.
+//! Shelly cloud API: sending the live tariff and reading the meter.
 
-pub mod local;
 pub mod sources;
 pub mod turns;
 
@@ -21,8 +20,6 @@ pub struct ShellyClient {
     turns: Box<dyn Turns>,
     /// Keys only accepted by the classic route: avoids repeating the rejection on every reading.
     legacy_keys: Mutex<HashSet<String>>,
-    /// Locked while the home network is being searched.
-    searching: Mutex<()>,
 }
 
 /// Only https and *.shelly.cloud: keeps a user from pointing the server at other networks.
@@ -182,7 +179,6 @@ impl ShellyClient {
             base_override,
             turns: Box::new(turns::InMemory::default()),
             legacy_keys: Mutex::default(),
-            searching: Mutex::default(),
         })
     }
 

@@ -77,7 +77,7 @@ Don't run two servers with the same configuration: they clash on Telegram and on
 | `src/bill/` | Simulated bill; regulated prices are in the `regulated_prices` table |
 | `src/tariff/` | What each account pays: PVPC, fixed price or periods. The price of an hour comes from `hour_price`, in the database |
 | `src/sources/` | `EnergySource`, the interface of whatever the meters are read from, and the list of kinds the jobs use. `push.rs` sorts what a gateway sends to `POST /api/ingest` |
-| `src/shelly/` | Shelly cloud client; `sources.rs` offers it as a source of readings; `local.rs` reads on the home network, only inside `LOCAL_NETWORK`; `turns.rs` spaces the requests. Each meter's origin and its key are in the `sources` table; `shelly_accounts` is only for sending the price |
+| `src/shelly/` | Shelly cloud client; `sources.rs` offers it as a source of readings; `turns.rs` spaces the requests. Each meter's origin and its key are in the `sources` table; `shelly_accounts` is only for sending the price |
 | `src/energy/`, `usage/`, `standby/` | Usage and cost, when each appliance is used and what was on in each minute (`usage/power.rs`), standby power |
 | `src/assistant/` | `detect` finds uses, `classify` names them, `known` allocates them, `fridge` estimates the fridge, `long` finds a computer that is on for hours, `estimates` gives the usage of each one; `run` coordinates the passes |
 | `src/notify/`, `src/bot.rs` | Messages, PNG chart, email and Telegram; bot commands |

@@ -355,9 +355,6 @@ fieldset {
   border: 1px solid var(--line);
   border-radius: 8px;
 }
-fieldset.stacked {
-  grid-template-columns: 1fr;
-}
 .devices {
   padding: 0;
   list-style: none;

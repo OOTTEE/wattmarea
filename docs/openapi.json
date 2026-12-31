@@ -1328,31 +1328,6 @@
         ],
         "type": "object"
       },
-      "FoundShelly": {
-        "description": "A Shelly found on the network.",
-        "properties": {
-          "address": {
-            "type": "string"
-          },
-          "model": {
-            "type": "string"
-          },
-          "needs_password": {
-            "type": "boolean"
-          },
-          "supported": {
-            "description": "It can be read on the network: only the first generation.",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "address",
-          "model",
-          "needs_password",
-          "supported"
-        ],
-        "type": "object"
-      },
       "Gateway": {
         "properties": {
           "id": {
@@ -1554,24 +1529,6 @@
         ],
         "type": "string"
       },
-      "LocalAccess": {
-        "properties": {
-          "address": {
-            "type": "string"
-          },
-          "password": {
-            "description": "Empty if the device doesn't ask for one.",
-            "type": "string"
-          },
-          "user": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "address"
-        ],
-        "type": "object"
-      },
       "Me": {
         "properties": {
           "electricity_tax_pct": {
@@ -1611,13 +1568,6 @@
       },
       "Meter": {
         "properties": {
-          "address": {
-            "description": "Address on the home network. Empty if it is read through the cloud.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
           "appliances": {
             "items": {
               "$ref": "#/components/schemas/Appliance"
@@ -1627,6 +1577,10 @@
           "channel": {
             "format": "int32",
             "type": "integer"
+          },
+          "cloud": {
+            "description": "It is read through the Shelly cloud. If it isn't and it has no gateway, nothing reads it.",
+            "type": "boolean"
           },
           "device_id": {
             "type": "string"
@@ -1672,9 +1626,9 @@
           }
         },
         "required": [
-          "address",
           "appliances",
           "channel",
+          "cloud",
           "device_id",
           "excluded",
           "gateway",
@@ -1693,7 +1647,6 @@
             "type": "string"
           },
           "device_id": {
-            "description": "Not needed on the home network: the device itself says which one it is.",
             "type": "string"
           },
           "gateway": {
@@ -1702,17 +1655,6 @@
             "type": [
               "string",
               "null"
-            ]
-          },
-          "local": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/LocalAccess",
-                "description": "To read it on the home network instead of through the cloud."
-              },
-              {
-                "type": "null"
-              }
             ]
           },
           "server": {
@@ -2741,10 +2683,6 @@
               "null"
             ]
           },
-          "local_network": {
-            "description": "The home network can be searched, and its meters read without the cloud.",
-            "type": "boolean"
-          },
           "meters": {
             "items": {
               "$ref": "#/components/schemas/Meter"
@@ -2766,7 +2704,6 @@
           "last_tariff_error",
           "last_tariff_price",
           "last_tariff_slot",
-          "local_network",
           "meters",
           "server",
           "tariff_configured"
@@ -5931,60 +5868,6 @@
           }
         },
         "summary": "State of the connection with Shelly and its meters.",
-        "tags": [
-          "Shelly"
-        ]
-      }
-    },
-    "/api/shelly/local/discover": {
-      "post": {
-        "operationId": "discover_shelly",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/FoundShelly"
-                  },
-                  "type": "array"
-                }
-              }
-            },
-            "description": "OK"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Unauthorized"
-          },
-          "429": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Too Many Requests"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Internal Server Error"
-          }
-        },
-        "summary": "Searches the home network for Shelly devices. It takes a few seconds.",
         "tags": [
           "Shelly"
         ]

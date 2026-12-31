@@ -2,7 +2,6 @@ import { useState } from "react";
 import {
   APPLIANCES,
   type Appliance,
-  type FoundShelly,
   type Gateway,
   type Meter,
   type Reading,
@@ -16,12 +15,10 @@ import { Field, Form, Note, Tabs, useAction } from "./ui";
 import { t } from "./i18n";
 
 const MAX = 10;
-type Local = { address: string; user: string; password: string };
-type Access = { server?: string; auth_key?: string; device_id?: string; local?: Local; gateway?: string };
-type Way = "gateway" | "local" | "cloud";
+type Access = { server?: string; auth_key?: string; device_id?: string; gateway?: string };
+type Way = "gateway" | "cloud";
 const WAYS: [Way, string][] = [
   ["gateway", "Gateway"],
-  ["local", t("Red local")],
   ["cloud", t("Nube de Shelly")],
 ];
 const text = (d: FormData, k: string) => String(d.get(k) ?? "").trim();
@@ -71,7 +68,7 @@ export function Meters(props: { s: Shelly; gateways: Gateway[]; reload: () => Pr
                 return saved;
               }}
               remove={() => {
-                const last = s.meters.length === 1 ? t(" También se borra su clave o contraseña.") : "";
+                const last = s.meters.length === 1 ? t(" También se borra su clave.") : "";
                 if (!confirm(t("¿Quitar {0}? Se conservan sus lecturas.{1}", m.name, last))) return;
                 void run(async () => {
                   await api("DELETE", `/shelly/meters/${m.id}`);
@@ -121,7 +118,7 @@ export function Meters(props: { s: Shelly; gateways: Gateway[]; reload: () => Pr
   );
 }
 
-/** How to reach a device: through a gateway, on the home network or through the cloud. `device`: the one already added. */
+/** How to reach a device: through a gateway or the cloud. `device`: the one already added. */
 function AccessForm(props: {
   s: Shelly;
   offers: Offer[];
@@ -133,7 +130,7 @@ function AccessForm(props: {
 }) {
   const { s, busy, device } = props;
   // A meter that a gateway already sends isn't offered again by it.
-  const ways = WAYS.filter(([w]) => (w === "gateway" ? props.offers.length > 0 : w === "cloud" || s.local_network));
+  const ways = WAYS.filter(([w]) => w === "cloud" || props.offers.length > 0);
   const [chosen, setWay] = useState<Way>();
   const way = ways.some(([w]) => w === chosen) ? chosen : ways[0]?.[0];
   const submit = (d: FormData) => {
@@ -141,10 +138,6 @@ function AccessForm(props: {
       const offer = props.offers[Number(d.get("offer"))];
       if (offer) props.onSubmit({ gateway: offer.gateway, device_id: offer.device_id });
       return;
-    }
-    if (way === "local") {
-      const local = { address: text(d, "address"), user: text(d, "user"), password: String(d.get("password") ?? "") };
-      return props.onSubmit({ local });
     }
     const access: Access = { device_id: device?.device_id ?? text(d, "device_id") };
     if (!s.server) Object.assign(access, { server: text(d, "server"), auth_key: text(d, "auth_key") });
@@ -154,7 +147,6 @@ function AccessForm(props: {
     <Form onSubmit={submit}>
       {way && ways.length > 1 && <Tabs label={t("De dónde se lee")} value={way} options={ways} onChange={setWay} />}
       {way === "gateway" && <GatewayFields offers={props.offers} />}
-      {way === "local" && <LocalFields address={device?.address} />}
       {way === "cloud" && <CloudFields s={s} device={device} />}
       <span className="actions">
         <button disabled={busy}>{busy ? t("Comprobando…") : props.submit}</button>
@@ -217,67 +209,6 @@ function CloudFields({ s, device }: { s: Shelly; device?: Meter }) {
   );
 }
 
-function LocalFields(props: { address?: string | null }) {
-  const { busy, note, run } = useAction();
-  const [address, setAddress] = useState(props.address ?? "");
-  const [found, setFound] = useState<FoundShelly[]>();
-  const search = () =>
-    run(async () => {
-      const list = await api<FoundShelly[]>("POST", "/shelly/local/discover");
-      setFound(list);
-      if (list.length === 0) throw new Error(t("No se ha encontrado ningún Shelly en la red."));
-    });
-  return (
-    <>
-      <p className="muted">
-        {t("Wattmarea lee el Shelly directamente, sin su nube. Solo los de primera generación, como el Shelly EM.")}
-      </p>
-      <span className="actions">
-        <button type="button" className="quiet" disabled={busy} onClick={search}>
-          {busy ? t("Buscando…") : t("Buscar en mi red")}
-        </button>
-      </span>
-      <Note note={note} />
-      {found && found.length > 0 && (
-        <fieldset className="stacked">
-          <legend>{t("Encontrados")}</legend>
-          {found.map((f) => (
-            <label key={f.address}>
-              <input
-                type="radio"
-                name="found"
-                disabled={!f.supported}
-                checked={address === f.address}
-                onChange={() => setAddress(f.address)}
-              />{" "}
-              {f.model} · {f.address}
-              {!f.supported ? t(" · solo por la nube") : f.needs_password && t(" · pide contraseña")}
-            </label>
-          ))}
-        </fieldset>
-      )}
-      <Field
-        label={t("Dirección en la red")}
-        name="address"
-        required
-        inputMode="decimal"
-        placeholder="192.168.1.50"
-        value={address}
-        onChange={(e) => setAddress(e.target.value)}
-        hint={t("Resérvala en el router: si cambia, el medidor deja de leerse.")}
-      />
-      <Field label={t("Usuario")} name="user" autoComplete="off" autoCapitalize="none" defaultValue="admin" />
-      <Field
-        label={t("Contraseña")}
-        name="password"
-        type="password"
-        autoComplete="off"
-        hint={t("La del propio aparato, no la de tu cuenta de Shelly. Vacía si no pide. Se guarda cifrada.")}
-      />
-    </>
-  );
-}
-
 type Values = { name: string; excluded: boolean; appliances: Appliance[] };
 
 function Row(props: {
@@ -331,16 +262,14 @@ function Row(props: {
           <p className="muted small">
             {t("Dispositivo {0}, canal {1}{2}{3}", m.device_id, m.channel + 1, m.gateway
               ? t(", por el gateway {0}", m.gateway)
-              : m.address
-                ? t(", en la red local ({0})", m.address)
-                : t(", por la nube de Shelly"), m.last_poll_at && t(". Última lectura: {0}", fmt.when(m.last_poll_at)))}
+              : m.cloud && t(", por la nube de Shelly"), m.last_poll_at && t(". Última lectura: {0}", fmt.when(m.last_poll_at)))}
           </p>
           <span className="actions">
             <button disabled={busy}>{t("Guardar")}</button>
             <button type="button" className="quiet" onClick={() => setEditing(false)}>
               {t("Cancelar")}
             </button>
-            {(props.s.local_network || m.address || m.gateway || props.offers.length > 0) && (
+            {(!m.cloud || props.offers.length > 0) && (
               <button type="button" className="quiet" disabled={busy} onClick={() => setMoving(true)}>
                 {t("Cambiar de dónde se lee")}
               </button>
@@ -367,7 +296,6 @@ function Row(props: {
           {[
             m.power_w !== null && fmt.watts(m.power_w),
             m.excluded && t("excluida del total"),
-            m.address && t("red local"),
             m.gateway && t("gateway {0}", m.gateway),
             // A bare «Otro» says nothing.
             m.appliances.some((a) => a !== "other") && applianceNames(m.appliances),

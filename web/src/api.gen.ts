@@ -555,23 +555,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/shelly/local/discover": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Searches the home network for Shelly devices. It takes a few seconds. */
-        post: operations["discover_shelly"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/shelly/meters": {
         parameters: {
             query?: never;
@@ -1101,14 +1084,6 @@ export interface components {
             /** @description For the user to read. In Spanish, or in English if `Accept-Language` asks for it. */
             error: string;
         };
-        /** @description A Shelly found on the network. */
-        FoundShelly: {
-            address: string;
-            model: string;
-            needs_password: boolean;
-            /** @description It can be read on the network: only the first generation. */
-            supported: boolean;
-        };
         Gateway: {
             /** Format: uuid */
             id: string;
@@ -1172,12 +1147,6 @@ export interface components {
         Language: "es" | "en";
         /** @enum {string} */
         LineKind: "peak" | "flat" | "valley" | "margin" | "market" | "fixed" | "peak_price" | "flat_price" | "valley_price";
-        LocalAccess: {
-            address: string;
-            /** @description Empty if the device doesn't ask for one. */
-            password?: string;
-            user?: string;
-        };
         Me: {
             /** Format: double */
             electricity_tax_pct: number;
@@ -1190,11 +1159,11 @@ export interface components {
             zones: components["schemas"]["ZoneName"][];
         };
         Meter: {
-            /** @description Address on the home network. Empty if it is read through the cloud. */
-            address: string | null;
             appliances: components["schemas"]["Appliance"][];
             /** Format: int32 */
             channel: number;
+            /** @description It is read through the Shelly cloud. If it isn't and it has no gateway, nothing reads it. */
+            cloud: boolean;
             device_id: string;
             /** @description Doesn't add to the home's total: it measures a line another clamp already counts. */
             excluded: boolean;
@@ -1215,14 +1184,12 @@ export interface components {
         /** @description Without a server or key, the account's existing ones are used. */
         MeterAccess: {
             auth_key?: string;
-            /** @description Not needed on the home network: the device itself says which one it is. */
             device_id?: string;
             /**
              * Format: uuid
              * @description To take it from what this gateway sends.
              */
             gateway?: string | null;
-            local?: components["schemas"]["LocalAccess"] | null;
             server?: string;
         };
         MeterNew: components["schemas"]["MeterAccess"] & components["schemas"]["MeterSettings"] & {
@@ -1558,8 +1525,6 @@ export interface components {
             last_tariff_price: number | null;
             /** Format: date-time */
             last_tariff_slot: string | null;
-            /** @description The home network can be searched, and its meters read without the cloud. */
-            local_network: boolean;
             meters: components["schemas"]["Meter"][];
             /** @description Server of the stored key, if any. */
             server: string | null;
@@ -1740,7 +1705,6 @@ export type EnergyHistory = components['schemas']['EnergyHistory'];
 export type EnergyPrices = components['schemas']['EnergyPrices'];
 export type EnergyView = components['schemas']['EnergyView'];
 export type Error = components['schemas']['Error'];
-export type FoundShelly = components['schemas']['FoundShelly'];
 export type Gateway = components['schemas']['Gateway'];
 export type GatewayNew = components['schemas']['GatewayNew'];
 export type Heat = components['schemas']['Heat'];
@@ -1752,7 +1716,6 @@ export type Invitation = components['schemas']['Invitation'];
 export type Label = components['schemas']['Label'];
 export type Language = components['schemas']['Language'];
 export type LineKind = components['schemas']['LineKind'];
-export type LocalAccess = components['schemas']['LocalAccess'];
 export type Me = components['schemas']['Me'];
 export type Meter = components['schemas']['Meter'];
 export type MeterAccess = components['schemas']['MeterAccess'];
@@ -4139,53 +4102,6 @@ export interface operations {
             };
             /** @description Unauthorized */
             401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description Internal Server Error */
-            500: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-        };
-    };
-    discover_shelly: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description OK */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["FoundShelly"][];
-                };
-            };
-            /** @description Unauthorized */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description Too Many Requests */
-            429: {
                 headers: {
                     [name: string]: unknown;
                 };

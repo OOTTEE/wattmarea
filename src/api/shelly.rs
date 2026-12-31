@@ -20,17 +20,11 @@ use crate::{
     lang::Lang,
     meters::{APPLIANCES, Reading, same_device},
     schema::Appliance,
-    shelly::{
-        local::{FoundShelly, LocalNetwork, parse_login},
-        parse_auth_key, parse_server, parse_tariff_url,
-        sources::{CLOUD, LOCAL},
-    },
-    sources::GATEWAY,
+    shelly::{parse_auth_key, parse_server, parse_tariff_url},
 };
 
-/// Per account every ten minutes: meters tested, added or moved, and searches of the home network.
+/// Per account every ten minutes: meters tested, added or moved.
 const MAX_READS: usize = 20;
-const MAX_SEARCHES: usize = 5;
 
 /// Connection state. It never includes the key or the tariff URL.
 #[derive(Default, Serialize, sqlx::FromRow, ToSchema)]
@@ -42,9 +36,6 @@ pub struct Status {
     last_tariff_error: Option<String>,
     /// Server of the stored key, if any.
     server: Option<String>,
-    /// The home network can be searched, and its meters read without the cloud.
-    #[sqlx(skip)]
-    local_network: bool,
     #[sqlx(skip)]
     meters: Vec<Meter>,
 }
@@ -59,8 +50,8 @@ struct Meter {
     appliances: Vec<String>,
     device_id: String,
     channel: i16,
-    /// Address on the home network. Empty if it is read through the cloud.
-    address: Option<String>,
+    /// It is read through the Shelly cloud. If it isn't and it has no gateway, nothing reads it.
+    cloud: bool,
     /// Name of the gateway that sends its readings, if any.
     gateway: Option<String>,
     /// Last power read. Negative if the clamp is reversed or power is exported to the grid.
@@ -89,7 +80,7 @@ pub async fn get(user: User, State(s): State<AppState>, lang: Lang) -> AppResult
     .await?;
     let mut meters: Vec<Meter> = sqlx::query_as(
         "SELECT d.id, d.name, d.role = 'sub' AS excluded, d.appliances, d.external_id AS device_id, d.channel,
-                CASE WHEN c.kind = 'shelly_local' THEN c.server END AS address, c.name AS gateway,
+                c.kind = 'shelly_cloud' AS cloud, c.name AS gateway,
                 last_poll_at, last_poll_error,
                 (SELECT power_w FROM energy_samples WHERE device_id = d.id ORDER BY taken_at DESC LIMIT 1) AS power_w
          FROM devices d JOIN sources c ON c.id = d.source_id
@@ -102,8 +93,7 @@ pub async fn get(user: User, State(s): State<AppState>, lang: Lang) -> AppResult
     for e in meters.iter_mut().map(|m| &mut m.last_poll_error).chain([&mut status.last_tariff_error]) {
         *e = e.as_deref().map(|e| lang.text(e).into_owned());
     }
-    let local_network = s.config.searchable_network().is_some();
-    Ok(Json(Status { meters, local_network, ..status }))
+    Ok(Json(Status { meters, ..status }))
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -166,52 +156,20 @@ pub struct MeterAccess {
     server: String,
     #[serde(default)]
     auth_key: String,
-    /// Not needed on the home network: the device itself says which one it is.
     #[serde(default)]
     device_id: String,
-    /// To read it on the home network instead of through the cloud.
-    #[serde(default)]
-    local: Option<LocalAccess>,
     /// To take it from what this gateway sends.
     #[serde(default)]
     gateway: Option<Uuid>,
 }
 
-#[derive(Deserialize, ToSchema)]
-pub struct LocalAccess {
-    address: String,
-    #[serde(default)]
-    user: String,
-    /// Empty if the device doesn't ask for one.
-    #[serde(default)]
-    password: String,
-}
-
 struct Access {
-    kind: &'static str,
     server: String,
     key: String,
     device: String,
     readings: Vec<Reading>,
     /// Only a gateway, which is already stored.
     gateway: Option<Uuid>,
-}
-
-fn searchable(s: &AppState) -> AppResult<LocalNetwork> {
-    s.config
-        .searchable_network()
-        .ok_or_else(|| AppError::bad("La lectura por la red local está desactivada en este servidor."))
-}
-
-impl LocalAccess {
-    async fn read(&self, s: &AppState) -> AppResult<Access> {
-        let bad = |e: anyhow::Error| AppError::bad(format!("{e:#}"));
-        let network = searchable(s)?;
-        let server = network.parse_address(&self.address).map_err(|e| AppError::bad(e.to_string()))?;
-        let key = parse_login(&self.user, &self.password).map_err(bad)?;
-        let (device, readings) = s.shelly.read_local(Some(network), &server, &key).await.map_err(bad)?;
-        Ok(Access { kind: LOCAL, server, key, device, readings, gateway: None })
-    }
 }
 
 /// The last thing a gateway sent about a device that isn't one of its meters yet.
@@ -236,14 +194,7 @@ async fn seen(s: &AppState, user: Uuid, gateway: Uuid, device: &str) -> AppResul
         .filter(|r| r.0 == id)
         .map(|(_, channel, power_w, total_wh)| Reading { channel, power_w, total_wh, ..Default::default() })
         .collect();
-    Ok(Access {
-        kind: GATEWAY,
-        server: String::new(),
-        key: String::new(),
-        device: id,
-        readings,
-        gateway: Some(gateway),
-    })
+    Ok(Access { server: String::new(), key: String::new(), device: id, readings, gateway: Some(gateway) })
 }
 
 /// It becomes a meter: it is no longer something to add.
@@ -260,9 +211,6 @@ async fn forget_seen(tx: &mut PgConnection, a: &Access, channel: i16) -> sqlx::R
 impl MeterAccess {
     async fn read(&self, s: &AppState, user: Uuid) -> AppResult<Access> {
         limit(s, user, "meters", MAX_READS).await?;
-        if let Some(local) = &self.local {
-            return local.read(s).await;
-        }
         if let Some(gateway) = self.gateway {
             return seen(s, user, gateway, self.device_id.trim()).await;
         }
@@ -289,7 +237,7 @@ impl MeterAccess {
         }
         let readings =
             s.shelly.read(&server, &key, &device).await.map_err(|e| AppError::bad(format!("{e:#}")))?;
-        Ok(Access { kind: CLOUD, server, key, device, readings, gateway: None })
+        Ok(Access { server, key, device, readings, gateway: None })
     }
 }
 
@@ -299,7 +247,7 @@ pub(super) async fn lock(tx: &mut PgConnection, user: Uuid) -> sqlx::Result<()> 
     Ok(())
 }
 
-/// Stores the access to the source. The cloud is one per account; on the network, one per address.
+/// Stores the access to the source. The cloud is one per account.
 async fn save_source(s: &AppState, tx: &mut PgConnection, user: Uuid, a: &Access) -> AppResult<Uuid> {
     if let Some(gateway) = a.gateway {
         // It may have been revoked in the meantime.
@@ -312,53 +260,23 @@ async fn save_source(s: &AppState, tx: &mut PgConnection, user: Uuid, a: &Access
         .await?
         .ok_or_else(|| AppError::bad("Ese gateway ya no existe."));
     }
-    let sql = match a.kind {
-        LOCAL => {
-            "INSERT INTO sources (user_id, kind, server, auth_key_enc) VALUES ($1, 'shelly_local', $2, $3)
-             ON CONFLICT (user_id, server) WHERE kind = 'shelly_local' DO UPDATE SET
-               auth_key_enc = excluded.auth_key_enc, failures = 0, retry_at = NULL RETURNING id"
-        }
-        _ => {
-            "INSERT INTO sources (user_id, kind, server, auth_key_enc) VALUES ($1, 'shelly_cloud', $2, $3)
+    let sql = "INSERT INTO sources (user_id, kind, server, auth_key_enc) VALUES ($1, 'shelly_cloud', $2, $3)
              ON CONFLICT (user_id) WHERE kind = 'shelly_cloud' DO UPDATE SET server = excluded.server,
-               auth_key_enc = excluded.auth_key_enc, failures = 0, retry_at = NULL RETURNING id"
-        }
-    };
+               auth_key_enc = excluded.auth_key_enc, failures = 0, retry_at = NULL RETURNING id";
     let enc = s.cipher.encrypt(user, "auth_key", &a.key)?;
     Ok(sqlx::query_scalar(sql).bind(user).bind(&a.server).bind(enc).fetch_one(tx).await?)
 }
 
-/// Deletes the keys of the sources left without active meters, and the local ones nobody has used.
+/// Deletes the keys of the sources left without active meters.
 async fn forget_unused(tx: &mut PgConnection, user: Uuid) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE sources c SET server = NULL, auth_key_enc = NULL WHERE user_id = $1
            AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.source_id = c.id AND d.retired_at IS NULL)",
     )
     .bind(user)
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query(
-        "DELETE FROM sources c WHERE user_id = $1 AND kind = 'shelly_local'
-           AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.source_id = c.id)",
-    )
-    .bind(user)
     .execute(tx)
     .await?;
     Ok(())
-}
-
-/// Searches the home network for Shelly devices. It takes a few seconds.
-#[utoipa::path(
-    post,
-    path = "/shelly/local/discover",
-    operation_id = "discover_shelly",
-    tag = "Shelly",
-    responses((status = 200, body = Vec<FoundShelly>), (status = 429)),
-)]
-pub async fn discover(user: User, State(s): State<AppState>) -> AppResult<Json<Vec<FoundShelly>>> {
-    let network = searchable(&s)?;
-    limit(&s, user.id, "discover", MAX_SEARCHES).await?;
-    Ok(Json(s.shelly.discover(network).await?))
 }
 
 /// Reads every channel of a device without storing anything.
@@ -453,7 +371,7 @@ pub async fn add_meter(
             .bind(user.id)
             .fetch_all(&mut *tx)
             .await?;
-    // The same clamp through the cloud and on the network would count twice.
+    // The same clamp through the cloud and a gateway would count twice.
     if active.iter().any(|(id, channel)| *channel == r.channel && same_device(id, &a.device)) {
         return Err(AppError::bad("Ese canal ya está añadido."));
     }
@@ -515,12 +433,9 @@ pub async fn change_source(
     .fetch_optional(&s.db)
     .await?;
     let Some(device) = device else { return found(0) };
-    // Through the cloud it is asked by its own identifier: it can't become another device.
+    // It is asked by its own identifier: it can't become another device.
     r.device_id.clone_from(&device);
     let a = r.read(&s, user.id).await?;
-    if !same_device(&device, &a.device) {
-        return Err(AppError::bad("En esa dirección hay otro Shelly, no el de este medidor."));
-    }
     let now = Utc::now();
     let mut tx = s.db.begin().await?;
     lock(&mut tx, user.id).await?;
