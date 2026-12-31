@@ -4,6 +4,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [se
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-31
+
 ### Added
 
 - The power chart of a day, in «Consumo», says which appliance caused each rise and the price of each hour. Touching it shows what was on at that moment; below, each use has its time, kWh and cost, and the ones without a name can be answered there. The API has it in `GET /api/energy/power`.
@@ -140,7 +142,8 @@ First numbered version. It gathers everything before it.
 - Simulated PVPC bill and full cost.
 - Appliance assistant, in testing.
 
-[Unreleased]: https://github.com/OOTTEE/wattmarea/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/OOTTEE/wattmarea/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/OOTTEE/wattmarea/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/OOTTEE/wattmarea/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/OOTTEE/wattmarea/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/OOTTEE/wattmarea/compare/v0.6.0...v0.7.0
