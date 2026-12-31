@@ -174,6 +174,7 @@ const ENGLISH: &[(&str, &str)] = &[
     ("Secador de pelo", "Hair dryer"),
     ("Nevera", "Fridge"),
     ("Termo", "Water heater"),
+    ("Ordenador", "Computer"),
     ("Aire o calefacción", "Air conditioning or heating"),
     ("Otro", "Other"),
 ];

@@ -10,7 +10,7 @@ const NOISE: f64 = 25.0;
 /// Back within this distance of the starting level, nothing is left on.
 const NEAR_BASE: f64 = 150.0;
 /// Without readings for longer than this, the cycle is marked as incomplete.
-const HOLE: TimeDelta = TimeDelta::minutes(2);
+pub const HOLE: TimeDelta = TimeDelta::minutes(2);
 /// With a gap like this there is no telling what happened: everything is closed.
 const BLIND: TimeDelta = TimeDelta::minutes(15);
 /// A step that doesn't close within this time is drift, not an appliance.
@@ -113,6 +113,8 @@ struct On {
     cut: bool,
     /// Previous stretch at higher power, if it dropped without turning off.
     before: Option<(DateTime<Utc>, f64)>,
+    /// Since when the whole home has been using less than this.
+    over: Option<DateTime<Utc>>,
 }
 
 #[derive(Default)]
@@ -162,7 +164,7 @@ impl Tracker {
         if self.open.is_empty() {
             self.base = before;
         }
-        self.open.push(On { from: at, watts, cut: false, before: None });
+        self.open.push(On { from: at, watts, cut: false, before: None, over: None });
     }
 
     fn fall(&mut self, at: DateTime<Utc>, watts: f64) {
@@ -188,7 +190,13 @@ impl Tracker {
                 let watts = on.watts + extra;
                 self.done.push(Heat { from, to: on.from, watts, open: false, cut: on.cut });
             }
-            self.open.push(On { from: at, watts: rest, cut: on.cut, before: Some((on.from, watts)) });
+            self.open.push(On {
+                from: at,
+                watts: rest,
+                cut: on.cut,
+                before: Some((on.from, watts)),
+                over: None,
+            });
             return;
         }
         // Several were turned off at once.
@@ -236,6 +244,15 @@ pub fn heats(samples: &[Sample]) -> Vec<Heat> {
         let level = samples[last];
         if !t.open.is_empty() && level.watts <= t.base + NEAR_BASE {
             t.close_all(now.at);
+        }
+        // Nothing can use more than the whole home. If it lasts, it was turned off while something else was turned on.
+        for o in &mut t.open {
+            let fits = o.watts * 0.8 - 100.0 <= level.watts;
+            o.over = if fits { None } else { o.over.or(Some(now.at)) };
+        }
+        while let Some(i) = t.open.iter().position(|o| o.over.is_some_and(|at| level.at - at > PULSE_GAP)) {
+            let end = t.open[i].over.expect("just found");
+            t.close(i, end);
         }
         while let Some(i) = t.open.iter().position(|o| level.at - o.from > MAX_ON) {
             t.open.remove(i);
@@ -402,7 +419,7 @@ pub fn quiet_runs(samples: &[Sample], heats: &[Heat]) -> Vec<Cycle> {
         .collect()
 }
 
-fn median(v: &[f64]) -> f64 {
+pub fn median(v: &[f64]) -> f64 {
     let mut v = v.to_vec();
     v.sort_by(f64::total_cmp);
     v[v.len() / 2]
@@ -505,6 +522,28 @@ pub mod tests {
         assert_eq!((spans(&h), h[0].cut), (vec![(600, 3000, 2000.0)], true));
         s.retain(|x| !(t(1000)..t(2500)).contains(&x.at));
         assert_eq!(spans(&heats(&s)), [(600, 990, 2000.0)]);
+    }
+
+    #[test]
+    fn nothing_uses_more_than_the_whole_home() {
+        // It goes off little by little while something else is left on: its drop is never seen.
+        let s = trace(
+            &[
+                (0, 200.0),
+                (600, 2200.0),
+                (1200, 1950.0),
+                (1230, 1700.0),
+                (1260, 1450.0),
+                (1290, 1200.0),
+                (1320, 950.0),
+                (1350, 700.0),
+                (1380, 500.0),
+            ],
+            9000,
+        );
+        let h = heats(&s);
+        assert_eq!(h.len(), 1);
+        assert!(h[0].to <= t(1380) && !h[0].open, "{h:?}");
     }
 
     #[test]

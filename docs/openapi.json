@@ -27,6 +27,7 @@
                     "fridge",
                     "water_heater",
                     "air",
+                    "computer",
                     "other",
                     "unknown"
                   ],
@@ -192,6 +193,7 @@
           "fridge",
           "water_heater",
           "air",
+          "computer",
           "other"
         ],
         "type": "string"

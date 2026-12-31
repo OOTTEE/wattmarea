@@ -636,7 +636,7 @@ export interface components {
             ended_at: string;
             /** @description From most to least likely. */
             guesses: [
-                "washer" | "dryer" | "dishwasher" | "oven" | "hob" | "microwave" | "hair_dryer" | "fridge" | "water_heater" | "air" | "other" | "unknown",
+                "washer" | "dryer" | "dishwasher" | "oven" | "hob" | "microwave" | "hair_dryer" | "fridge" | "water_heater" | "air" | "computer" | "other" | "unknown",
                 number
             ][];
             heats: components["schemas"]["Heat"][];
@@ -683,7 +683,7 @@ export interface components {
             price_kwh: number;
         };
         /** @enum {string} */
-        Appliance: "washer" | "dryer" | "dishwasher" | "oven" | "hob" | "microwave" | "hair_dryer" | "fridge" | "water_heater" | "air" | "other";
+        Appliance: "washer" | "dryer" | "dishwasher" | "oven" | "hob" | "microwave" | "hair_dryer" | "fridge" | "water_heater" | "air" | "computer" | "other";
         /** @description How much is left before it stops being in testing. */
         AssistantProgress: {
             /** Format: int64 */

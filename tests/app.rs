@@ -2480,6 +2480,42 @@ async fn past_prices_are_downloaded_once_when_opened(db: PgPool) {
     assert_eq!((&r["days"], &r["missing"], count()), (&json!([]), &json!(0), before));
 }
 
+/// It is only looked for once it is marked, and then also in the stored days.
+#[sqlx::test]
+async fn a_computer_is_looked_for_when_it_is_marked(db: PgPool) {
+    let (tg, s, app, u, main, cookie) = assistant_home(&db).await;
+    // On from 14:00 to 19:00, Madrid time.
+    let levels = [(0, 150.0), (14_400, 330.0), (15_600, 450.0), (32_400, 200.0)];
+    fine(&db, main, at(20, 9, 0, 0), &levels, 39_600).await;
+    let now = at(22, 9, 0, 0);
+    assistant::detect(&s, now).await.unwrap();
+    assert!(assistant::recent(&db, u, at(19, 0, 0, 0)).await.unwrap().is_empty());
+
+    let mark = async |list: Value| {
+        let body = json!({"enabled": true, "appliances": list});
+        assert_eq!(call(&app, Method::PUT, "/api/assistant", &cookie, body).await.status, 204);
+        assistant::detect(&s, now).await.unwrap();
+        assistant::recent(&db, u, at(19, 0, 0, 0)).await.unwrap()
+    };
+    assert!(mark(json!([])).await.is_empty(), "with none marked it isn't looked for either");
+    let rows = mark(json!(["washer", "hob", "computer"])).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let a = &rows[0];
+    assert_eq!(a.started_at, at(20, 13, 0, 0));
+    assert_eq!(a.best().map(|b| b.0), Some("computer"));
+    assert!((1200.0..1450.0).contains(&a.wh), "{}", a.wh);
+
+    // It doesn't count until someone confirms it, and it can't be announced.
+    let count = async || assistant::recognized(&db, u, at(20, 0, 0, 0), now).await.unwrap().len();
+    assert_eq!(count().await, 0);
+    assistant::ask(&s, at(20, 19, 30, 0)).await.unwrap();
+    assert_eq!(sent(&tg).await[0]["reply_markup"]["inline_keyboard"][0][0]["text"], "Ordenador");
+    let menu = assistant::profile_menu(&db, "42").await.unwrap().unwrap();
+    assert!(menu.iter().all(|m| m.0 != "Ordenador"), "{menu:?}");
+    assert!(assistant::set_label(&db, u, a.id, Some("computer")).await.unwrap());
+    assert_eq!(count().await, 1);
+}
+
 /// A washing machine with a hair dryer on top, and a heat pump dryer on its own clamp.
 #[sqlx::test]
 async fn a_wash_is_followed_until_the_drum_stops(db: PgPool) {

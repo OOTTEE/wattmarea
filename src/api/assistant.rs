@@ -145,8 +145,11 @@ pub async fn update(user: User, State(s): State<AppState>, Json(r): Json<Update>
         None | Some("") => None,
         Some(id) => Some(id.parse().map_err(|_| bad())?),
     };
+    // A computer is only looked for where there is one: when it is marked, the stored days are reviewed.
     let done = sqlx::query(
         "UPDATE users SET assistant_enabled = $2, assistant_appliances = coalesce($3, assistant_appliances),
+           assistant_version = CASE WHEN 'computer' = ANY($3) AND 'computer' <> ALL(assistant_appliances)
+                                    THEN 0 ELSE assistant_version END,
            assistant_channel = CASE WHEN $4 THEN $5 ELSE assistant_channel END
          WHERE id = $1 AND ($5::uuid IS NULL OR EXISTS (
              SELECT 1 FROM notification_channels c WHERE c.id = $5 AND c.user_id = $1

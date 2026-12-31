@@ -39,6 +39,7 @@ export const en = {
   "Secador de pelo": "Hair dryer",
   "Nevera": "Fridge",
   "Termo": "Water heater",
+  "Ordenador": "Computer",
   "Aire o calefacción": "Air conditioning or heating",
   "Otro": "Other",
 
@@ -309,8 +310,8 @@ export const en = {
   // Assistant
   "Cargando asistente…": "Loading assistant…",
   "Asistente de aparatos{0}": "Appliance assistant{0}",
-  "Reconoce aparatos que gastan más de 300 W por la forma de su consumo, y aprende cuando le dices qué eran. Lee la potencia cada 10 segundos. También estima la nevera por su ritmo de madrugada. Las lecturas se guardan 14 días y los usos encontrados, hasta que los borres: revelan cuándo hay actividad en casa. No salen de este servidor, salvo lo que pregunta por Telegram.":
-    "It recognizes appliances that use more than 300 W by the shape of their usage, and learns when you say what they were. It reads the power every 10 seconds. It also estimates the fridge from its rhythm at night. Readings are kept for 14 days and the uses it finds, until you delete them: they reveal when there is activity at home. They don't leave this server, except for what it asks on Telegram.",
+  "Reconoce aparatos que gastan más de 300 W por la forma de su consumo y, si lo marcas, el ordenador de sobremesa cuando pasa horas encendido. Aprende cuando le dices qué eran. Lee la potencia cada 10 segundos. También estima la nevera por su ritmo de madrugada. Las lecturas se guardan 14 días y los usos encontrados, hasta que los borres: revelan cuándo hay actividad en casa. No salen de este servidor, salvo lo que pregunta por Telegram.":
+    "It recognizes appliances that use more than 300 W by the shape of their usage and, if you tick it, the desktop computer when it is on for hours. It learns when you say what they were. It reads the power every 10 seconds. It also estimates the fridge from its rhythm at night. Readings are kept for 14 days and the uses it finds, until you delete them: they reveal when there is activity at home. They don't leave this server, except for what it asks on Telegram.",
   "Antes necesitas un medidor que sume al total de la casa.": "First you need a meter that adds to the home's total.",
   "Desactivar": "Turn off",
   "Activar": "Turn on",
@@ -329,7 +330,7 @@ export const en = {
   "no": "no",
   "Tensión: {0}": "Voltage: {0}",
   "Aparatos que hay en casa": "Appliances at home",
-  "Acierta más si solo marcas los que tienes. Sin marcar ninguno, los considera todos. Los que mide otra pinza se buscan solo en ella.": "It is right more often if you only tick the ones you have. With none ticked, it considers them all. The ones another clamp measures are only looked for there.",
+  "Acierta más si solo marcas los que tienes. Sin marcar ninguno, los considera todos menos el ordenador. Los que mide otra pinza se buscan solo en ella.": "It is right more often if you only tick the ones you have. With none ticked, it considers them all except the computer. The ones another clamp measures are only looked for there.",
   "Preguntar por Telegram a": "Ask on Telegram to",
   "Nadie": "Nobody",
   "Como mucho 3 preguntas al día, de 9:00 a 22:00. Verá a qué hora se usan los aparatos.": "At most 3 questions a day, from 9:00 to 22:00. This person will see what time the appliances are used.",

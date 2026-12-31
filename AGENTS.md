@@ -79,7 +79,7 @@ Don't run two servers with the same configuration: they clash on Telegram and on
 | `src/sources/` | `EnergySource`, the interface of whatever the meters are read from, and the list of kinds the jobs use. `push.rs` sorts what a gateway sends to `POST /api/ingest` |
 | `src/shelly/` | Shelly cloud client; `sources.rs` offers it as a source of readings; `local.rs` reads on the home network, only inside `LOCAL_NETWORK`; `turns.rs` spaces the requests. Each meter's origin and its key are in the `sources` table; `shelly_accounts` is only for sending the price |
 | `src/energy/`, `usage/`, `standby/` | Usage and cost, when each appliance is used, standby power |
-| `src/assistant/` | `detect` finds uses, `classify` names them, `known` allocates them, `fridge` estimates the fridge, `estimates` gives the usage of each one; `run` coordinates the passes |
+| `src/assistant/` | `detect` finds uses, `classify` names them, `known` allocates them, `fridge` estimates the fridge, `long` finds a computer that is on for hours, `estimates` gives the usage of each one; `run` coordinates the passes |
 | `src/notify/`, `src/bot.rs` | Messages, PNG chart, email and Telegram; bot commands |
 | `migrations/` | Schema; applied at startup |
 | `.github/workflows/` | `check` on every push to `main` and pull request, including known vulnerabilities in dependencies; `publish` builds the image for x86 and ARM when a tag is pushed, then creates the GitHub release from `CHANGELOG.md` |

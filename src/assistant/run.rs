@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use super::{
     ASK_FROM, ASK_UNTIL, EDGE, EXPIRY, FIRST_WINDOW, MAX_QUESTIONS, Reply, VERSION, WINDOW, all_buttons,
-    buttons, classify, cycles, fridge, is_label, name, question, recognize, store,
+    buttons, classify, cycles, fridge, is_label, long, name, question, recognize, store,
 };
 use crate::{
     AppState,
@@ -178,6 +178,7 @@ pub async fn press(
 /// Appliances that can be announced with /perfilar. `None` if the chat isn't the one chosen in Ajustes.
 pub async fn profile_menu(db: &PgPool, chat: &str) -> anyhow::Result<Option<Vec<(String, String)>>> {
     let Some((owned, grouped)) = store::appliances_of(db, chat).await? else { return Ok(None) };
-    let has = |k: &str| owned.is_empty() || owned.iter().chain(&grouped).any(|o| o == k);
+    // A computer is on for hours: whatever is used meanwhile would be taken for it. It learns from the answers.
+    let has = |k: &str| k != long::KIND && (owned.is_empty() || owned.iter().chain(&grouped).any(|o| o == k));
     Ok(Some(classify::kinds().filter(|k| has(k)).map(|k| (name(k).into(), format!("p:{k}"))).collect()))
 }

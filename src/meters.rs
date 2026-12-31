@@ -15,6 +15,7 @@ pub const APPLIANCES: &[&str] = &[
     "fridge",
     "water_heater",
     "air",
+    "computer",
     "other",
 ];
 
