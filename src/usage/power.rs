@@ -115,7 +115,7 @@ fn curve(id: Uuid, r: &Readings, day: Span) -> Curve {
             sums[i].1 += secs;
         });
     }
-    let mut out: Curve = sums.into_iter().map(|(ws, secs)| (secs > 0.0).then(|| ws / secs)).collect();
+    let mut out: Curve = sums.into_iter().map(|(ws, secs)| (secs > 0.0).then_some(ws / secs)).collect();
     for (_, at, watts) in r.fast.iter().filter(|f| f.0 == id && f.1 >= day.0 && f.1 < day.1) {
         out[(*at - day.0).num_minutes() as usize] = Some(*watts);
     }
