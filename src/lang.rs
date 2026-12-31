@@ -89,10 +89,9 @@ const ENGLISH: &[(&str, &str)] = &[
     ("Ese canal ya está añadido.", "That channel has already been added."),
     ("El máximo de medidores de tu cuenta es {}.", "Your account can have at most {} meters."),
     (
-        "La lectura por la red local está desactivada en este servidor.",
-        "Reading over the home network is turned off on this server.",
+        "Wattmarea ya no lee por la red local. Pásalo a un gateway en Editar → Cambiar de dónde se lee",
+        "Wattmarea no longer reads over the home network. Move it to a gateway in Edit → Change where it is read from",
     ),
-    ("La lectura por la red local está desactivada", "Reading over the home network is turned off"),
     (
         "Ese gateway no ha enviado lecturas de ese dispositivo.",
         "That gateway hasn't sent readings from that device.",
@@ -112,31 +111,6 @@ const ENGLISH: &[(&str, &str)] = &[
     ),
     ("Faltan el servidor y la clave de Shelly.", "The Shelly server and key are missing."),
     ("Falta el identificador del dispositivo.", "The device ID is missing."),
-    (
-        "En esa dirección hay otro Shelly, no el de este medidor.",
-        "There is another Shelly at that address, not this meter's.",
-    ),
-    // Shelly on the home network
-    ("La dirección debe ser como 192.168.1.50", "The address must look like 192.168.1.50"),
-    (
-        "Esa dirección no está en la red local de este servidor",
-        "That address isn't on this server's home network",
-    ),
-    ("El usuario o la contraseña no son válidos", "The user or the password isn't valid"),
-    ("La respuesta es demasiado grande", "The response is too large"),
-    ("La respuesta no es de un Shelly", "The response isn't from a Shelly"),
-    (
-        "El Shelly no responde en {}. Comprueba que no ha cambiado de dirección",
-        "The Shelly doesn't answer at {}. Check that its address hasn't changed",
-    ),
-    ("El Shelly pide usuario y contraseña", "The Shelly asks for a user and a password"),
-    ("El Shelly no acepta ese usuario y contraseña", "The Shelly doesn't accept that user and password"),
-    (
-        "En {} no hay un Shelly de primera generación. Los demás se leen por la nube",
-        "There is no first generation Shelly at {}. The others are read through the cloud",
-    ),
-    ("El Shelly respondió {}", "The Shelly answered {}"),
-    ("En {} ahora hay otro Shelly", "There is now another Shelly at {}"),
     // Shelly cloud
     ("La dirección debe ser https y de shelly.cloud", "The address must be https and from shelly.cloud"),
     ("La URL de tarifa no es válida", "The tariff URL isn't valid"),

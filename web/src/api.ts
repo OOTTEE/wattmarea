@@ -20,7 +20,6 @@ export type {
   Energy,
   EnergyHistory,
   EnergyView,
-  FoundShelly,
   ClosedSessions,
   Gateway,
   Invitation,

@@ -54,9 +54,7 @@ Each account has its tariff in `tariffs`, with the moment it starts. Without one
 ## Sending to Shelly and readings
 
 - The price of the account's tariff is sent in €/kWh when the hour changes. Shelly accepts one update per minute at most; the last attempt is stored in the database so that this holds after a restart too.
-- Clamps are read every 5 minutes, from the Shelly cloud or on the home network. Every clamp adds to the total, except excluded ones, whose usage is subtracted from «Resto de la casa». Changing this counts from that moment and doesn't alter the history.
-- On the home network, a first-generation Shelly answers over HTTP. The server only connects to `LOCAL_NETWORK`, on port 80, and asks for `/shelly` and `/status`. Devices are searched address by address, because mDNS announcements don't reach inside a container.
-- Every local reading checks the device's MAC: if the router gives its address to another Shelly, the reading is an error and isn't counted.
+- Clamps are read every 5 minutes, from the Shelly cloud, or sent by a [gateway](#readings-from-a-gateway). Every clamp adds to the total, except excluded ones, whose usage is subtracted from «Resto de la casa». Changing this counts from that moment and doesn't alter the history.
 - Changing a meter's source keeps the meter. Both sources return the same accumulated counter, so what was used in between is counted once.
 
 ## Readings from a gateway
@@ -116,7 +114,7 @@ Lines carry fields that can be filtered. They never include keys or readings.
 | `meters read`, every 5 minutes | `sources`, `meters`, `failed`, `elapsed_ms` |
 | `fast readings done`, with `RUST_LOG=wattmarea=debug` | `sources`, `failed`, `elapsed_ms` |
 | `notices delivered`, when there were any | `sent`, `not_sent`, `waiting` in the queue, most `attempts` of those waiting |
-| Warnings about an outside service | `source`: `shelly_cloud`, `shelly_local`, `shelly_tariff`, `telegram`, `email` or the price source; `error` |
+| Warnings about an outside service | `source`: `shelly_cloud`, `shelly_tariff`, `telegram`, `email` or the price source; `error` |
 
 ## The advice in Hoy
 

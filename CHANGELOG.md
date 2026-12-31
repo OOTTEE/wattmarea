@@ -12,6 +12,15 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [se
 
 - The power chart shows averages instead of loose readings, so a use of a few minutes is no longer missed or taken for a longer one.
 
+### Removed
+
+- Wattmarea no longer reads a Shelly on the home network by itself: [Wattmarea Gateway](https://github.com/OOTTEE/wattmarea-gateway) does, so the server doesn't enter your network or store your devices' passwords. If you used it, those meters stop being read until you move them:
+  1. Create a gateway in Ajustes → Gateways and [install it](https://github.com/OOTTEE/wattmarea-gateway/wiki) with your device's address, user and password.
+  2. In Ajustes → Medidores, choose Editar → Cambiar de dónde se lee for each one. It keeps its history, and what was used in between is counted once.
+  3. Remove `LOCAL_NETWORK` from `.env`: it no longer does anything.
+
+  Updating deletes the stored addresses and passwords. From the API, `POST /api/shelly/local/discover` and the fields `local`, `local_network` and `address` are gone; each meter says in `cloud` whether it is read through the Shelly cloud.
+
 ## [0.9.0] - 2026-12-31
 
 ### Added

@@ -45,10 +45,7 @@ pub struct AppState {
 impl AppState {
     pub fn new(db: PgPool, config: config::Config) -> anyhow::Result<Self> {
         let shelly = Arc::new(shelly::ShellyClient::new(config.shelly_base_url.clone())?);
-        let sources = sources::Sources::new(vec![
-            Arc::new(shelly::sources::Cloud(shelly.clone())),
-            Arc::new(shelly::sources::Local { client: shelly.clone(), network: config.local_network }),
-        ]);
+        let sources = sources::Sources::new(vec![Arc::new(shelly::sources::Cloud(shelly.clone()))]);
         Ok(Self {
             cipher: Arc::new(crypto::Cipher::new(&config.app_secret)),
             shelly,
